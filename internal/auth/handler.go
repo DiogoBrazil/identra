@@ -37,6 +37,7 @@ type Handler struct {
 	authSvc        *Service
 	identitySvc    *identity.Service
 	realms         RealmReader
+	flowStore      AuthFlowStore
 	templates      map[string]*template.Template
 	staticHandler  http.Handler
 	cookieSecure   bool
@@ -66,6 +67,11 @@ func NewHandler(
 	}, nil
 }
 
+// SetAuthFlowStore attaches the OIDC auth-request and consent store for SSO flows.
+func (h *Handler) SetAuthFlowStore(store AuthFlowStore) {
+	h.flowStore = store
+}
+
 // RegisterRoutes mounts SSR authentication routes on mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /realms/{slug}/static/{file...}", h.handleStatic)
@@ -78,6 +84,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/account/password", h.handleAccountPassword)
 	mux.HandleFunc("POST /realms/{slug}/account/sessions/{session_id}/revoke", h.handleRevokeSession)
 	mux.HandleFunc("POST /realms/{slug}/account/logout", h.handleLogout)
+	mux.HandleFunc("GET /realms/{slug}/oidc/login", h.handleOIDCLogin)
+	mux.HandleFunc("GET /realms/{slug}/consent", h.handleConsentPage)
+	mux.HandleFunc("POST /realms/{slug}/consent", h.handleConsentSubmit)
 }
 
 // IsAuthUIPath reports whether path under /realms/{slug}/ belongs to the SSR auth UI.
@@ -94,6 +103,8 @@ func IsAuthUIPath(path string) bool {
 	return sub == "/login" ||
 		sub == "/register" ||
 		sub == "/account" ||
+		sub == "/oidc/login" ||
+		sub == "/consent" ||
 		strings.HasPrefix(sub, "/account/") ||
 		strings.HasPrefix(sub, "/static/")
 }
@@ -191,7 +202,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	h.setRealmSessionCookies(w, rl, res.RawSessionToken, res.RawCSRFToken)
 
 	if authReqID != "" {
-		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/authorize/callback?id="+url.QueryEscape(authReqID), http.StatusSeeOther)
+		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/oidc/login?authRequestID="+url.QueryEscape(authReqID), http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
@@ -556,6 +567,8 @@ type pageData struct {
 	UserVersion             int
 	Fields                  []fieldView
 	Sessions                []sessionView
+	ConsentClientName       string
+	ConsentScopes           []string
 	Error                   string
 	Success                 string
 }

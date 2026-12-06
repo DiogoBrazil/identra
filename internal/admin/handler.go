@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/DiogoBrazil/identra/internal/audit"
+	"github.com/DiogoBrazil/identra/internal/client"
 	"github.com/DiogoBrazil/identra/internal/identity"
 	"github.com/DiogoBrazil/identra/internal/realm"
 )
@@ -28,16 +29,18 @@ type Handler struct {
 	adminSvc     *Service
 	realmSvc     *realm.Service
 	identitySvc  *identity.Service
+	clientSvc    *client.Service
 	auditSvc     *audit.Service
 	cookieSecure bool
 }
 
 // NewHandler constructs the admin API HTTP handler.
-func NewHandler(adminSvc *Service, realmSvc *realm.Service, identitySvc *identity.Service, auditSvc *audit.Service, cookieSecure bool) *Handler {
+func NewHandler(adminSvc *Service, realmSvc *realm.Service, identitySvc *identity.Service, clientSvc *client.Service, auditSvc *audit.Service, cookieSecure bool) *Handler {
 	return &Handler{
 		adminSvc:     adminSvc,
 		realmSvc:     realmSvc,
 		identitySvc:  identitySvc,
+		clientSvc:    clientSvc,
 		auditSvc:     auditSvc,
 		cookieSecure: cookieSecure,
 	}
@@ -56,6 +59,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/admin/realms/{id}", h.requireAuth(true, h.handleDisableRealm))
 
 	h.registerIdentityRoutes(mux)
+	h.registerClientRoutes(mux)
 }
 
 func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *http.Request, SessionActor)) http.Handler {

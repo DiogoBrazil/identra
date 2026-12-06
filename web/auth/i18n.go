@@ -38,6 +38,10 @@ type Messages struct {
 	RegistrationGeneric  string
 	WeakPassword         string
 	ProtectedFieldHint   string
+	ConsentTitle         string
+	ConsentSubtitle      string
+	ConsentAllowButton   string
+	ConsentDenyButton    string
 }
 
 var translations = map[string]Messages{
@@ -73,6 +77,10 @@ var translations = map[string]Messages{
 		RegistrationGeneric:  "Não foi possível concluir o cadastro com os dados informados.",
 		WeakPassword:         "A senha informada não atende ao tamanho mínimo exigido pelo realm.",
 		ProtectedFieldHint:   "Campo gerenciado pelo administrador",
+		ConsentTitle:         "Autorizar acesso",
+		ConsentSubtitle:      "A aplicação abaixo solicita acesso às seguintes informações da sua conta:",
+		ConsentAllowButton:   "Autorizar",
+		ConsentDenyButton:    "Recusar",
 	},
 	"en": {
 		Lang:                 "en",
@@ -106,6 +114,10 @@ var translations = map[string]Messages{
 		RegistrationGeneric:  "Unable to complete registration with the provided details.",
 		WeakPassword:         "Password does not meet the realm's minimum length.",
 		ProtectedFieldHint:   "Managed by administrator",
+		ConsentTitle:         "Authorize access",
+		ConsentSubtitle:      "The application below is requesting access to the following account information:",
+		ConsentAllowButton:   "Allow",
+		ConsentDenyButton:    "Deny",
 	},
 }
 

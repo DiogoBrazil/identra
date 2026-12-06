@@ -1,0 +1,21 @@
+{{define "content"}}
+<h1>{{.Msg.ConsentTitle}}</h1>
+<p class="subtitle"><strong>{{.ConsentClientName}}</strong> — {{.Msg.ConsentSubtitle}}</p>
+
+<ul class="session-list" style="margin-bottom: 1.5rem;">
+  {{range .ConsentScopes}}
+  <li class="session-item">
+    <span>{{.}}</span>
+  </li>
+  {{end}}
+</ul>
+
+<form method="post" action="/realms/{{.RealmSlug}}/consent">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  <input type="hidden" name="auth_request_id" value="{{.AuthRequestID}}">
+  <div style="display: grid; gap: 0.75rem;">
+    <button class="btn" type="submit" name="decision" value="allow">{{.Msg.ConsentAllowButton}}</button>
+    <button class="btn btn-secondary" type="submit" name="decision" value="deny">{{.Msg.ConsentDenyButton}}</button>
+  </div>
+</form>
+{{end}}

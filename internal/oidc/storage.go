@@ -56,7 +56,8 @@ type RealmRepository interface {
 	TokenRequestByRefreshToken(ctx context.Context, realmID uuid.UUID, refreshToken string) (op.RefreshTokenRequest, error)
 	RevokeToken(ctx context.Context, realmID uuid.UUID, tokenOrID, userID, clientID string) *oidc.Error
 	TerminateSession(ctx context.Context, realmID uuid.UUID, userID, clientID string) error
-	UserInfoBySubject(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, subject string, scopes []string) error
+	SetUserinfoFromToken(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, tokenID, subject string) error
+	SetUserinfoFromRequest(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, subject, clientID string, scopes []string) error
 }
 
 // Storage adapts RealmRepository to zitadel/oidc/v3's op.Storage interface,
@@ -248,16 +249,16 @@ func (s *Storage) SetUserinfoFromRequest(ctx context.Context, userinfo *oidc.Use
 	if err != nil {
 		return err
 	}
-	return s.repo.UserInfoBySubject(ctx, rc.ID, userinfo, request.GetSubject(), scopes)
+	return s.repo.SetUserinfoFromRequest(ctx, rc.ID, userinfo, request.GetSubject(), request.GetClientID(), scopes)
 }
 
 // SetUserinfoFromToken populates userinfo claims for the /userinfo endpoint.
-func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserInfo, _, subject, _ string) error {
+func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserInfo, tokenID, subject, _ string) error {
 	rc, err := requireRealm(ctx)
 	if err != nil {
 		return err
 	}
-	return s.repo.UserInfoBySubject(ctx, rc.ID, userinfo, subject, []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail})
+	return s.repo.SetUserinfoFromToken(ctx, rc.ID, userinfo, tokenID, subject)
 }
 
 // SetIntrospectionFromToken marks a token active during introspection.
@@ -578,7 +579,12 @@ func (r *MemoryPoCRepository) TerminateSession(context.Context, uuid.UUID, strin
 	return nil
 }
 
-func (r *MemoryPoCRepository) UserInfoBySubject(_ context.Context, _ uuid.UUID, userinfo *oidc.UserInfo, subject string, _ []string) error {
+func (r *MemoryPoCRepository) SetUserinfoFromToken(_ context.Context, _ uuid.UUID, userinfo *oidc.UserInfo, _, subject string) error {
+	userinfo.Subject = subject
+	return nil
+}
+
+func (r *MemoryPoCRepository) SetUserinfoFromRequest(_ context.Context, _ uuid.UUID, userinfo *oidc.UserInfo, subject, _ string, _ []string) error {
 	userinfo.Subject = subject
 	return nil
 }

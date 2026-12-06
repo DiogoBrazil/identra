@@ -197,7 +197,7 @@ func TestAdminIdentitySchemaAndUserEndpoints(t *testing.T) {
 	realmSvc := realm.NewService(realmRepo, cipher)
 	identitySvc := identity.NewService(idRepo, hasher, masterKey)
 
-	handler := NewHandler(adminSvc, realmSvc, identitySvc, auditSvc, false)
+	handler := NewHandler(adminSvc, realmSvc, identitySvc, nil, auditSvc, false)
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
 
