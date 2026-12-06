@@ -460,10 +460,19 @@ func (h *ssoHarness) RotateRefreshToken(context.Context, uuid.UUID, op.TokenRequ
 func (h *ssoHarness) TokenRequestByRefreshToken(context.Context, uuid.UUID, string) (op.RefreshTokenRequest, error) {
 	return nil, op.ErrInvalidRefreshToken
 }
+func (h *ssoHarness) GetRefreshTokenInfo(context.Context, uuid.UUID, string, string) (string, string, error) {
+	return "", "", op.ErrInvalidRefreshToken
+}
 func (h *ssoHarness) RevokeToken(context.Context, uuid.UUID, string, string, string) *zoidc.Error {
 	return nil
 }
 func (h *ssoHarness) TerminateSession(context.Context, uuid.UUID, string, string) error { return nil }
+func (h *ssoHarness) TerminateSessionFromRequest(_ context.Context, _ uuid.UUID, req *op.EndSessionRequest) (string, error) {
+	return req.RedirectURI, nil
+}
+func (h *ssoHarness) SetIntrospectionFromToken(context.Context, uuid.UUID, *zoidc.IntrospectionResponse, string, string, string) error {
+	return errors.New("not implemented")
+}
 func (h *ssoHarness) SetUserinfoFromToken(_ context.Context, realmID uuid.UUID, userinfo *zoidc.UserInfo, tokenID, subject string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -11,6 +11,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/audit"
 	"github.com/DiogoBrazil/identra/internal/client"
+	"github.com/DiogoBrazil/identra/internal/crypto"
 	"github.com/DiogoBrazil/identra/internal/identity"
 	"github.com/DiogoBrazil/identra/internal/realm"
 )
@@ -31,6 +32,8 @@ type Handler struct {
 	identitySvc  *identity.Service
 	clientSvc    *client.Service
 	auditSvc     *audit.Service
+	keyRepo      crypto.KeyStoreRepository
+	cipher       *crypto.EnvelopeCipher
 	cookieSecure bool
 }
 
@@ -60,6 +63,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	h.registerIdentityRoutes(mux)
 	h.registerClientRoutes(mux)
+	h.registerKeyRoutes(mux)
 }
 
 func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *http.Request, SessionActor)) http.Handler {

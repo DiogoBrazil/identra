@@ -45,6 +45,8 @@ func main() {
 		err = runMigrate()
 	case "bootstrap-admin":
 		err = runBootstrapAdmin(args)
+	case "rotate-master-key":
+		err = runRotateMasterKey(args)
 	case "healthcheck":
 		err = runHealthcheck()
 	default:
@@ -59,7 +61,64 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: identra <serve|migrate|bootstrap-admin|healthcheck>")
+	fmt.Fprintln(os.Stderr, "Usage: identra <serve|migrate|bootstrap-admin|rotate-master-key|healthcheck>")
+}
+
+func runRotateMasterKey(args []string) error {
+	fs := flag.NewFlagSet("rotate-master-key", flag.ContinueOnError)
+	oldKeyFile := fs.String("old-key-file", "", "Path to current MASTER_KEY file")
+	newKeyFile := fs.String("new-key-file", "", "Path to new MASTER_KEY file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *oldKeyFile == "" || *newKeyFile == "" {
+		return errors.New("--old-key-file and --new-key-file are required")
+	}
+
+	oldRaw, err := os.ReadFile(*oldKeyFile)
+	if err != nil {
+		return fmt.Errorf("read old-key-file: %w", err)
+	}
+	newRaw, err := os.ReadFile(*newKeyFile)
+	if err != nil {
+		return fmt.Errorf("read new-key-file: %w", err)
+	}
+	oldKey, err := config.DecodeMasterKey(string(oldRaw))
+	if err != nil {
+		return fmt.Errorf("invalid old master key: %w", err)
+	}
+	newKey, err := config.DecodeMasterKey(string(newRaw))
+	if err != nil {
+		return fmt.Errorf("invalid new master key: %w", err)
+	}
+
+	oldCipher, err := crypto.NewEnvelopeCipher(oldKey)
+	if err != nil {
+		return err
+	}
+	newCipher, err := crypto.NewEnvelopeCipher(newKey)
+	if err != nil {
+		return err
+	}
+
+	dsn := firstNonEmpty(readEnvOrFile("DATABASE_URL"), readEnvOrFile("MIGRATOR_DATABASE_URL"))
+	if dsn == "" {
+		return errors.New("DATABASE_URL is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool, err := database.NewPool(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if err := crypto.RotateMasterKey(ctx, pool, oldCipher, newCipher); err != nil {
+		return err
+	}
+	fmt.Println("master key rotation completed successfully")
+	return nil
 }
 
 func runMigrate() error {
@@ -166,6 +225,7 @@ func runServe() error {
 	clientRepo := client.NewPostgresRepository(pool, auditSvc)
 	clientSvc := client.NewService(clientRepo)
 	adminHandler := admin.NewHandler(adminSvc, realmSvc, identitySvc, clientSvc, auditSvc, cfg.CookieSecure)
+	adminHandler.SetKeyStore(crypto.NewPostgresKeyStoreRepository(pool, auditSvc), cipher)
 
 	authRepo := auth.NewPostgresRepository(pool, auditSvc)
 	rateLimiter := auth.NewMultiDimRateLimiter(auth.RateLimitRule{}, auth.RateLimitRule{}, auth.RateLimitRule{})
@@ -176,7 +236,8 @@ func runServe() error {
 	}
 
 	tokenEncKey := sha256.Sum256(append([]byte("identra:oidc:token-enc:"), cfg.MasterKey...))
-	oidcRepo := oidc.NewPostgresRepository(pool, cipher, clientSvc)
+	dispatcher := oidc.NewBackChannelLogoutDispatcher(cfg.Env != config.EnvProduction)
+	oidcRepo := oidc.NewPostgresRepository(pool, cipher, clientSvc, auditSvc, dispatcher)
 	authHandler.SetAuthFlowStore(oidcRepo)
 	authMux := http.NewServeMux()
 	authHandler.RegisterRoutes(authMux)

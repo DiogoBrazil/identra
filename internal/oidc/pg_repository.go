@@ -18,6 +18,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/DiogoBrazil/identra/internal/audit"
 	"github.com/DiogoBrazil/identra/internal/auth"
 	"github.com/DiogoBrazil/identra/internal/client"
 	"github.com/DiogoBrazil/identra/internal/crypto"
@@ -33,17 +34,21 @@ var reservedOIDCClaims = map[string]struct{}{
 
 // PostgresRepository implements RealmRepository and auth.AuthFlowStore over PostgreSQL 19 (under RLS).
 type PostgresRepository struct {
-	pool      *pgxpool.Pool
-	cipher    *crypto.EnvelopeCipher
-	clientSvc *client.Service
+	pool       *pgxpool.Pool
+	cipher     *crypto.EnvelopeCipher
+	clientSvc  *client.Service
+	auditSvc   *audit.Service
+	dispatcher *BackChannelLogoutDispatcher
 }
 
 // NewPostgresRepository constructs a full PostgreSQL-backed OIDC repository.
-func NewPostgresRepository(pool *pgxpool.Pool, cipher *crypto.EnvelopeCipher, clientSvc *client.Service) *PostgresRepository {
+func NewPostgresRepository(pool *pgxpool.Pool, cipher *crypto.EnvelopeCipher, clientSvc *client.Service, auditSvc *audit.Service, dispatcher *BackChannelLogoutDispatcher) *PostgresRepository {
 	return &PostgresRepository{
-		pool:      pool,
-		cipher:    cipher,
-		clientSvc: clientSvc,
+		pool:       pool,
+		cipher:     cipher,
+		clientSvc:  clientSvc,
+		auditSvc:   auditSvc,
+		dispatcher: dispatcher,
 	}
 }
 
@@ -320,19 +325,444 @@ func (r *PostgresRepository) CreateAccessToken(ctx context.Context, realmID uuid
 	return tokenID.String(), exp, nil
 }
 
-func (r *PostgresRepository) RotateRefreshToken(context.Context, uuid.UUID, op.TokenRequest, string) (string, string, time.Time, error) {
-	return "", "", time.Time{}, errors.New("refresh token rotation implemented in Phase 6")
+type pgRefreshTokenRequest struct {
+	id            uuid.UUID
+	familyID      uuid.UUID
+	realmID       uuid.UUID
+	userID        uuid.UUID
+	clientRefID   uuid.UUID
+	clientID      string
+	userSessionID *uuid.UUID
+	audiences     []string
+	scopes        []string
+	amr           []string
+	authTime      time.Time
 }
 
-func (r *PostgresRepository) TokenRequestByRefreshToken(context.Context, uuid.UUID, string) (op.RefreshTokenRequest, error) {
-	return nil, op.ErrInvalidRefreshToken
+func (r *pgRefreshTokenRequest) GetAMR() []string            { return r.amr }
+func (r *pgRefreshTokenRequest) GetAudience() []string       { return r.audiences }
+func (r *pgRefreshTokenRequest) GetAuthTime() time.Time      { return r.authTime }
+func (r *pgRefreshTokenRequest) GetClientID() string         { return r.clientID }
+func (r *pgRefreshTokenRequest) GetScopes() []string         { return r.scopes }
+func (r *pgRefreshTokenRequest) GetSubject() string          { return r.userID.String() }
+func (r *pgRefreshTokenRequest) SetCurrentScopes(s []string) { r.scopes = s }
+
+// RotateRefreshToken atomically issues or rotates an opaque refresh token and an access token.
+// Any attempt to reuse a rotated or revoked refresh token immediately revokes the entire token family.
+func (r *PostgresRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UUID, req op.TokenRequest, currentRefreshToken string) (string, string, time.Time, error) {
+	userID, err := uuid.Parse(req.GetSubject())
+	if err != nil {
+		return "", "", time.Time{}, errors.New("invalid subject UUID")
+	}
+
+	var clientRefID uuid.UUID
+	var userSessionID *uuid.UUID
+	var familyID uuid.UUID
+	var amr []string
+	var authTime time.Time
+
+	switch typed := req.(type) {
+	case *pgAuthRequest:
+		clientRefID = typed.clientRefID
+		userSessionID = typed.userSessionID
+		amr = typed.amr
+		authTime = typed.authTime
+	case *pgRefreshTokenRequest:
+		clientRefID = typed.clientRefID
+		userSessionID = typed.userSessionID
+		familyID = typed.familyID
+		amr = typed.amr
+		authTime = typed.authTime
+	default:
+		return "", "", time.Time{}, errors.New("unsupported token request type")
+	}
+
+	c, err := r.clientSvc.GetByID(ctx, realmID, clientRefID)
+	if err != nil || c.Status != client.StatusActive {
+		return "", "", time.Time{}, oidc.ErrInvalidClient()
+	}
+
+	accessTTL := 5 * time.Minute
+	if c.Settings.AccessTokenTTLSeconds > 0 {
+		accessTTL = time.Duration(c.Settings.AccessTokenTTLSeconds) * time.Second
+	}
+	refreshTTL := 7 * 24 * time.Hour
+	if c.Settings.RefreshTokenTTLSeconds > 0 {
+		refreshTTL = time.Duration(c.Settings.RefreshTokenTTLSeconds) * time.Second
+	}
+
+	rawNewRefresh, err := GenerateRandomOpaque(32)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	rawNewRefresh = "identra_rt_" + rawNewRefresh
+	newRefreshHash := sha256Bytes(rawNewRefresh)
+
+	accessTokenID, err := uuid.NewV7()
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	now := time.Now().UTC()
+	accessExp := now.Add(accessTTL)
+	refreshExp := now.Add(refreshTTL)
+
+	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if currentRefreshToken == "" {
+			familyID, err = uuid.NewV7()
+			if err != nil {
+				return err
+			}
+		} else {
+			curHash := sha256Bytes(currentRefreshToken)
+			var curID, curFamilyID uuid.UUID
+			var curSessID *uuid.UUID
+			var rotatedAt, revokedAt *time.Time
+			var expiresAt time.Time
+			err := tx.QueryRow(ctx, `
+				SELECT id, family_id, user_session_id, rotated_at, revoked_at, expires_at
+				FROM refresh_tokens
+				WHERE realm_id = $1 AND token_hash = $2
+				FOR UPDATE
+			`, realmID, curHash).Scan(&curID, &curFamilyID, &curSessID, &rotatedAt, &revokedAt, &expiresAt)
+			if err != nil {
+				return oidc.ErrInvalidGrant().WithDescription("invalid refresh token")
+			}
+			if rotatedAt != nil || revokedAt != nil {
+				// Reuse detected under concurrency or replay: revoke entire family + active access tokens.
+				if err := r.revokeFamilyTx(ctx, tx, realmID, curFamilyID, curSessID, &userID); err != nil {
+					return err
+				}
+				return oidc.ErrInvalidGrant().WithDescription("refresh token reuse detected")
+			}
+			if now.After(expiresAt) {
+				return oidc.ErrInvalidGrant().WithDescription("refresh token expired")
+			}
+			familyID = curFamilyID
+			if _, err := tx.Exec(ctx, `
+				UPDATE refresh_tokens SET rotated_at = NOW() WHERE realm_id = $1 AND id = $2
+			`, realmID, curID); err != nil {
+				return err
+			}
+		}
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO refresh_tokens (
+				realm_id, family_id, user_id, client_ref_id, user_session_id,
+				token_hash, scopes, amr, auth_time, expires_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		`, realmID, familyID, userID, clientRefID, userSessionID,
+			newRefreshHash, nonNilTextSlice(req.GetScopes()), nonNilTextSlice(amr), authTime, refreshExp); err != nil {
+			return fmt.Errorf("insert refresh token: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO issued_access_tokens (id, realm_id, user_id, client_ref_id, user_session_id, scopes, audiences, expires_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		`, accessTokenID, realmID, userID, clientRefID, userSessionID, nonNilTextSlice(req.GetScopes()), nonNilTextSlice(req.GetAudience()), accessExp); err != nil {
+			return fmt.Errorf("insert access token: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	return accessTokenID.String(), rawNewRefresh, accessExp, nil
 }
 
-func (r *PostgresRepository) RevokeToken(context.Context, uuid.UUID, string, string, string) *oidc.Error {
+// TokenRequestByRefreshToken validates an opaque refresh token and detects token reuse,
+// revoking the entire token family immediately if a rotated or revoked token is presented.
+func (r *PostgresRepository) TokenRequestByRefreshToken(ctx context.Context, realmID uuid.UUID, refreshToken string) (op.RefreshTokenRequest, error) {
+	if refreshToken == "" {
+		return nil, op.ErrInvalidRefreshToken
+	}
+	tokenHash := sha256Bytes(refreshToken)
+	var out pgRefreshTokenRequest
+
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var rotatedAt, revokedAt *time.Time
+		var expiresAt time.Time
+		var sessionRevokedAt *time.Time
+		var userEnabled bool
+		var clientStatus, clientID string
+		var extraAud []string
+
+		err := tx.QueryRow(ctx, `
+			SELECT rt.id, rt.family_id, rt.user_id, rt.client_ref_id, rt.user_session_id,
+			       rt.scopes, rt.amr, rt.auth_time, rt.expires_at, rt.rotated_at, rt.revoked_at,
+			       c.client_id, c.audiences, c.status, u.enabled, us.revoked_at
+			FROM refresh_tokens rt
+			JOIN clients c ON c.realm_id = rt.realm_id AND c.id = rt.client_ref_id
+			JOIN users u ON u.realm_id = rt.realm_id AND u.id = rt.user_id
+			LEFT JOIN user_sessions us ON us.realm_id = rt.realm_id AND us.id = rt.user_session_id
+			WHERE rt.realm_id = $1 AND rt.token_hash = $2
+			FOR UPDATE OF rt
+		`, realmID, tokenHash).Scan(
+			&out.id, &out.familyID, &out.userID, &out.clientRefID, &out.userSessionID,
+			&out.scopes, &out.amr, &out.authTime, &expiresAt, &rotatedAt, &revokedAt,
+			&clientID, &extraAud, &clientStatus, &userEnabled, &sessionRevokedAt,
+		)
+		if err != nil {
+			return op.ErrInvalidRefreshToken
+		}
+		if rotatedAt != nil || revokedAt != nil {
+			_ = r.revokeFamilyTx(ctx, tx, realmID, out.familyID, out.userSessionID, &out.userID)
+			return op.ErrInvalidRefreshToken
+		}
+		if time.Now().UTC().After(expiresAt) || !userEnabled || clientStatus != string(client.StatusActive) || sessionRevokedAt != nil {
+			return op.ErrInvalidRefreshToken
+		}
+		out.realmID = realmID
+		out.clientID = clientID
+		out.audiences = append([]string{clientID}, extraAud...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetRefreshTokenInfo inspects an opaque refresh token for RFC 7009 revocation.
+func (r *PostgresRepository) GetRefreshTokenInfo(ctx context.Context, realmID uuid.UUID, clientID, token string) (string, string, error) {
+	if token == "" {
+		return "", "", op.ErrInvalidRefreshToken
+	}
+	tokenHash := sha256Bytes(token)
+	var userID uuid.UUID
+	var ownerClientID string
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT rt.user_id, c.client_id
+			FROM refresh_tokens rt
+			JOIN clients c ON c.realm_id = rt.realm_id AND c.id = rt.client_ref_id
+			WHERE rt.realm_id = $1 AND rt.token_hash = $2 AND rt.revoked_at IS NULL
+		`, realmID, tokenHash).Scan(&userID, &ownerClientID)
+	})
+	if err != nil || ownerClientID != clientID {
+		return "", "", op.ErrInvalidRefreshToken
+	}
+	return userID.String(), token, nil
+}
+
+// RevokeToken implements RFC 7009 revocation for both refresh tokens and access tokens.
+func (r *PostgresRepository) RevokeToken(ctx context.Context, realmID uuid.UUID, tokenOrID, userID, clientID string) *oidc.Error {
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if userID == "" {
+			// Refresh token revocation: revoke the family to prevent orphaned siblings.
+			var familyID uuid.UUID
+			err := tx.QueryRow(ctx, `
+				SELECT rt.family_id
+				FROM refresh_tokens rt
+				JOIN clients c ON c.realm_id = rt.realm_id AND c.id = rt.client_ref_id
+				WHERE rt.realm_id = $1 AND rt.token_hash = $2 AND c.client_id = $3
+			`, realmID, sha256Bytes(tokenOrID), clientID).Scan(&familyID)
+			if err == nil {
+				_, _ = tx.Exec(ctx, `
+					UPDATE refresh_tokens SET revoked_at = NOW()
+					WHERE realm_id = $1 AND family_id = $2 AND revoked_at IS NULL
+				`, realmID, familyID)
+			}
+		} else {
+			if tokUUID, err := uuid.Parse(tokenOrID); err == nil {
+				_, _ = tx.Exec(ctx, `
+					UPDATE issued_access_tokens SET revoked_at = NOW()
+					WHERE realm_id = $1 AND id = $2 AND revoked_at IS NULL
+				`, realmID, tokUUID)
+			}
+			// Also handle if tokenOrID is a refresh token returned from GetRefreshTokenInfo.
+			_, _ = tx.Exec(ctx, `
+				UPDATE refresh_tokens SET revoked_at = NOW()
+				WHERE realm_id = $1 AND token_hash = $2 AND revoked_at IS NULL
+			`, realmID, sha256Bytes(tokenOrID))
+		}
+		if r.auditSvc != nil {
+			var actorPtr *uuid.UUID
+			if uid, err := uuid.Parse(userID); err == nil {
+				actorPtr = &uid
+			}
+			return r.auditSvc.RecordTx(ctx, tx, audit.Event{
+				RealmID:      &realmID,
+				EventType:    "oidc.token.revoked",
+				ActorType:    "client",
+				ActorID:      actorPtr,
+				ResourceType: "token",
+				ResourceID:   clientID,
+				Outcome:      audit.OutcomeSuccess,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return oidc.ErrServerError().WithParent(err)
+	}
 	return nil
 }
 
-func (r *PostgresRepository) TerminateSession(context.Context, uuid.UUID, string, string) error {
+// SetIntrospectionFromToken validates token, session, user, and client status in real time.
+func (r *PostgresRepository) SetIntrospectionFromToken(ctx context.Context, realmID uuid.UUID, resp *oidc.IntrospectionResponse, tokenID, subject, clientID string) error {
+	tokUUID, err := uuid.Parse(tokenID)
+	if err != nil {
+		return errors.New("invalid token id")
+	}
+	subUUID, err := uuid.Parse(subject)
+	if err != nil {
+		return errors.New("invalid subject id")
+	}
+
+	var scopes, audiences []string
+	var expiresAt, createdAt time.Time
+	var revokedAt, sessionRevokedAt *time.Time
+	var userEnabled bool
+	var ownerClientID, clientStatus string
+
+	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, t.revoked_at,
+			       u.enabled, c.client_id, c.status, us.revoked_at
+			FROM issued_access_tokens t
+			JOIN users u ON u.realm_id = t.realm_id AND u.id = t.user_id
+			JOIN clients c ON c.realm_id = t.realm_id AND c.id = t.client_ref_id
+			LEFT JOIN user_sessions us ON us.realm_id = t.realm_id AND us.id = t.user_session_id
+			WHERE t.realm_id = $1 AND t.id = $2 AND t.user_id = $3
+		`, realmID, tokUUID, subUUID).Scan(
+			&scopes, &audiences, &expiresAt, &createdAt, &revokedAt,
+			&userEnabled, &ownerClientID, &clientStatus, &sessionRevokedAt,
+		)
+	})
+	if err != nil || revokedAt != nil || sessionRevokedAt != nil || !userEnabled || clientStatus != string(client.StatusActive) || time.Now().UTC().After(expiresAt) {
+		return errors.New("token inactive")
+	}
+
+	resp.Subject = subject
+	resp.ClientID = ownerClientID
+	resp.Scope = scopes
+	resp.Audience = audiences
+	resp.Expiration = oidc.Time(expiresAt.Unix())
+	resp.IssuedAt = oidc.Time(createdAt.Unix())
+	resp.JWTID = tokenID
+	return nil
+}
+
+// TerminateSession ends active user sessions, tokens, and dispatches Back-Channel Logout.
+func (r *PostgresRepository) TerminateSession(ctx context.Context, realmID uuid.UUID, userID, clientID string) error {
+	_, err := r.TerminateSessionFromRequest(ctx, realmID, &op.EndSessionRequest{
+		UserID:   userID,
+		ClientID: clientID,
+	})
+	return err
+}
+
+// TerminateSessionFromRequest terminates the user's SSO session(s), revokes refresh/access tokens,
+// and dispatches Back-Channel Logout notifications to participating clients safely.
+func (r *PostgresRepository) TerminateSessionFromRequest(ctx context.Context, realmID uuid.UUID, req *op.EndSessionRequest) (string, error) {
+	rc, _ := RealmFromContext(ctx)
+	redirectURI := req.RedirectURI
+	if redirectURI == "" && rc.Slug != "" {
+		redirectURI = "/realms/" + rc.Slug + "/login"
+	}
+
+	uid, err := uuid.Parse(req.UserID)
+	if err != nil {
+		return redirectURI, nil
+	}
+
+	type logoutTarget struct {
+		clientID string
+		uri      string
+		sid      string
+	}
+	var targets []logoutTarget
+	var signingKey op.SigningKey
+
+	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT DISTINCT c.client_id, c.backchannel_logout_uri, cs.user_session_id::text
+			FROM client_sessions cs
+			JOIN user_sessions us ON us.realm_id = cs.realm_id AND us.id = cs.user_session_id
+			JOIN clients c ON c.realm_id = cs.realm_id AND c.id = cs.client_ref_id
+			WHERE cs.realm_id = $1 AND us.user_id = $2 AND us.revoked_at IS NULL
+			  AND cs.logged_out_at IS NULL AND c.backchannel_logout_uri <> ''
+		`, realmID, uid)
+		if err == nil {
+			for rows.Next() {
+				var t logoutTarget
+				if scanErr := rows.Scan(&t.clientID, &t.uri, &t.sid); scanErr == nil {
+					targets = append(targets, t)
+				}
+			}
+			rows.Close()
+		}
+
+		_, _ = tx.Exec(ctx, `
+			UPDATE user_sessions SET revoked_at = NOW()
+			WHERE realm_id = $1 AND user_id = $2 AND revoked_at IS NULL
+		`, realmID, uid)
+		_, _ = tx.Exec(ctx, `
+			UPDATE refresh_tokens SET revoked_at = NOW()
+			WHERE realm_id = $1 AND user_id = $2 AND revoked_at IS NULL
+		`, realmID, uid)
+		_, _ = tx.Exec(ctx, `
+			UPDATE issued_access_tokens SET revoked_at = NOW()
+			WHERE realm_id = $1 AND user_id = $2 AND revoked_at IS NULL
+		`, realmID, uid)
+
+		if r.auditSvc != nil {
+			return r.auditSvc.RecordTx(ctx, tx, audit.Event{
+				RealmID:      &realmID,
+				EventType:    "oidc.session.terminated",
+				ActorType:    "user",
+				ActorID:      &uid,
+				ResourceType: "user_session",
+				Outcome:      audit.OutcomeSuccess,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+
+	if r.dispatcher != nil && len(targets) > 0 && rc.Issuer != "" {
+		if signingKey, err = r.ActiveSigningKey(ctx, realmID); err == nil {
+			for _, t := range targets {
+				if tok, signErr := SignLogoutToken(signingKey, rc.Issuer, req.UserID, t.clientID, t.sid); signErr == nil {
+					go func(uri, jwt string) {
+						dCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						_ = r.dispatcher.Dispatch(dCtx, uri, jwt)
+					}(t.uri, tok)
+				}
+			}
+		}
+	}
+
+	return redirectURI, nil
+}
+
+func (r *PostgresRepository) revokeFamilyTx(ctx context.Context, tx pgx.Tx, realmID, familyID uuid.UUID, userSessionID, actorID *uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE refresh_tokens SET revoked_at = NOW()
+		WHERE realm_id = $1 AND family_id = $2 AND revoked_at IS NULL
+	`, realmID, familyID); err != nil {
+		return err
+	}
+	if userSessionID != nil {
+		_, _ = tx.Exec(ctx, `
+			UPDATE issued_access_tokens SET revoked_at = NOW()
+			WHERE realm_id = $1 AND user_session_id = $2 AND revoked_at IS NULL
+		`, realmID, *userSessionID)
+	}
+	if r.auditSvc != nil {
+		return r.auditSvc.RecordTx(ctx, tx, audit.Event{
+			RealmID:      &realmID,
+			EventType:    "oidc.refresh_token.reuse_detected",
+			ActorType:    "client",
+			ActorID:      actorID,
+			ResourceType: "refresh_token_family",
+			ResourceID:   familyID.String(),
+			Outcome:      audit.OutcomeDenied,
+		})
+	}
 	return nil
 }
 

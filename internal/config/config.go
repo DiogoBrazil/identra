@@ -116,7 +116,7 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 
 	var masterKey []byte
 	if masterKeyRaw != "" {
-		masterKey, err = decodeMasterKey(masterKeyRaw)
+		masterKey, err = DecodeMasterKey(masterKeyRaw)
 		if err != nil {
 			return nil, fmt.Errorf("invalid MASTER_KEY: %w", err)
 		}
@@ -193,7 +193,9 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-func decodeMasterKey(raw string) ([]byte, error) {
+// DecodeMasterKey parses a >= 32-byte Master Key from base64 or hex encoding.
+func DecodeMasterKey(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
 	if b, err := base64.StdEncoding.DecodeString(raw); err == nil && len(b) >= 32 {
 		return b, nil
 	}

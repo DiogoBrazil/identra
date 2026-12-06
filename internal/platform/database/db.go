@@ -59,6 +59,12 @@ func WithinGlobalAuditTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx
 	return withinTxWithSetting(ctx, pool, "identra.global_audit", "true", fn)
 }
 
+// WithinGlobalNotifyTx starts a transaction with transaction-local `identra.global_notify = 'true'`
+// for worker outbox polling and instance-level notifications under RLS.
+func WithinGlobalNotifyTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
+	return withinTxWithSetting(ctx, pool, "identra.global_notify", "true", fn)
+}
+
 // WithinTx starts a standard PostgreSQL transaction for global tables (e.g., realms, administrators).
 func WithinTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})

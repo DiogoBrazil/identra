@@ -54,8 +54,11 @@ type RealmRepository interface {
 	CreateAccessToken(ctx context.Context, realmID uuid.UUID, req op.TokenRequest) (string, time.Time, error)
 	RotateRefreshToken(ctx context.Context, realmID uuid.UUID, req op.TokenRequest, currentRefreshToken string) (string, string, time.Time, error)
 	TokenRequestByRefreshToken(ctx context.Context, realmID uuid.UUID, refreshToken string) (op.RefreshTokenRequest, error)
+	GetRefreshTokenInfo(ctx context.Context, realmID uuid.UUID, clientID, token string) (string, string, error)
 	RevokeToken(ctx context.Context, realmID uuid.UUID, tokenOrID, userID, clientID string) *oidc.Error
 	TerminateSession(ctx context.Context, realmID uuid.UUID, userID, clientID string) error
+	TerminateSessionFromRequest(ctx context.Context, realmID uuid.UUID, req *op.EndSessionRequest) (string, error)
+	SetIntrospectionFromToken(ctx context.Context, realmID uuid.UUID, resp *oidc.IntrospectionResponse, tokenID, subject, clientID string) error
 	SetUserinfoFromToken(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, tokenID, subject string) error
 	SetUserinfoFromRequest(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, subject, clientID string, scopes []string) error
 }
@@ -168,6 +171,15 @@ func (s *Storage) TerminateSession(ctx context.Context, userID, clientID string)
 	return s.repo.TerminateSession(ctx, rc.ID, userID, clientID)
 }
 
+// TerminateSessionFromRequest implements op.CanTerminateSessionFromRequest for RP-Initiated & Back-Channel Logout.
+func (s *Storage) TerminateSessionFromRequest(ctx context.Context, req *op.EndSessionRequest) (string, error) {
+	rc, err := requireRealm(ctx)
+	if err != nil {
+		return "", err
+	}
+	return s.repo.TerminateSessionFromRequest(ctx, rc.ID, req)
+}
+
 // RevokeToken revokes an access or refresh token within the active realm.
 func (s *Storage) RevokeToken(ctx context.Context, tokenOrTokenID, userID, clientID string) *oidc.Error {
 	rc, err := requireRealm(ctx)
@@ -183,14 +195,7 @@ func (s *Storage) GetRefreshTokenInfo(ctx context.Context, clientID, token strin
 	if err != nil {
 		return "", "", err
 	}
-	req, err := s.repo.TokenRequestByRefreshToken(ctx, rc.ID, token)
-	if err != nil {
-		return "", "", op.ErrInvalidRefreshToken
-	}
-	if req.GetClientID() != clientID {
-		return "", "", op.ErrInvalidRefreshToken
-	}
-	return req.GetSubject(), token, nil
+	return s.repo.GetRefreshTokenInfo(ctx, rc.ID, clientID, token)
 }
 
 // SigningKey returns the realm's active signing key.
@@ -261,12 +266,13 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 	return s.repo.SetUserinfoFromToken(ctx, rc.ID, userinfo, tokenID, subject)
 }
 
-// SetIntrospectionFromToken marks a token active during introspection.
-func (s *Storage) SetIntrospectionFromToken(_ context.Context, introspection *oidc.IntrospectionResponse, _, subject, clientID string) error {
-	introspection.Active = true
-	introspection.Subject = subject
-	introspection.ClientID = clientID
-	return nil
+// SetIntrospectionFromToken verifies live token/session/user/client state during RFC 7662 introspection.
+func (s *Storage) SetIntrospectionFromToken(ctx context.Context, introspection *oidc.IntrospectionResponse, tokenID, subject, clientID string) error {
+	rc, err := requireRealm(ctx)
+	if err != nil {
+		return err
+	}
+	return s.repo.SetIntrospectionFromToken(ctx, rc.ID, introspection, tokenID, subject, clientID)
 }
 
 // GetPrivateClaimsFromScopes returns optional custom claims mapped for scopes.
@@ -575,7 +581,21 @@ func (r *MemoryPoCRepository) RevokeToken(context.Context, uuid.UUID, string, st
 	return nil
 }
 
+func (r *MemoryPoCRepository) GetRefreshTokenInfo(context.Context, uuid.UUID, string, string) (string, string, error) {
+	return "", "", op.ErrInvalidRefreshToken
+}
+
 func (r *MemoryPoCRepository) TerminateSession(context.Context, uuid.UUID, string, string) error {
+	return nil
+}
+
+func (r *MemoryPoCRepository) TerminateSessionFromRequest(_ context.Context, _ uuid.UUID, req *op.EndSessionRequest) (string, error) {
+	return req.RedirectURI, nil
+}
+
+func (r *MemoryPoCRepository) SetIntrospectionFromToken(_ context.Context, _ uuid.UUID, resp *oidc.IntrospectionResponse, _, subject, clientID string) error {
+	resp.Subject = subject
+	resp.ClientID = clientID
 	return nil
 }
 
