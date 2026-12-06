@@ -1,0 +1,82 @@
+{{define "content"}}
+<h1>{{.Msg.AccountTitle}}</h1>
+
+{{if .Error}}
+<div class="alert alert-error" role="alert">{{.Error}}</div>
+{{end}}
+{{if .Success}}
+<div class="alert alert-success" role="status">{{.Success}}</div>
+{{end}}
+
+<h2>{{.Msg.ProfileHeading}}</h2>
+<form method="post" action="/realms/{{.RealmSlug}}/account/profile">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  <input type="hidden" name="version" value="{{.UserVersion}}">
+
+  {{range .Fields}}
+  <div class="field">
+    {{if eq .InputType "checkbox"}}
+    <div class="checkbox-row">
+      <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="checkbox" value="true" {{if .BoolValue}}checked{{end}} {{if not .Editable}}disabled{{end}}>
+      <label for="attr_{{.Name}}" style="margin:0">{{.Label}}</label>
+    </div>
+    {{else if eq .InputType "select"}}
+    <label for="attr_{{.Name}}">{{.Label}}</label>
+    <select id="attr_{{.Name}}" name="attr_{{.Name}}" {{if not .Editable}}disabled{{end}}>
+      {{$cur := .Value}}
+      {{range .Options}}
+      <option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+    {{else}}
+    <label for="attr_{{.Name}}">{{.Label}}</label>
+    <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="{{.InputType}}" value="{{.Value}}" {{if not .Editable}}readonly{{end}}>
+    {{end}}
+    {{if not .Editable}}<span class="hint">{{$.Msg.ProtectedFieldHint}}</span>{{end}}
+  </div>
+  {{end}}
+
+  <button class="btn" type="submit">{{.Msg.SaveProfileButton}}</button>
+</form>
+
+<hr class="divider">
+
+<h2>{{.Msg.PasswordHeading}}</h2>
+<form method="post" action="/realms/{{.RealmSlug}}/account/password">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  <div class="field">
+    <label for="current_password">{{.Msg.CurrentPasswordLabel}}</label>
+    <input id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+  </div>
+  <div class="field">
+    <label for="new_password">{{.Msg.NewPasswordLabel}}</label>
+    <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" required>
+  </div>
+  <button class="btn" type="submit">{{.Msg.UpdatePasswordButton}}</button>
+</form>
+
+<hr class="divider">
+
+<h2>{{.Msg.SessionsHeading}}</h2>
+<ul class="session-list">
+  {{range .Sessions}}
+  <li class="session-item">
+    <div>
+      <div><strong>{{.IDShort}}</strong> {{if .Current}}(current){{end}}</div>
+      <div class="hint">{{.AuthTime}}</div>
+    </div>
+    {{if not .Current}}
+    <form method="post" action="/realms/{{$.RealmSlug}}/account/sessions/{{.ID}}/revoke">
+      <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+      <button class="btn btn-secondary btn-small" type="submit">{{$.Msg.RevokeSessionButton}}</button>
+    </form>
+    {{end}}
+  </li>
+  {{end}}
+</ul>
+
+<form method="post" action="/realms/{{.RealmSlug}}/account/logout" style="margin-top: 1.5rem;">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  <button class="btn btn-secondary" type="submit">{{.Msg.LogoutButton}}</button>
+</form>
+{{end}}

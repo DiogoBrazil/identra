@@ -16,6 +16,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/admin"
 	"github.com/DiogoBrazil/identra/internal/audit"
+	"github.com/DiogoBrazil/identra/internal/auth"
 	"github.com/DiogoBrazil/identra/internal/config"
 	"github.com/DiogoBrazil/identra/internal/crypto"
 	"github.com/DiogoBrazil/identra/internal/identity"
@@ -163,6 +164,16 @@ func runServe() error {
 	identitySvc := identity.NewService(identityRepo, hasher, cfg.MasterKey)
 	adminHandler := admin.NewHandler(adminSvc, realmSvc, identitySvc, auditSvc, cfg.CookieSecure)
 
+	authRepo := auth.NewPostgresRepository(pool, auditSvc)
+	rateLimiter := auth.NewMultiDimRateLimiter(auth.RateLimitRule{}, auth.RateLimitRule{}, auth.RateLimitRule{})
+	authSvc := auth.NewService(authRepo, identitySvc, hasher, auditSvc, rateLimiter)
+	authHandler, err := auth.NewHandler(authSvc, identitySvc, realmSvc, cfg.CookieSecure, cfg.TrustedProxies)
+	if err != nil {
+		return err
+	}
+	authMux := http.NewServeMux()
+	authHandler.RegisterRoutes(authMux)
+
 	tokenEncKey := sha256.Sum256(append([]byte("identra:oidc:token-enc:"), cfg.MasterKey...))
 	oidcRepo := oidc.NewPostgresPoCRepository(pool, cipher)
 	oidcHandler, err := oidc.NewMultiRealmHandler(oidc.ProviderConfig{
@@ -177,13 +188,21 @@ func runServe() error {
 		return err
 	}
 
+	realmDispatcher := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth.IsAuthUIPath(r.URL.Path) {
+			authMux.ServeHTTP(w, r)
+			return
+		}
+		oidcHandler.ServeHTTP(w, r)
+	})
+
 	router := httpserver.NewRouter(httpserver.Dependencies{
 		Logger:       logger,
 		CookieSecure: cfg.CookieSecure,
 		ReadyCheck: func(c context.Context) error {
 			return pool.Ping(c)
 		},
-		OIDCHandler: oidcHandler,
+		OIDCHandler: realmDispatcher,
 		RegisterAPI: adminHandler.RegisterRoutes,
 	})
 

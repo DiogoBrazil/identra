@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="{{.Msg.Lang}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageTitle}} — {{.RealmName}}</title>
+  <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/auth.css">
+  {{if or .PrimaryColor .BackgroundColor}}
+  <style>
+    :root {
+      {{if .PrimaryColor}}--primary: {{.PrimaryColor}};{{end}}
+      {{if .BackgroundColor}}--bg: {{.BackgroundColor}};{{end}}
+    }
+  </style>
+  {{end}}
+</head>
+<body>
+  <main class="card {{if .Wide}}card-wide{{end}}">
+    <header class="brand">
+      {{if .LogoDataURI}}<img src="{{.LogoDataURI}}" alt="{{.RealmName}}">{{end}}
+      <div class="brand-name">{{.RealmName}}</div>
+    </header>
+    {{template "content" .}}
+  </main>
+</body>
+</html>

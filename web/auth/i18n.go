@@ -1,0 +1,144 @@
+package authweb
+
+import (
+	"net/http"
+	"strings"
+)
+
+// Messages holds localized UI copy for SSR authentication pages.
+type Messages struct {
+	Lang                 string
+	SignInTitle          string
+	SignInSubtitle       string
+	IdentifierLabel      string
+	PasswordLabel        string
+	SignInButton         string
+	NoAccountPrompt      string
+	RegisterLink         string
+	RegisterTitle        string
+	RegisterButton       string
+	HaveAccountPrompt    string
+	SignInLink           string
+	AccountTitle         string
+	ProfileHeading       string
+	SaveProfileButton    string
+	PasswordHeading      string
+	CurrentPasswordLabel string
+	NewPasswordLabel     string
+	UpdatePasswordButton string
+	SessionsHeading      string
+	RevokeSessionButton  string
+	LogoutButton         string
+	ErrorTitle           string
+	BackToLogin          string
+	SuccessSaved         string
+	SuccessPassword      string
+	InvalidCredentials   string
+	RateLimited          string
+	RegistrationGeneric  string
+	WeakPassword         string
+	ProtectedFieldHint   string
+}
+
+var translations = map[string]Messages{
+	"pt-BR": {
+		Lang:                 "pt-BR",
+		SignInTitle:          "Entrar",
+		SignInSubtitle:       "Acesse sua conta com segurança",
+		IdentifierLabel:      "Identificador de acesso",
+		PasswordLabel:        "Senha",
+		SignInButton:         "Entrar",
+		NoAccountPrompt:      "Ainda não possui conta?",
+		RegisterLink:         "Criar conta",
+		RegisterTitle:        "Criar conta",
+		RegisterButton:       "Cadastrar",
+		HaveAccountPrompt:    "Já possui uma conta?",
+		SignInLink:           "Entrar",
+		AccountTitle:         "Minha conta",
+		ProfileHeading:       "Dados do perfil",
+		SaveProfileButton:    "Salvar alterações",
+		PasswordHeading:      "Alterar senha",
+		CurrentPasswordLabel: "Senha atual",
+		NewPasswordLabel:     "Nova senha",
+		UpdatePasswordButton: "Atualizar senha",
+		SessionsHeading:      "Sessões ativas",
+		RevokeSessionButton:  "Encerrar",
+		LogoutButton:         "Sair desta sessão",
+		ErrorTitle:           "Não foi possível concluir a solicitação",
+		BackToLogin:          "Voltar ao login",
+		SuccessSaved:         "Perfil atualizado com sucesso.",
+		SuccessPassword:      "Senha atualizada e demais sessões encerradas.",
+		InvalidCredentials:   "Credenciais inválidas. Verifique seus dados e tente novamente.",
+		RateLimited:          "Muitas tentativas recentes. Aguarde alguns instantes e tente novamente.",
+		RegistrationGeneric:  "Não foi possível concluir o cadastro com os dados informados.",
+		WeakPassword:         "A senha informada não atende ao tamanho mínimo exigido pelo realm.",
+		ProtectedFieldHint:   "Campo gerenciado pelo administrador",
+	},
+	"en": {
+		Lang:                 "en",
+		SignInTitle:          "Sign in",
+		SignInSubtitle:       "Access your account securely",
+		IdentifierLabel:      "Login identifier",
+		PasswordLabel:        "Password",
+		SignInButton:         "Sign in",
+		NoAccountPrompt:      "Don't have an account?",
+		RegisterLink:         "Create account",
+		RegisterTitle:        "Create account",
+		RegisterButton:       "Create account",
+		HaveAccountPrompt:    "Already have an account?",
+		SignInLink:           "Sign in",
+		AccountTitle:         "My account",
+		ProfileHeading:       "Profile details",
+		SaveProfileButton:    "Save changes",
+		PasswordHeading:      "Change password",
+		CurrentPasswordLabel: "Current password",
+		NewPasswordLabel:     "New password",
+		UpdatePasswordButton: "Update password",
+		SessionsHeading:      "Active sessions",
+		RevokeSessionButton:  "Revoke",
+		LogoutButton:         "Sign out",
+		ErrorTitle:           "Unable to complete request",
+		BackToLogin:          "Back to sign in",
+		SuccessSaved:         "Profile updated successfully.",
+		SuccessPassword:      "Password updated and other sessions revoked.",
+		InvalidCredentials:   "Invalid credentials. Check your details and try again.",
+		RateLimited:          "Too many recent attempts. Please wait a moment and try again.",
+		RegistrationGeneric:  "Unable to complete registration with the provided details.",
+		WeakPassword:         "Password does not meet the realm's minimum length.",
+		ProtectedFieldHint:   "Managed by administrator",
+	},
+}
+
+// ResolveMessages selects pt-BR or en based on query ?lang=, realm default, or Accept-Language.
+func ResolveMessages(r *http.Request, realmDefaultLocale string) Messages {
+	if q := strings.TrimSpace(r.URL.Query().Get("lang")); q != "" {
+		if m, ok := matchLocale(q); ok {
+			return m
+		}
+	}
+	if realmDefaultLocale != "" {
+		if m, ok := matchLocale(realmDefaultLocale); ok {
+			return m
+		}
+	}
+	accept := r.Header.Get("Accept-Language")
+	if strings.Contains(strings.ToLower(accept), "pt") {
+		return translations["pt-BR"]
+	}
+	if strings.Contains(strings.ToLower(accept), "en") {
+		return translations["en"]
+	}
+	return translations["pt-BR"]
+}
+
+func matchLocale(raw string) (Messages, bool) {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.HasPrefix(lower, "pt"):
+		return translations["pt-BR"], true
+	case strings.HasPrefix(lower, "en"):
+		return translations["en"], true
+	default:
+		return Messages{}, false
+	}
+}

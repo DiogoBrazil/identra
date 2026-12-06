@@ -1,0 +1,7 @@
+{{define "content"}}
+<h1>{{.Msg.ErrorTitle}}</h1>
+<div class="alert alert-error" role="alert">{{.Error}}</div>
+<div class="footer-link">
+  <a href="/realms/{{.RealmSlug}}/login">{{.Msg.BackToLogin}}</a>
+</div>
+{{end}}
