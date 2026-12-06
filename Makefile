@@ -1,10 +1,13 @@
 .DEFAULT_GOAL := help
 
+POSTGRES_PORT ?= 5434
+export POSTGRES_PORT
+
 ADMIN_EMAIL ?= admin@example.com
 ADMIN_PASSWORD ?= identra-dev-admin-password-15+
 
-TEST_MIGRATOR_DSN ?= postgres://identra_migrator:identra_migrator_dev_password@127.0.0.1:5434/identra?sslmode=disable
-TEST_APP_DSN ?= postgres://identra_app:identra_app_dev_password@127.0.0.1:5434/identra?sslmode=disable
+TEST_MIGRATOR_DSN ?= postgres://identra_migrator:identra_migrator_dev_password@127.0.0.1:$(POSTGRES_PORT)/identra?sslmode=disable
+TEST_APP_DSN ?= postgres://identra_app:identra_app_dev_password@127.0.0.1:$(POSTGRES_PORT)/identra?sslmode=disable
 
 .PHONY: help up down down-v restart ps logs logs-app docker-build \
 	db-up migrate bootstrap-admin psql health \
@@ -47,7 +50,7 @@ logs-app: ## Follow logs from the identra container only
 docker-build: ## Rebuild Docker images without starting containers
 	docker compose build
 
-db-up: ## Start only PostgreSQL 19 (port 127.0.0.1:5434)
+db-up: ## Start only PostgreSQL 19 (host port POSTGRES_PORT, default 5434)
 	docker compose up -d postgres
 
 migrate: ## Run Goose database migrations via Docker
