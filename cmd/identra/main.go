@@ -18,6 +18,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/audit"
 	"github.com/DiogoBrazil/identra/internal/config"
 	"github.com/DiogoBrazil/identra/internal/crypto"
+	"github.com/DiogoBrazil/identra/internal/identity"
 	"github.com/DiogoBrazil/identra/internal/oidc"
 	"github.com/DiogoBrazil/identra/internal/platform/database"
 	"github.com/DiogoBrazil/identra/internal/platform/httpserver"
@@ -158,7 +159,9 @@ func runServe() error {
 	realmSvc := realm.NewService(realmRepo, cipher)
 	adminRepo := admin.NewPostgresRepository(pool, auditSvc)
 	adminSvc := admin.NewService(adminRepo, hasher, cipher, auditSvc)
-	adminHandler := admin.NewHandler(adminSvc, realmSvc, auditSvc, cfg.CookieSecure)
+	identityRepo := identity.NewPostgresRepository(pool, auditSvc)
+	identitySvc := identity.NewService(identityRepo, hasher, cfg.MasterKey)
+	adminHandler := admin.NewHandler(adminSvc, realmSvc, identitySvc, auditSvc, cfg.CookieSecure)
 
 	tokenEncKey := sha256.Sum256(append([]byte("identra:oidc:token-enc:"), cfg.MasterKey...))
 	oidcRepo := oidc.NewPostgresPoCRepository(pool, cipher)

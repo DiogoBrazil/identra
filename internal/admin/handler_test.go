@@ -27,7 +27,7 @@ func setupAdminHandlerTest(t *testing.T) (*Handler, *Service, *realm.Service, *m
 	auditSvc := audit.NewService(noopAuditRepo{})
 	adminSvc := NewService(adminRepo, hasher, cipher, auditSvc)
 	realmSvc := realm.NewService(realmRepo, cipher)
-	handler := NewHandler(adminSvc, realmSvc, auditSvc, false)
+	handler := NewHandler(adminSvc, realmSvc, nil, auditSvc, false)
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
 	return handler, adminSvc, realmSvc, adminRepo, mux
