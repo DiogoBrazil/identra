@@ -263,8 +263,23 @@ func runServe() error {
 		oidcHandler.ServeHTTP(w, r)
 	})
 
+	metrics := telemetry.NewMetrics()
+	var metricsSrv *http.Server
+	if cfg.MetricsAddr != "" {
+		metricsMux := http.NewServeMux()
+		metricsMux.Handle("/metrics", metrics.Handler())
+		metricsSrv = httpserver.NewServer(cfg.MetricsAddr, metricsMux)
+		go func() {
+			logger.Info("identra internal metrics listener starting", "addr", cfg.MetricsAddr)
+			if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("metrics server error", "error", err)
+			}
+		}()
+	}
+
 	router := httpserver.NewRouter(httpserver.Dependencies{
 		Logger:       logger,
+		Metrics:      metrics,
 		CookieSecure: cfg.CookieSecure,
 		ReadyCheck: func(c context.Context) error {
 			return pool.Ping(c)
@@ -286,11 +301,19 @@ func runServe() error {
 
 	select {
 	case err := <-errCh:
+		if metricsSrv != nil {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = metricsSrv.Shutdown(shutCtx)
+			cancel()
+		}
 		return err
 	case <-ctx.Done():
 		logger.Info("shutdown signal received")
 		shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
+		if metricsSrv != nil {
+			_ = metricsSrv.Shutdown(shutCtx)
+		}
 		return srv.Shutdown(shutCtx)
 	}
 }

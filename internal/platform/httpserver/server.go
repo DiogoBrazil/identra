@@ -21,6 +21,7 @@ var safeRequestIDRegexp = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 // Dependencies groups HTTP handlers and readiness probes for the Identra server.
 type Dependencies struct {
 	Logger         *slog.Logger
+	Metrics        *telemetry.Metrics
 	CookieSecure   bool
 	ReadyCheck     func(ctx context.Context) error
 	OIDCHandler    http.Handler
@@ -73,7 +74,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	var handler http.Handler = mux
 	handler = maxBodyMiddleware(maxRequestBodyBytes, handler)
 	handler = securityHeadersMiddleware(deps.CookieSecure, handler)
-	handler = requestContextAndLogMiddleware(deps.Logger, handler)
+	handler = requestContextAndLogMiddleware(deps.Logger, deps.Metrics, handler)
 	return handler
 }
 
@@ -90,7 +91,7 @@ func NewServer(addr string, handler http.Handler) *http.Server {
 	}
 }
 
-func requestContextAndLogMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
+func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metrics, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
 		if !safeRequestIDRegexp.MatchString(reqID) {
@@ -104,13 +105,18 @@ func requestContextAndLogMiddleware(logger *slog.Logger, next http.Handler) http
 		rw := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rw, r.WithContext(ctx))
 
+		dur := time.Since(start)
+		if metrics != nil {
+			metrics.ObserveHTTPRequest(r.Method, telemetry.ClassifyRoute(r.URL.Path), rw.status, dur)
+		}
+
 		if logger != nil {
 			logger.Info("http_request",
 				"request_id", reqID,
 				"method", r.Method,
 				"path", r.URL.Path,
 				"status", rw.status,
-				"duration_ms", time.Since(start).Milliseconds(),
+				"duration_ms", dur.Milliseconds(),
 			)
 		}
 	})

@@ -23,6 +23,7 @@ const (
 type Config struct {
 	Env                 string
 	HTTPAddr            string
+	MetricsAddr         string
 	PublicBaseURL       string
 	PublicBaseParsedURL *url.URL
 	DatabaseURL         string
@@ -66,6 +67,9 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 	if httpAddr == "" {
 		httpAddr = ":8080"
 	}
+
+	metricsAddr, _ := lookupEnv("METRICS_ADDR")
+	metricsAddr = strings.TrimSpace(metricsAddr)
 
 	publicBaseURL, _ := lookupEnv("PUBLIC_BASE_URL")
 	publicBaseURL = strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
@@ -125,6 +129,7 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 	cfg := &Config{
 		Env:                 envName,
 		HTTPAddr:            httpAddr,
+		MetricsAddr:         metricsAddr,
 		PublicBaseURL:       publicBaseURL,
 		DatabaseURL:         dbURL,
 		MigratorDatabaseURL: migratorURL,
