@@ -26,23 +26,33 @@ const (
 
 // Event represents an append-only security or administrative audit record.
 type Event struct {
-	ID            uuid.UUID
-	RealmID       *uuid.UUID
-	EventType     string
-	ActorType     string
-	ActorID       *uuid.UUID
-	ResourceType  string
-	ResourceID    string
-	Outcome       Outcome
-	CorrelationID string
-	Metadata      map[string]any
-	OccurredAt    time.Time
+	ID            uuid.UUID      `json:"id"`
+	RealmID       *uuid.UUID     `json:"realm_id,omitempty"`
+	EventType     string         `json:"event_type"`
+	ActorType     string         `json:"actor_type"`
+	ActorID       *uuid.UUID     `json:"actor_id,omitempty"`
+	ResourceType  string         `json:"resource_type"`
+	ResourceID    string         `json:"resource_id,omitempty"`
+	Outcome       Outcome        `json:"outcome"`
+	CorrelationID string         `json:"correlation_id,omitempty"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
+	OccurredAt    time.Time      `json:"occurred_at"`
 }
 
-// Repository persists audit events in an append-only store.
+// ListFilter narrows audit log queries within either a single realm or global events.
+type ListFilter struct {
+	RealmID   *uuid.UUID
+	EventType string
+	Outcome   Outcome
+	Limit     int
+	Offset    int
+}
+
+// Repository persists and queries audit events in an append-only store.
 type Repository interface {
 	Record(ctx context.Context, event Event) error
 	RecordTx(ctx context.Context, tx database.DBTX, event Event) error
+	List(ctx context.Context, filter ListFilter) ([]Event, error)
 }
 
 // Service records sanitized audit events with correlation IDs.
@@ -77,6 +87,22 @@ func (s *Service) RecordTx(ctx context.Context, tx database.DBTX, event Event) e
 		return err
 	}
 	return s.repo.RecordTx(ctx, tx, prepared)
+}
+
+// List returns audit events matching filter with clamped pagination bounds.
+func (s *Service) List(ctx context.Context, filter ListFilter) ([]Event, error) {
+	if s == nil || s.repo == nil {
+		return []Event{}, nil
+	}
+	if filter.Limit <= 0 {
+		filter.Limit = 25
+	} else if filter.Limit > 100 {
+		filter.Limit = 100
+	}
+	if filter.Offset < 0 {
+		filter.Offset = 0
+	}
+	return s.repo.List(ctx, filter)
 }
 
 func prepareEvent(ctx context.Context, event Event) (Event, error) {
@@ -154,4 +180,81 @@ func (r *PostgresRepository) RecordTx(ctx context.Context, tx database.DBTX, eve
 		return fmt.Errorf("insert audit event: %w", err)
 	}
 	return nil
+}
+
+// List queries audit events scoped either to a specific realm or to global (realm_id IS NULL) events.
+func (r *PostgresRepository) List(ctx context.Context, filter ListFilter) ([]Event, error) {
+	events := make([]Event, 0)
+	scanRows := func(rows pgx.Rows) error {
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				ev         Event
+				resourceID *string
+				corrID     *string
+				outcomeStr string
+				metaBytes  []byte
+			)
+			if err := rows.Scan(
+				&ev.ID, &ev.RealmID, &ev.EventType, &ev.ActorType, &ev.ActorID,
+				&ev.ResourceType, &resourceID, &outcomeStr, &corrID, &metaBytes, &ev.OccurredAt,
+			); err != nil {
+				return fmt.Errorf("scan audit event: %w", err)
+			}
+			ev.Outcome = Outcome(outcomeStr)
+			if resourceID != nil {
+				ev.ResourceID = *resourceID
+			}
+			if corrID != nil {
+				ev.CorrelationID = *corrID
+			}
+			if len(metaBytes) > 0 {
+				var m map[string]any
+				if err := json.Unmarshal(metaBytes, &m); err != nil {
+					return fmt.Errorf("unmarshal audit metadata: %w", err)
+				}
+				ev.Metadata = m
+			}
+			events = append(events, ev)
+		}
+		return rows.Err()
+	}
+
+	if filter.RealmID != nil {
+		err := database.WithinRealmTx(ctx, r.pool, *filter.RealmID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
+				SELECT id, realm_id, event_type, actor_type, actor_id,
+				       resource_type, resource_id, outcome, correlation_id, metadata, occurred_at
+				FROM audit_events
+				WHERE realm_id = $1
+				  AND ($2::text = '' OR event_type = $2)
+				  AND ($3::text = '' OR outcome = $3)
+				ORDER BY occurred_at DESC
+				LIMIT $4 OFFSET $5
+			`, *filter.RealmID, filter.EventType, string(filter.Outcome), filter.Limit, filter.Offset)
+			if err != nil {
+				return fmt.Errorf("query realm audit events: %w", err)
+			}
+			return scanRows(rows)
+		})
+		return events, err
+	}
+
+	err := database.WithinGlobalAuditTx(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, realm_id, event_type, actor_type, actor_id,
+			       resource_type, resource_id, outcome, correlation_id, metadata, occurred_at
+			FROM audit_events
+			WHERE realm_id IS NULL
+			  AND ($1::text = '' OR event_type = $1)
+			  AND ($2::text = '' OR outcome = $2)
+			ORDER BY occurred_at DESC
+			LIMIT $3 OFFSET $4
+		`, filter.EventType, string(filter.Outcome), filter.Limit, filter.Offset)
+		if err != nil {
+			return fmt.Errorf("query global audit events: %w", err)
+		}
+		return scanRows(rows)
+	})
+	return events, err
 }

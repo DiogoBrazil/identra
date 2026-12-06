@@ -314,6 +314,9 @@ type noopAudit struct{}
 
 func (noopAudit) Record(context.Context, audit.Event) error                  { return nil }
 func (noopAudit) RecordTx(context.Context, database.DBTX, audit.Event) error { return nil }
+func (noopAudit) List(context.Context, audit.ListFilter) ([]audit.Event, error) {
+	return nil, nil
+}
 
 func setupAuthTestService(t *testing.T, selfReg bool) (*Service, *identity.Service, *memAuthRepo, *memIdentityRepo, realm.Realm) {
 	t.Helper()

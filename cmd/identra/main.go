@@ -26,6 +26,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/platform/httpserver"
 	"github.com/DiogoBrazil/identra/internal/platform/telemetry"
 	"github.com/DiogoBrazil/identra/internal/realm"
+	adminweb "github.com/DiogoBrazil/identra/web/admin"
 )
 
 func main() {
@@ -268,8 +269,9 @@ func runServe() error {
 		ReadyCheck: func(c context.Context) error {
 			return pool.Ping(c)
 		},
-		OIDCHandler: realmDispatcher,
-		RegisterAPI: adminHandler.RegisterRoutes,
+		OIDCHandler:    realmDispatcher,
+		AdminUIHandler: adminweb.Handler(),
+		RegisterAPI:    adminHandler.RegisterRoutes,
 	})
 
 	srv := httpserver.NewServer(cfg.HTTPAddr, router)

@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+/* Native modal dialog containment without body overflow locks or unconditional display overrides */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  max-inline-size: min(38rem, calc(100vw - 2rem));
+  inline-size: 100%;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.75rem;
+  padding: 1.5rem;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 20px 25px -5px rgb(15 23 42 / 0.15);
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(15 23 42 / 0.5);
+}
+
+dialog[open] {
+  display: block;
+}
+
+/* Responsive data tables with container-query card fallback */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(500px, 80vh);
+  container-type: inline-size;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.5rem;
+  background: #ffffff;
+}
+
+.responsive-table {
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+  text-align: left;
+}
+
+.responsive-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: #f8fafc;
+}
+
+.responsive-table th,
+.responsive-table td {
+  padding: 0.65rem 0.875rem;
+  border-bottom: 1px solid #e2e8f0;
+  vertical-align: top;
+}
+
+.responsive-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  background: #ffffff;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+@container (width < 600px) {
+  .responsive-table,
+  .responsive-table thead,
+  .responsive-table tbody,
+  .responsive-table tr,
+  .responsive-table th,
+  .responsive-table td {
+    display: block;
+  }
+
+  .responsive-table thead {
+    display: none;
+  }
+
+  .responsive-table tbody tr {
+    margin-block-end: 0.75rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.5rem;
+    background: #ffffff;
+  }
+
+  .responsive-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: #f1f5f9;
+    border-radius: 0.5rem 0.5rem 0 0;
+  }
+
+  .responsive-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 600;
+    color: #475569;
+  }
+}
+
+/* Post-interaction form validation feedback */
+.field-hint {
+  display: block;
+  font-size: 0.75rem;
+  color: #475569;
+  margin-block-end: 0.25rem;
+}
+
+.error-msg {
+  display: none;
+  font-size: 0.8rem;
+  color: #b91c1c;
+  margin-block-start: 0.25rem;
+}
+
+.form-control:user-invalid {
+  border-color: #dc2626;
+  background-color: #fef2f2;
+}
+
+.form-control:user-invalid + .error-msg {
+  display: block;
+}
+
+.form-control:user-valid {
+  border-color: #16a34a;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}

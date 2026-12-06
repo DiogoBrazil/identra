@@ -20,11 +20,12 @@ var safeRequestIDRegexp = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // Dependencies groups HTTP handlers and readiness probes for the Identra server.
 type Dependencies struct {
-	Logger       *slog.Logger
-	CookieSecure bool
-	ReadyCheck   func(ctx context.Context) error
-	OIDCHandler  http.Handler
-	RegisterAPI  func(mux *http.ServeMux)
+	Logger         *slog.Logger
+	CookieSecure   bool
+	ReadyCheck     func(ctx context.Context) error
+	OIDCHandler    http.Handler
+	AdminUIHandler http.Handler
+	RegisterAPI    func(mux *http.ServeMux)
 }
 
 // NewRouter builds the root http.Handler with security headers, request IDs, payload limits,
@@ -55,6 +56,15 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	if deps.OIDCHandler != nil {
 		mux.Handle("/realms/", deps.OIDCHandler)
+	}
+	if deps.AdminUIHandler != nil {
+		mux.Handle("/admin/", deps.AdminUIHandler)
+		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/admin/", http.StatusFound)
+		})
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/admin/", http.StatusFound)
+		})
 	}
 	if deps.RegisterAPI != nil {
 		deps.RegisterAPI(mux)

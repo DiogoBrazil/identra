@@ -1,0 +1,1301 @@
+openapi: 3.1.0
+info:
+  title: Identra Admin API
+  version: 1.0.0
+  description: >
+    Administrative REST API for managing realms, dynamic user schemas, realm users,
+    OAuth 2.0 / OIDC clients, signing keys, and security audit events in Identra.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: /api/v1/admin
+    description: Integrated Identra administrative API
+
+tags:
+  - name: Auth
+    description: Isolated administrative authentication and session endpoints
+  - name: Realms
+    description: Multi-tenant realm lifecycle and branding/security settings
+  - name: UserSchemas
+    description: Dynamic JSON Schema Draft 2020-12 profile versioning per realm
+  - name: Users
+    description: Realm-scoped user directory management
+  - name: Clients
+    description: OAuth 2.0 / OpenID Connect client registration and secret rotation
+  - name: SigningKeys
+    description: Asymmetric realm signing key inspection and rotation
+  - name: AuditEvents
+    description: Append-only security and administrative audit logs
+
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate administrator session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  format: password
+                totp_code:
+                  type: string
+      responses:
+        "200":
+          description: Authenticated session opened with HttpOnly cookie and one-time CSRF token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [actor, csrf_token]
+                properties:
+                  actor:
+                    $ref: "#/components/schemas/SessionActor"
+                  csrf_token:
+                    type: string
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke current administrator session
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      responses:
+        "204":
+          description: Session revoked
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Return current authenticated administrator actor
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Current administrator session actor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionActor"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms:
+    get:
+      tags: [Realms]
+      summary: List realms visible to the authenticated administrator
+      security:
+        - adminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/OffsetParam"
+      responses:
+        "200":
+          description: Paginated list of realms
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Realm"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+    post:
+      tags: [Realms]
+      summary: Create a new realm (global admin only)
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRealmRequest"
+      responses:
+        "201":
+          description: Realm created
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Realm"
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Realms]
+      summary: Get realm by ID
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Realm details
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Realm"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+    patch:
+      tags: [Realms]
+      summary: Update realm settings, display name, status, or theme with optimistic locking
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRealmRequest"
+      responses:
+        "200":
+          description: Realm updated
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Realm"
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+    delete:
+      tags: [Realms]
+      summary: Disable realm (global admin only, optimistic concurrency)
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "200":
+          description: Realm disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Realm"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/user-schema:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [UserSchemas]
+      summary: Get currently published user schema for a realm
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Published schema version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SchemaVersion"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/user-schema/drafts:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    post:
+      tags: [UserSchemas]
+      summary: Create a new draft user schema version
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SchemaDefinition"
+      responses:
+        "201":
+          description: Draft schema created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SchemaVersion"
+        "400":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/user-schema/drafts/{version}/publish:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: version
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      tags: [UserSchemas]
+      summary: Publish a draft user schema and report compatibility impact
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      responses:
+        "200":
+          description: Published schema and impact report
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema, impact]
+                properties:
+                  schema:
+                    $ref: "#/components/schemas/SchemaVersion"
+                  impact:
+                    $ref: "#/components/schemas/SchemaImpactReport"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/users:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Users]
+      summary: List users in a realm
+      security:
+        - adminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/OffsetParam"
+      responses:
+        "200":
+          description: Paginated list of realm users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/User"
+    post:
+      tags: [Users]
+      summary: Create a user validated against the realm published schema
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [attributes]
+              properties:
+                attributes:
+                  type: object
+                  additionalProperties: true
+                password:
+                  type: string
+                  format: password
+      responses:
+        "201":
+          description: User created
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/users/{user_id}:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Users]
+      summary: Get user by UUID
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: User details
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+    patch:
+      tags: [Users]
+      summary: Update user attributes with optimistic concurrency
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [attributes]
+              properties:
+                version:
+                  type: integer
+                attributes:
+                  type: object
+                  additionalProperties: true
+      responses:
+        "200":
+          description: User updated
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+    delete:
+      tags: [Users]
+      summary: Delete a realm user
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "204":
+          description: User deleted
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/clients:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Clients]
+      summary: List OAuth 2.0 / OIDC clients in a realm
+      security:
+        - adminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/OffsetParam"
+      responses:
+        "200":
+          description: List of realm clients
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Client"
+    post:
+      tags: [Clients]
+      summary: Register a new OAuth 2.0 / OIDC client
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateClientRequest"
+      responses:
+        "201":
+          description: Client created (returns one-time client_secret for confidential clients)
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client]
+                properties:
+                  client:
+                    $ref: "#/components/schemas/Client"
+                  client_secret:
+                    type: string
+        "400":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/clients/{client_id}:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - $ref: "#/components/parameters/ClientUUIDParam"
+    get:
+      tags: [Clients]
+      summary: Get client by UUID
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Client configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Client"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+    patch:
+      tags: [Clients]
+      summary: Update client configuration with optimistic concurrency
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateClientRequest"
+      responses:
+        "200":
+          description: Client updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Client"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+    delete:
+      tags: [Clients]
+      summary: Disable a realm client
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "200":
+          description: Client disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Client"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/clients/{client_id}/secrets/rotate:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - $ref: "#/components/parameters/ClientUUIDParam"
+    post:
+      tags: [Clients]
+      summary: Rotate confidential client secret with optional grace window
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                grace_period_seconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 604800
+      responses:
+        "200":
+          description: Newly generated secret (shown once)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client_secret]
+                properties:
+                  client_secret:
+                    type: string
+
+  /realms/{id}/keys:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [SigningKeys]
+      summary: List public signing key metadata for a realm (never returns private key bytes)
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Realm signing keys metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RealmKeyMetadata"
+
+  /realms/{id}/keys/rotate:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    post:
+      tags: [SigningKeys]
+      summary: Rotate realm signing key (periodic or emergency)
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode:
+                  type: string
+                  enum: [periodic, emergency]
+                  default: periodic
+                grace_period_seconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 604800
+      responses:
+        "200":
+          description: Newly active signing key metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RealmKeyMetadata"
+
+  /audit-events:
+    get:
+      tags: [AuditEvents]
+      summary: Query global audit events (global admin only)
+      security:
+        - adminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/EventTypeParam"
+        - $ref: "#/components/parameters/OutcomeParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/OffsetParam"
+      responses:
+        "200":
+          description: Matching global audit events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/audit-events:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [AuditEvents]
+      summary: Query realm-scoped audit events
+      security:
+        - adminSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/EventTypeParam"
+        - $ref: "#/components/parameters/OutcomeParam"
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/OffsetParam"
+      responses:
+        "200":
+          description: Matching realm audit events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+
+components:
+  securitySchemes:
+    adminSessionCookie:
+      type: apiKey
+      in: cookie
+      name: identra_admin_session
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+
+  parameters:
+    RealmIDParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ClientUUIDParam:
+      name: client_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IfMatchParam:
+      name: If-Match
+      in: header
+      required: false
+      schema:
+        type: string
+    IfMatchRequiredParam:
+      name: If-Match
+      in: header
+      required: true
+      schema:
+        type: string
+    LimitParam:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    OffsetParam:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    EventTypeParam:
+      name: event_type
+      in: query
+      required: false
+      schema:
+        type: string
+    OutcomeParam:
+      name: outcome
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [success, failure, denied]
+
+  responses:
+    ProblemError:
+      description: RFC 9457 Problem Details error response
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+
+  schemas:
+    ProblemDetail:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+
+    SessionActor:
+      type: object
+      required: [session_id, admin_id, email, is_global_admin, mfa_verified]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        admin_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        is_global_admin:
+          type: boolean
+        realm_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        mfa_verified:
+          type: boolean
+
+    RealmSettings:
+      type: object
+      properties:
+        self_registration_enabled:
+          type: boolean
+        mfa_policy:
+          type: string
+          enum: [optional, required]
+        password_min_length:
+          type: integer
+          minimum: 8
+          maximum: 128
+        session_ttl_seconds:
+          type: integer
+        session_idle_seconds:
+          type: integer
+
+    RealmTheme:
+      type: object
+      properties:
+        primary_color:
+          type: string
+        background_color:
+          type: string
+        default_locale:
+          type: string
+          enum: [pt-BR, en]
+        logo_mime:
+          type: string
+          enum: [image/png, image/webp]
+        logo_base64:
+          type: string
+
+    Realm:
+      type: object
+      required: [id, slug, display_name, status, settings, theme, version, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        display_name:
+          type: string
+        status:
+          type: string
+          enum: [active, disabled]
+        settings:
+          $ref: "#/components/schemas/RealmSettings"
+        theme:
+          $ref: "#/components/schemas/RealmTheme"
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateRealmRequest:
+      type: object
+      required: [slug, display_name]
+      properties:
+        slug:
+          type: string
+        display_name:
+          type: string
+        settings:
+          $ref: "#/components/schemas/RealmSettings"
+        theme:
+          $ref: "#/components/schemas/RealmTheme"
+
+    UpdateRealmRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+        display_name:
+          type: string
+        status:
+          type: string
+          enum: [active, disabled]
+        settings:
+          $ref: "#/components/schemas/RealmSettings"
+        theme:
+          $ref: "#/components/schemas/RealmTheme"
+
+    AttributeValidation:
+      type: object
+      properties:
+        min_length:
+          type: integer
+        max_length:
+          type: integer
+        min:
+          type: number
+        max:
+          type: number
+        pattern:
+          type: string
+        enum_options:
+          type: array
+          items:
+            type: string
+        array_item_type:
+          type: string
+        max_items:
+          type: integer
+        case_sensitive:
+          type: boolean
+
+    AttributeDefinition:
+      type: object
+      required: [name, label, type]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [string, integer, decimal, boolean, date, datetime, email, phone, cpf, enum, array]
+        required:
+          type: boolean
+        unique:
+          type: boolean
+        searchable:
+          type: boolean
+        login_identifier:
+          type: boolean
+        editable_by_user:
+          type: boolean
+        visible_to_user:
+          type: boolean
+        sensitive:
+          type: boolean
+        verification_required:
+          type: boolean
+        validation:
+          $ref: "#/components/schemas/AttributeValidation"
+        default_value: {}
+        display_order:
+          type: integer
+
+    SchemaDefinition:
+      type: object
+      required: [attributes]
+      properties:
+        attributes:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttributeDefinition"
+
+    SchemaVersion:
+      type: object
+      required: [id, realm_id, version_number, status, definition, json_schema, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        realm_id:
+          type: string
+          format: uuid
+        version_number:
+          type: integer
+        status:
+          type: string
+          enum: [draft, published, archived]
+        definition:
+          $ref: "#/components/schemas/SchemaDefinition"
+        json_schema:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+        published_at:
+          type: string
+          format: date-time
+
+    SchemaImpactReport:
+      type: object
+      properties:
+        added_attributes:
+          type: array
+          items:
+            type: string
+        removed_attribute_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        newly_required_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        newly_unique_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        newly_login_identifier_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        affected_users_count:
+          type: integer
+
+    User:
+      type: object
+      required: [id, realm_id, enabled, attributes, schema_version, version, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        realm_id:
+          type: string
+          format: uuid
+        enabled:
+          type: boolean
+        locked_until:
+          type: string
+          format: date-time
+        attributes:
+          type: object
+          additionalProperties: true
+        schema_version:
+          type: integer
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ClaimMapping:
+      type: object
+      required: [source_attribute, target_claim, required_scope]
+      properties:
+        source_attribute:
+          type: string
+        target_claim:
+          type: string
+        required_scope:
+          type: string
+
+    ClientSettings:
+      type: object
+      properties:
+        access_token_ttl_seconds:
+          type: integer
+          minimum: 60
+          maximum: 900
+        id_token_ttl_seconds:
+          type: integer
+          minimum: 60
+          maximum: 900
+        refresh_token_ttl_seconds:
+          type: integer
+          minimum: 300
+          maximum: 2592000
+        require_consent:
+          type: boolean
+        claim_mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClaimMapping"
+
+    Client:
+      type: object
+      required: [id, realm_id, client_id, name, client_type, status, redirect_uris, settings, version, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        realm_id:
+          type: string
+          format: uuid
+        client_id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        client_type:
+          type: string
+          enum: [public, confidential]
+        status:
+          type: string
+          enum: [active, disabled]
+        redirect_uris:
+          type: array
+          items:
+            type: string
+        post_logout_redirect_uris:
+          type: array
+          items:
+            type: string
+        allowed_origins:
+          type: array
+          items:
+            type: string
+        audiences:
+          type: array
+          items:
+            type: string
+        allowed_scopes:
+          type: array
+          items:
+            type: string
+        default_scopes:
+          type: array
+          items:
+            type: string
+        backchannel_logout_uri:
+          type: string
+        settings:
+          $ref: "#/components/schemas/ClientSettings"
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateClientRequest:
+      type: object
+      required: [client_id, name, client_type, redirect_uris]
+      properties:
+        client_id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        client_type:
+          type: string
+          enum: [public, confidential]
+        redirect_uris:
+          type: array
+          items:
+            type: string
+        post_logout_redirect_uris:
+          type: array
+          items:
+            type: string
+        allowed_origins:
+          type: array
+          items:
+            type: string
+        audiences:
+          type: array
+          items:
+            type: string
+        allowed_scopes:
+          type: array
+          items:
+            type: string
+        default_scopes:
+          type: array
+          items:
+            type: string
+        backchannel_logout_uri:
+          type: string
+        settings:
+          $ref: "#/components/schemas/ClientSettings"
+
+    UpdateClientRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+        name:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [active, disabled]
+        redirect_uris:
+          type: array
+          items:
+            type: string
+        post_logout_redirect_uris:
+          type: array
+          items:
+            type: string
+        allowed_origins:
+          type: array
+          items:
+            type: string
+        audiences:
+          type: array
+          items:
+            type: string
+        allowed_scopes:
+          type: array
+          items:
+            type: string
+        default_scopes:
+          type: array
+          items:
+            type: string
+        backchannel_logout_uri:
+          type: string
+        settings:
+          $ref: "#/components/schemas/ClientSettings"
+
+    RealmKeyMetadata:
+      type: object
+      required: [id, realm_id, kid, algorithm, status, public_jwk, key_version, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        realm_id:
+          type: string
+          format: uuid
+        kid:
+          type: string
+        algorithm:
+          type: string
+          enum: [ES256, RS256]
+        status:
+          type: string
+          enum: [active, verify_only, revoked]
+        public_jwk:
+          type: object
+        key_version:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    AuditEvent:
+      type: object
+      required: [id, event_type, actor_type, resource_type, outcome, occurred_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        realm_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+        actor_type:
+          type: string
+        actor_id:
+          type: string
+          format: uuid
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+        outcome:
+          type: string
+          enum: [success, failure, denied]
+        correlation_id:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        occurred_at:
+          type: string
+          format: date-time

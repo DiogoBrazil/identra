@@ -156,6 +156,9 @@ type noopAuditRepo struct{}
 
 func (noopAuditRepo) Record(context.Context, audit.Event) error                  { return nil }
 func (noopAuditRepo) RecordTx(context.Context, database.DBTX, audit.Event) error { return nil }
+func (noopAuditRepo) List(context.Context, audit.ListFilter) ([]audit.Event, error) {
+	return nil, nil
+}
 
 type memoryRealmRepo struct {
 	mu     sync.Mutex

@@ -64,6 +64,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	h.registerIdentityRoutes(mux)
 	h.registerClientRoutes(mux)
 	h.registerKeyRoutes(mux)
+	h.registerAuditRoutes(mux)
 }
 
 func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *http.Request, SessionActor)) http.Handler {
