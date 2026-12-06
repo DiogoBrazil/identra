@@ -1,0 +1,179 @@
+package oidc
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/zitadel/oidc/v3/pkg/op"
+	"golang.org/x/text/language"
+)
+
+// RealmInfo contains the immutable identity needed to route and isolate OIDC requests.
+type RealmInfo struct {
+	ID   uuid.UUID
+	Slug string
+}
+
+// RealmLookup resolves an active realm by its immutable slug.
+type RealmLookup interface {
+	GetActiveBySlug(ctx context.Context, slug string) (RealmInfo, error)
+}
+
+// MultiRealmHandler serves OAuth 2.0 / OIDC endpoints under /realms/{slug}/...
+// using a single zitadel/oidc/v3 Provider whose issuer is strictly bound to
+// the trusted PUBLIC_BASE_URL and resolved realm slug.
+type MultiRealmHandler struct {
+	publicBaseURL string
+	lookup        RealmLookup
+	provider      *op.Provider
+}
+
+// ProviderConfig holds initialization parameters for MultiRealmHandler.
+type ProviderConfig struct {
+	PublicBaseURL string
+	AllowInsecure bool
+	TokenEncKey   [32]byte
+	TokenEncKeyID string
+	Lookup        RealmLookup
+	Repository    RealmRepository
+}
+
+// NewMultiRealmHandler constructs a multi-realm OIDC handler backed by zitadel/oidc/v3.
+func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
+	if cfg.PublicBaseURL == "" {
+		return nil, errors.New("PublicBaseURL is required")
+	}
+	if cfg.Lookup == nil {
+		return nil, errors.New("RealmLookup is required")
+	}
+	if cfg.Repository == nil {
+		return nil, errors.New("RealmRepository is required")
+	}
+	if cfg.TokenEncKey == ([32]byte{}) {
+		cfg.TokenEncKey = sha256.Sum256([]byte("identra-dev-ephemeral-token-key"))
+	}
+	if cfg.TokenEncKeyID == "" {
+		cfg.TokenEncKeyID = "identra-enc-1"
+	}
+
+	baseURL := strings.TrimRight(cfg.PublicBaseURL, "/")
+	storage := NewStorage(cfg.Repository)
+
+	opCfg := &op.Config{
+		CryptoKey:                         cfg.TokenEncKey,
+		CryptoKeyId:                       cfg.TokenEncKeyID,
+		CodeMethodS256:                    true,
+		AuthMethodPost:                    false,
+		AuthMethodPrivateKeyJWT:           false,
+		GrantTypeRefreshToken:             true,
+		RequestObjectSupported:            false,
+		SupportedUILocales:                []language.Tag{language.MustParse("pt-BR"), language.English},
+		BackChannelLogoutSupported:        true,
+		BackChannelLogoutSessionSupported: true,
+	}
+
+	opts := []op.Option{
+		op.WithCustomEndpoints(
+			op.NewEndpoint("authorize"),
+			op.NewEndpoint("token"),
+			op.NewEndpoint("userinfo"),
+			op.NewEndpoint("revoke"),
+			op.NewEndpoint("logout"),
+			op.NewEndpoint("jwks"),
+		),
+		op.WithCustomIntrospectionEndpoint(op.NewEndpoint("introspect")),
+	}
+	if cfg.AllowInsecure {
+		opts = append(opts, op.WithAllowInsecure())
+	}
+
+	issuerFn := func(insecure bool) (op.IssuerFromRequest, error) {
+		if err := op.ValidateIssuer(baseURL+"/realms/validation", insecure); err != nil {
+			return nil, fmt.Errorf("validate base issuer: %w", err)
+		}
+		return func(r *http.Request) string {
+			rc, ok := RealmFromContext(r.Context())
+			if !ok {
+				return ""
+			}
+			return rc.Issuer
+		}, nil
+	}
+
+	provider, err := op.NewProvider(opCfg, storage, issuerFn, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("create zitadel oidc provider: %w", err)
+	}
+
+	return &MultiRealmHandler{
+		publicBaseURL: baseURL,
+		lookup:        cfg.Lookup,
+		provider:      provider,
+	}, nil
+}
+
+// Provider exposes the underlying *op.Provider for AuthCallbackURL construction in login flows.
+func (h *MultiRealmHandler) Provider() *op.Provider {
+	return h.provider
+}
+
+// ServeHTTP resolves /realms/{slug}/... into a trusted RealmContext and strips the prefix
+// before delegating to the zitadel/oidc/v3 Provider router.
+func (h *MultiRealmHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	slug, rest, ok := splitRealmPath(r.URL.Path)
+	if !ok {
+		writeOIDCNotFound(w, "realm endpoint not found")
+		return
+	}
+
+	realm, err := h.lookup.GetActiveBySlug(r.Context(), slug)
+	if err != nil {
+		writeOIDCNotFound(w, "realm not found or disabled")
+		return
+	}
+
+	rc := RealmContext{
+		ID:     realm.ID,
+		Slug:   realm.Slug,
+		Issuer: h.publicBaseURL + "/realms/" + realm.Slug,
+	}
+	ctx := WithRealmContext(r.Context(), rc)
+	r2 := r.Clone(ctx)
+	r2.URL.Path = rest
+	if r2.URL.RawPath != "" {
+		r2.URL.RawPath = rest
+	}
+	h.provider.ServeHTTP(w, r2)
+}
+
+func splitRealmPath(path string) (slug, rest string, ok bool) {
+	if !strings.HasPrefix(path, "/realms/") {
+		return "", "", false
+	}
+	trimmed := strings.TrimPrefix(path, "/realms/")
+	idx := strings.IndexByte(trimmed, '/')
+	if idx <= 0 {
+		return "", "", false
+	}
+	slug = trimmed[:idx]
+	rest = trimmed[idx:]
+	if slug == "" || slug == "." || slug == ".." || strings.Contains(slug, "\\") {
+		return "", "", false
+	}
+	return slug, rest, true
+}
+
+func writeOIDCNotFound(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error":             "invalid_request",
+		"error_description": msg,
+	})
+}

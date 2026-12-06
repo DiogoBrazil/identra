@@ -1,0 +1,259 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/DiogoBrazil/identra/internal/admin"
+	"github.com/DiogoBrazil/identra/internal/audit"
+	"github.com/DiogoBrazil/identra/internal/config"
+	"github.com/DiogoBrazil/identra/internal/crypto"
+	"github.com/DiogoBrazil/identra/internal/oidc"
+	"github.com/DiogoBrazil/identra/internal/platform/database"
+	"github.com/DiogoBrazil/identra/internal/platform/httpserver"
+	"github.com/DiogoBrazil/identra/internal/platform/telemetry"
+	"github.com/DiogoBrazil/identra/internal/realm"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(2)
+	}
+
+	subcmd := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch subcmd {
+	case "serve":
+		err = runServe()
+	case "migrate":
+		err = runMigrate()
+	case "bootstrap-admin":
+		err = runBootstrapAdmin(args)
+	case "healthcheck":
+		err = runHealthcheck()
+	default:
+		printUsage()
+		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "identra %s failed: %v\n", subcmd, err)
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Fprintln(os.Stderr, "Usage: identra <serve|migrate|bootstrap-admin|healthcheck>")
+}
+
+func runMigrate() error {
+	dsn := firstNonEmpty(readEnvOrFile("MIGRATOR_DATABASE_URL"), readEnvOrFile("DATABASE_URL"))
+	if dsn == "" {
+		return errors.New("MIGRATOR_DATABASE_URL or DATABASE_URL is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := database.Migrate(ctx, dsn); err != nil {
+		return err
+	}
+	fmt.Println("migrations applied successfully")
+	return nil
+}
+
+func runBootstrapAdmin(args []string) error {
+	fs := flag.NewFlagSet("bootstrap-admin", flag.ContinueOnError)
+	email := fs.String("email", "", "Global administrator email")
+	passwordFile := fs.String("password-file", "", "Path to file containing administrator password")
+	passwordEnv := fs.String("password-env", "IDENTRA_BOOTSTRAP_PASSWORD", "Environment variable containing administrator password")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*email) == "" {
+		return errors.New("--email is required")
+	}
+
+	var password string
+	if *passwordFile != "" {
+		b, err := os.ReadFile(*passwordFile)
+		if err != nil {
+			return fmt.Errorf("read --password-file: %w", err)
+		}
+		password = strings.TrimRight(string(b), "\r\n")
+	} else {
+		password = os.Getenv(*passwordEnv)
+	}
+	if password == "" {
+		return fmt.Errorf("password must be provided via --password-file or %s", *passwordEnv)
+	}
+
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := database.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	cipher, err := crypto.NewEnvelopeCipher(cfg.MasterKey)
+	if err != nil {
+		return err
+	}
+	hasher := crypto.NewPasswordHasher(crypto.Argon2Params{}, 0)
+	auditSvc := audit.NewService(audit.NewPostgresRepository(pool))
+	adminSvc := admin.NewService(admin.NewPostgresRepository(pool, auditSvc), hasher, cipher, auditSvc)
+
+	created, err := adminSvc.BootstrapGlobalAdmin(ctx, *email, password)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("global administrator bootstrapped: id=%s email=%s\n", created.ID, created.Email)
+	return nil
+}
+
+func runServe() error {
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		return err
+	}
+
+	logger := telemetry.NewLogger(cfg.LogFormat, cfg.LogLevel, os.Stdout)
+	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := database.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	cipher, err := crypto.NewEnvelopeCipher(cfg.MasterKey)
+	if err != nil {
+		return err
+	}
+	hasher := crypto.NewPasswordHasher(crypto.Argon2Params{}, 0)
+
+	auditRepo := audit.NewPostgresRepository(pool)
+	auditSvc := audit.NewService(auditRepo)
+	realmRepo := realm.NewPostgresRepository(pool, auditSvc)
+	realmSvc := realm.NewService(realmRepo, cipher)
+	adminRepo := admin.NewPostgresRepository(pool, auditSvc)
+	adminSvc := admin.NewService(adminRepo, hasher, cipher, auditSvc)
+	adminHandler := admin.NewHandler(adminSvc, realmSvc, auditSvc, cfg.CookieSecure)
+
+	tokenEncKey := sha256.Sum256(append([]byte("identra:oidc:token-enc:"), cfg.MasterKey...))
+	oidcRepo := oidc.NewPostgresPoCRepository(pool, cipher)
+	oidcHandler, err := oidc.NewMultiRealmHandler(oidc.ProviderConfig{
+		PublicBaseURL: cfg.PublicBaseURL,
+		AllowInsecure: cfg.Env != config.EnvProduction,
+		TokenEncKey:   tokenEncKey,
+		TokenEncKeyID: "identra-v1",
+		Lookup:        &realmLookupAdapter{svc: realmSvc},
+		Repository:    oidcRepo,
+	})
+	if err != nil {
+		return err
+	}
+
+	router := httpserver.NewRouter(httpserver.Dependencies{
+		Logger:       logger,
+		CookieSecure: cfg.CookieSecure,
+		ReadyCheck: func(c context.Context) error {
+			return pool.Ping(c)
+		},
+		OIDCHandler: oidcHandler,
+		RegisterAPI: adminHandler.RegisterRoutes,
+	})
+
+	srv := httpserver.NewServer(cfg.HTTPAddr, router)
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("identra server starting", "addr", cfg.HTTPAddr, "env", cfg.Env)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		logger.Info("shutdown signal received")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutCtx)
+	}
+}
+
+func runHealthcheck() error {
+	addr := os.Getenv("HTTP_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + addr + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected healthz status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+type realmLookupAdapter struct {
+	svc *realm.Service
+}
+
+func (a *realmLookupAdapter) GetActiveBySlug(ctx context.Context, slug string) (oidc.RealmInfo, error) {
+	r, err := a.svc.GetBySlug(ctx, slug)
+	if err != nil {
+		return oidc.RealmInfo{}, err
+	}
+	if r.Status != realm.StatusActive {
+		return oidc.RealmInfo{}, oidc.ErrRealmDisabled
+	}
+	return oidc.RealmInfo{ID: r.ID, Slug: r.Slug}, nil
+}
+
+func readEnvOrFile(key string) string {
+	if p := strings.TrimSpace(os.Getenv(key + "_FILE")); p != "" {
+		if b, err := os.ReadFile(p); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	return strings.TrimSpace(os.Getenv(key))
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

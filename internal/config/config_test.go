@@ -1,0 +1,118 @@
+package config
+
+import (
+	"encoding/base64"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func validBase64Key() string {
+	return base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+}
+
+func mapEnv(values map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := values[k]
+		return v, ok
+	}
+}
+
+func noFiles(string) ([]byte, error) {
+	return nil, errors.New("unexpected file read")
+}
+
+func TestLoadProductionFailFast(t *testing.T) {
+	base := map[string]string{
+		"ENV":             "production",
+		"PUBLIC_BASE_URL": "https://sso.example.com",
+		"DATABASE_URL":    "postgres://identra_app:pw@db:5432/identra",
+		"MASTER_KEY":      validBase64Key(),
+		"COOKIE_SECURE":   "true",
+		"TRUSTED_PROXIES": "10.0.0.0/8, 127.0.0.1",
+	}
+
+	cfg, err := Load(mapEnv(base), noFiles)
+	if err != nil {
+		t.Fatalf("expected valid production config, got error: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 2 {
+		t.Fatalf("expected 2 trusted proxies, got %d", len(cfg.TrustedProxies))
+	}
+	if cfg.LogFormat != "json" {
+		t.Fatalf("expected json log format in production, got %q", cfg.LogFormat)
+	}
+
+	t.Run("rejects http in production", func(t *testing.T) {
+		env := cloneMap(base)
+		env["PUBLIC_BASE_URL"] = "http://sso.example.com"
+		if _, err := Load(mapEnv(env), noFiles); err == nil {
+			t.Fatal("expected error for http PUBLIC_BASE_URL in production")
+		}
+	})
+
+	t.Run("rejects insecure cookie in production", func(t *testing.T) {
+		env := cloneMap(base)
+		env["COOKIE_SECURE"] = "false"
+		if _, err := Load(mapEnv(env), noFiles); err == nil {
+			t.Fatal("expected error for COOKIE_SECURE=false in production")
+		}
+	})
+
+	t.Run("rejects short master key", func(t *testing.T) {
+		env := cloneMap(base)
+		env["MASTER_KEY"] = base64.StdEncoding.EncodeToString([]byte("too-short"))
+		if _, err := Load(mapEnv(env), noFiles); err == nil {
+			t.Fatal("expected error for short MASTER_KEY")
+		}
+	})
+
+	t.Run("rejects invalid CIDR", func(t *testing.T) {
+		env := cloneMap(base)
+		env["TRUSTED_PROXIES"] = "not-a-cidr"
+		if _, err := Load(mapEnv(env), noFiles); err == nil {
+			t.Fatal("expected error for invalid TRUSTED_PROXIES")
+		}
+	})
+}
+
+func TestLoadFromSecretFiles(t *testing.T) {
+	env := map[string]string{
+		"ENV":               "production",
+		"PUBLIC_BASE_URL":   "https://sso.example.com/",
+		"DATABASE_URL_FILE": "/run/secrets/db_url",
+		"MASTER_KEY_FILE":   "/run/secrets/master_key",
+	}
+	readFile := func(path string) ([]byte, error) {
+		switch path {
+		case "/run/secrets/db_url":
+			return []byte("postgres://identra_app:pw@db:5432/identra\n"), nil
+		case "/run/secrets/master_key":
+			return []byte(validBase64Key() + "\n"), nil
+		default:
+			return nil, errors.New("file not found")
+		}
+	}
+
+	cfg, err := Load(mapEnv(env), readFile)
+	if err != nil {
+		t.Fatalf("expected secret file load to succeed, got: %v", err)
+	}
+	if cfg.PublicBaseURL != "https://sso.example.com" {
+		t.Fatalf("expected trailing slash trimmed, got %q", cfg.PublicBaseURL)
+	}
+	if !strings.Contains(cfg.DatabaseURL, "identra_app") {
+		t.Fatalf("unexpected DatabaseURL: %q", cfg.DatabaseURL)
+	}
+	if len(cfg.MasterKey) != 32 {
+		t.Fatalf("expected 32-byte master key, got %d", len(cfg.MasterKey))
+	}
+}
+
+func cloneMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
