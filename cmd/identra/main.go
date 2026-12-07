@@ -277,6 +277,10 @@ func runServe() error {
 		}()
 	}
 
+	var adminHost string
+	if cfg.AdminBaseParsedURL != nil {
+		adminHost = cfg.AdminBaseParsedURL.Host
+	}
 	router := httpserver.NewRouter(httpserver.Dependencies{
 		Logger:       logger,
 		Metrics:      metrics,
@@ -287,6 +291,8 @@ func runServe() error {
 		OIDCHandler:    realmDispatcher,
 		AdminUIHandler: adminweb.Handler(),
 		RegisterAPI:    adminHandler.RegisterRoutes,
+		PublicHost:     cfg.PublicBaseParsedURL.Host,
+		AdminHost:      adminHost,
 	})
 
 	srv := httpserver.NewServer(cfg.HTTPAddr, router)

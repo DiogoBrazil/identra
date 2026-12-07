@@ -26,6 +26,8 @@ type Config struct {
 	MetricsAddr         string
 	PublicBaseURL       string
 	PublicBaseParsedURL *url.URL
+	AdminBaseURL        string
+	AdminBaseParsedURL  *url.URL
 	DatabaseURL         string
 	MigratorDatabaseURL string
 	MasterKey           []byte
@@ -73,6 +75,8 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 
 	publicBaseURL, _ := lookupEnv("PUBLIC_BASE_URL")
 	publicBaseURL = strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
+	adminBaseURL, _ := lookupEnv("ADMIN_BASE_URL")
+	adminBaseURL = strings.TrimRight(strings.TrimSpace(adminBaseURL), "/")
 
 	dbURL, err := getEnvOrFile("DATABASE_URL")
 	if err != nil {
@@ -131,6 +135,7 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		HTTPAddr:            httpAddr,
 		MetricsAddr:         metricsAddr,
 		PublicBaseURL:       publicBaseURL,
+		AdminBaseURL:        adminBaseURL,
 		DatabaseURL:         dbURL,
 		MigratorDatabaseURL: migratorURL,
 		MasterKey:           masterKey,
@@ -158,13 +163,24 @@ func (c *Config) Validate() error {
 		return errors.New("PUBLIC_BASE_URL is required")
 	}
 	parsedURL, err := url.Parse(c.PublicBaseURL)
-	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Hostname() == "" || parsedURL.User != nil {
 		return fmt.Errorf("invalid PUBLIC_BASE_URL %q", c.PublicBaseURL)
 	}
 	if parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
 		return errors.New("PUBLIC_BASE_URL must not contain query parameters or fragments")
 	}
 	c.PublicBaseParsedURL = parsedURL
+	if c.AdminBaseURL != "" {
+		adminURL, err := url.Parse(c.AdminBaseURL)
+		if err != nil || (adminURL.Scheme != "http" && adminURL.Scheme != "https") || adminURL.Hostname() == "" || adminURL.User != nil ||
+			adminURL.Path != "" || adminURL.RawQuery != "" || adminURL.ForceQuery || adminURL.Fragment != "" {
+			return errors.New("ADMIN_BASE_URL must be an HTTP origin")
+		}
+		if strings.EqualFold(strings.TrimSuffix(adminURL.Hostname(), "."), strings.TrimSuffix(parsedURL.Hostname(), ".")) {
+			return errors.New("ADMIN_BASE_URL must use a hostname distinct from PUBLIC_BASE_URL")
+		}
+		c.AdminBaseParsedURL = adminURL
+	}
 
 	if c.DatabaseURL == "" {
 		return errors.New("DATABASE_URL is required")
@@ -192,6 +208,9 @@ func (c *Config) Validate() error {
 		}
 		if !c.CookieSecure {
 			return errors.New("COOKIE_SECURE must be true in production")
+		}
+		if c.AdminBaseParsedURL == nil || c.AdminBaseParsedURL.Scheme != "https" {
+			return errors.New("ADMIN_BASE_URL must be an HTTPS origin in production")
 		}
 	}
 

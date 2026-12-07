@@ -8,13 +8,15 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/pg_superuser_password
     secrets:
       - pg_superuser_password
+      - identra_app_password
+      - identra_migrator_password
     volumes:
       - pgdata:/var/lib/postgresql
-      - ./deploy/postgres/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+      - ./deploy/postgres/init-production-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-identra}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-identra}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -54,6 +56,7 @@ services:
       ENV: production
       HTTP_ADDR: ":8080"
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:?ADMIN_BASE_URL is required}
       COOKIE_SECURE: "true"
       LOG_FORMAT: json
       DATABASE_URL_FILE: /run/secrets/identra_app_dsn
@@ -88,6 +91,10 @@ volumes:
 secrets:
   pg_superuser_password:
     file: ./secrets/pg_superuser_password.txt
+  identra_app_password:
+    file: ./secrets/identra_app_password.txt
+  identra_migrator_password:
+    file: ./secrets/identra_migrator_password.txt
   identra_migrator_dsn:
     file: ./secrets/identra_migrator_dsn.txt
   identra_app_dsn:

@@ -8,6 +8,40 @@ import (
 	"testing"
 )
 
+func TestAdministrativeAndPublicHostsAreIsolated(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	router := NewRouter(Dependencies{
+		PublicHost:     "sso.example.test",
+		AdminHost:      "admin.example.test:443",
+		CookieSecure:   true,
+		OIDCHandler:    ok,
+		AdminUIHandler: ok,
+		RegisterAPI: func(mux *http.ServeMux) {
+			mux.Handle("/api/v1/admin/auth/me", ok)
+		},
+	})
+	for _, tc := range []struct {
+		host, target string
+		status       int
+	}{
+		{"admin.example.test", "/admin/", http.StatusNoContent},
+		{"admin.example.test", "/api/v1/admin/auth/me", http.StatusNoContent},
+		{"admin.example.test", "/realms/example/jwks", http.StatusNotFound},
+		{"sso.example.test", "/realms/example/jwks", http.StatusNoContent},
+		{"sso.example.test", "/api/v1/admin/auth/me", http.StatusNotFound},
+		{"unknown.example.test", "/admin/", http.StatusNotFound},
+		{"unknown.example.test", "/healthz", http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "https://"+tc.host+tc.target, nil)
+		req.Header.Set("X-Forwarded-Host", "admin.example.test")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("%s%s returned %d, want %d", tc.host, tc.target, rec.Code, tc.status)
+		}
+	}
+}
+
 func TestHealthzReadyzAndSecurityHeaders(t *testing.T) {
 	router := NewRouter(Dependencies{
 		CookieSecure: true,

@@ -27,6 +27,8 @@ type Dependencies struct {
 	OIDCHandler    http.Handler
 	AdminUIHandler http.Handler
 	RegisterAPI    func(mux *http.ServeMux)
+	PublicHost     string
+	AdminHost      string
 }
 
 // NewRouter builds the root http.Handler with security headers, request IDs, payload limits,
@@ -55,23 +57,52 @@ func NewRouter(deps Dependencies) http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ready"})
 	})
 
+	adminMux := mux
+	if deps.AdminHost != "" {
+		adminMux = http.NewServeMux()
+	}
 	if deps.OIDCHandler != nil {
 		mux.Handle("/realms/", deps.OIDCHandler)
 	}
 	if deps.AdminUIHandler != nil {
-		mux.Handle("/admin/", deps.AdminUIHandler)
-		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+		adminMux.Handle("/admin/", deps.AdminUIHandler)
+		adminMux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/admin/", http.StatusFound)
 		})
-		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		adminMux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/admin/", http.StatusFound)
 		})
 	}
 	if deps.RegisterAPI != nil {
-		deps.RegisterAPI(mux)
+		deps.RegisterAPI(adminMux)
 	}
 
 	var handler http.Handler = mux
+	if deps.AdminHost != "" {
+		defaultPort := ":80"
+		if deps.CookieSecure {
+			defaultPort = ":443"
+		}
+		publicHost := strings.TrimSuffix(deps.PublicHost, defaultPort)
+		adminHost := strings.TrimSuffix(deps.AdminHost, defaultPort)
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Internal probes use the listener address. All other requests must
+			// use the configured host as supplied by the TLS ingress.
+			if r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
+				mux.ServeHTTP(w, r)
+				return
+			}
+			host := strings.TrimSuffix(r.Host, defaultPort)
+			switch {
+			case strings.EqualFold(host, adminHost):
+				adminMux.ServeHTTP(w, r)
+			case strings.EqualFold(host, publicHost):
+				mux.ServeHTTP(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+	}
 	handler = maxBodyMiddleware(maxRequestBodyBytes, handler)
 	handler = securityHeadersMiddleware(deps.CookieSecure, handler)
 	handler = requestContextAndLogMiddleware(deps.Logger, deps.Metrics, handler)

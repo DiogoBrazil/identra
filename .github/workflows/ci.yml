@@ -20,12 +20,12 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d35c59abb061a4a6f39e7a3bb7d6f4a629566e00 # v5.5.0
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.4"
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24"
+          node-version: "24.20.0"
           cache: npm
           cache-dependency-path: web/admin/package-lock.json
 
@@ -52,7 +52,15 @@ jobs:
         run: go test -race -v ./...
 
       - name: Build binary
-        run: go build -trimpath -o /tmp/identra ./cmd/identra
+        run: CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /tmp/identra ./cmd/identra
+
+      - name: Check source and binary for Go advisories
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go version -m /tmp/identra
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -mode=binary /tmp/identra
 
   integration-postgres19:
     name: PostgreSQL 19 RLS & Schema Integration
@@ -78,7 +86,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d35c59abb061a4a6f39e7a3bb7d6f4a629566e00 # v5.5.0
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.4"
 
       - name: Install PostgreSQL client & initialize non-BYPASSRLS roles
         run: |
@@ -87,6 +95,8 @@ jobs:
 
       - name: Run PostgreSQL 19 integration suite
         env:
+          GOTOOLCHAIN: local
+          IDENTRA_TEST_REQUIRE_POSTGRES: "1"
           IDENTRA_TEST_MIGRATOR_DATABASE_URL: postgres://identra_migrator:identra_migrator_dev_password@127.0.0.1:5432/identra?sslmode=disable
           IDENTRA_TEST_DATABASE_URL: postgres://identra_app:identra_app_dev_password@127.0.0.1:5432/identra?sslmode=disable
         run: go test -race -v ./tests/integration/...

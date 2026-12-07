@@ -26,6 +26,7 @@ func TestLoadProductionFailFast(t *testing.T) {
 	base := map[string]string{
 		"ENV":             "production",
 		"PUBLIC_BASE_URL": "https://sso.example.com",
+		"ADMIN_BASE_URL":  "https://admin.example.com",
 		"DATABASE_URL":    "postgres://identra_app:pw@db:5432/identra",
 		"MASTER_KEY":      validBase64Key(),
 		"COOKIE_SECURE":   "true",
@@ -59,6 +60,16 @@ func TestLoadProductionFailFast(t *testing.T) {
 		}
 	})
 
+	for _, invalidOrigin := range []string{"", "http://admin.example.com", "https://sso.example.com:9443", "https://admin.example.com/path"} {
+		t.Run("invalid admin origin "+invalidOrigin, func(t *testing.T) {
+			env := cloneMap(base)
+			env["ADMIN_BASE_URL"] = invalidOrigin
+			if _, err := Load(mapEnv(env), noFiles); err == nil {
+				t.Fatal("production accepted an invalid administrative origin")
+			}
+		})
+	}
+
 	t.Run("rejects short master key", func(t *testing.T) {
 		env := cloneMap(base)
 		env["MASTER_KEY"] = base64.StdEncoding.EncodeToString([]byte("too-short"))
@@ -80,6 +91,7 @@ func TestLoadFromSecretFiles(t *testing.T) {
 	env := map[string]string{
 		"ENV":               "production",
 		"PUBLIC_BASE_URL":   "https://sso.example.com/",
+		"ADMIN_BASE_URL":    "https://admin.example.com",
 		"DATABASE_URL_FILE": "/run/secrets/db_url",
 		"MASTER_KEY_FILE":   "/run/secrets/master_key",
 	}
