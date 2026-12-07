@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { createUser, deleteUser, listUsers, updateUser } from '../api';
+  import { createUser, deleteUser, listUserSessions, listUsers, revokeUserSessions, updateUser } from '../api';
   import { extractUserPrimaryLabel, formatDateTime, shortID } from '../format';
-  import type { User } from '../types';
+  import type { User, UserSession } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
@@ -28,6 +28,10 @@
   let createModal: Modal | undefined = $state();
   let editModal: Modal | undefined = $state();
   let deleteModal: Modal | undefined = $state();
+  let sessionsModal: Modal | undefined = $state();
+  let sessionsUser = $state<User | null>(null);
+  let sessions = $state<UserSession[]>([]);
+  let sessionsLoading = $state(false);
 
   let attrJSON = $state('{\n  "email": ""\n}');
   let password = $state('');
@@ -109,6 +113,36 @@
     editing = u;
     editAttrJSON = JSON.stringify(u.attributes, null, 2);
     editModal?.open();
+  }
+
+  async function openSessions(u: User) {
+    modalError = '';
+    sessionsUser = u;
+    sessions = [];
+    sessionsLoading = true;
+    sessionsModal?.open();
+    try {
+      sessions = await listUserSessions(realmID, u.id);
+    } catch (err) {
+      modalError = err instanceof Error ? err.message : 'Não foi possível carregar as sessões.';
+    } finally {
+      sessionsLoading = false;
+    }
+  }
+
+  async function confirmRevokeSessions() {
+    if (!sessionsUser) return;
+    busy = true;
+    modalError = '';
+    try {
+      await revokeUserSessions(realmID, sessionsUser.id);
+      sessionsModal?.close();
+      feedback = `Sessões de ${extractUserPrimaryLabel(sessionsUser).primary} encerradas. Tokens e refresh tokens foram revogados.`;
+    } catch (err) {
+      modalError = err instanceof Error ? err.message : 'Não foi possível encerrar as sessões.';
+    } finally {
+      busy = false;
+    }
   }
 
   function openDelete(u: User) {
@@ -326,6 +360,10 @@
                     <Icon name="edit" size={13} />
                     <span>Editar</span>
                   </button>
+                  <button type="button" onclick={() => openSessions(u)} class="btn btn-secondary btn-sm">
+                    <Icon name="logout" size={13} />
+                    <span>Sessões</span>
+                  </button>
                   <button type="button" onclick={() => openDelete(u)} class="btn btn-danger-outline btn-sm">
                     <Icon name="trash" size={13} />
                     <span>Excluir</span>
@@ -457,6 +495,44 @@
     </button>
     <button type="submit" form="edit-user-form" disabled={busy || !editJSONState.valid} class="btn btn-primary">
       {busy ? 'Salvando…' : 'Salvar alterações'}
+    </button>
+  {/snippet}
+</Modal>
+
+<!-- User Sessions Modal -->
+<Modal
+  bind:this={sessionsModal}
+  title="Sessões ativas"
+  subtitle={sessionsUser ? extractUserPrimaryLabel(sessionsUser).primary : undefined}
+  titleId="user-sessions-title"
+>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
+  {/if}
+  {#if sessionsLoading}
+    <p class="text-sm text-[#656b75]">Carregando sessões…</p>
+  {:else if sessions.length === 0}
+    <p class="text-sm text-[#656b75]">Nenhuma sessão ativa.</p>
+  {:else}
+    <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db] text-xs">
+      {#each sessions as s (s.id)}
+        <li class="px-3 py-2 flex flex-wrap justify-between gap-2">
+          <span>Login em <strong class="tabular-nums">{formatDateTime(s.auth_time)}</strong> · {s.amr.join(', ') || 'pwd'}</span>
+          <span class="text-[#656b75] tabular-nums">expira {formatDateTime(s.expires_at)}</span>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  <p class="mt-4 text-xs text-[#656b75]">
+    Encerrar revoga as sessões SSO, os refresh tokens e os access tokens do usuário em todas as aplicações, e notifica os clientes com back-channel logout.
+    Access tokens JWT já emitidos continuam aceitos por APIs que os validam localmente até expirarem.
+  </p>
+
+  {#snippet footer()}
+    <button type="button" onclick={() => sessionsModal?.close()} class="btn btn-secondary">Fechar</button>
+    <button type="button" disabled={busy || sessionsLoading || sessions.length === 0} onclick={confirmRevokeSessions} class="btn btn-danger">
+      <Icon name="logout" size={15} />
+      <span>{busy ? 'Encerrando…' : 'Encerrar todas as sessões'}</span>
     </button>
   {/snippet}
 </Modal>

@@ -26,6 +26,31 @@ export interface RealmSettings {
   password_min_length: number;
   session_ttl_seconds: number;
   session_idle_seconds: number;
+  /** OIDC standard claim name -> schema attribute. null keeps the legacy same-name mapping. */
+  standard_claims: Record<string, string> | null;
+  password_reset_enabled: boolean;
+  recovery_email_attribute?: string;
+}
+
+export interface StandardClaimInfo {
+  name: string;
+  scope: 'profile' | 'email' | 'phone';
+  attribute_types: string[];
+}
+
+export interface ServerInfo {
+  public_base_url: string;
+  password_reset_delivery: boolean;
+  standard_claims: StandardClaimInfo[];
+}
+
+export interface UserSession {
+  id: string;
+  auth_time: string;
+  amr: string[];
+  expires_at: string;
+  idle_expires_at: string;
+  created_at: string;
 }
 
 export interface RealmTheme {
@@ -72,6 +97,8 @@ export interface AttributeDefinition {
   login_identifier: boolean;
   editable_by_user: boolean;
   visible_to_user: boolean;
+  /** Absent means shown; required attributes are always shown on the registration page. */
+  show_on_registration?: boolean;
   sensitive: boolean;
   verification_required: boolean;
   validation?: AttributeValidation;
@@ -115,10 +142,14 @@ export interface User {
   updated_at: string;
 }
 
+export type TokenDestination = 'access_token' | 'id_token' | 'userinfo';
+
 export interface ClaimMapping {
   source_attribute: string;
   target_claim: string;
   required_scope: string;
+  /** Empty means the legacy destinations: ID token and UserInfo. */
+  destinations?: TokenDestination[];
 }
 
 export interface ClientSettings {
@@ -126,6 +157,11 @@ export interface ClientSettings {
   id_token_ttl_seconds: number;
   refresh_token_ttl_seconds: number;
   require_consent: boolean;
+  access_token_format?: 'jwt' | 'opaque';
+  /** Absent means enabled. */
+  refresh_token_enabled?: boolean;
+  standard_claims_in_id_token?: boolean;
+  standard_claims_in_access_token?: boolean;
   claim_mappings?: ClaimMapping[];
 }
 

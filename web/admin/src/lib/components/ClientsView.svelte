@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { createClient, disableClient, listClients, rotateClientSecret } from '../api';
-  import type { Client } from '../types';
+  import { createClient, disableClient, getPublishedSchema, getServerInfo, listClients, rotateClientSecret } from '../api';
+  import type { AttributeDefinition, Client } from '../types';
+  import ClientEditor from './ClientEditor.svelte';
+  import ClientIntegration from './ClientIntegration.svelte';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
@@ -28,6 +30,10 @@
   let createModal: Modal | undefined = $state();
   let secretModal: Modal | undefined = $state();
   let disableModal: Modal | undefined = $state();
+  let editor: ClientEditor | undefined = $state();
+  let integration: ClientIntegration | undefined = $state();
+  let schemaAttributes = $state<AttributeDefinition[]>([]);
+  let publicBaseURL = $state(typeof location !== 'undefined' ? location.origin : '');
 
   let revealedSecret = $state('');
   let secretClientID = $state('');
@@ -79,7 +85,14 @@
     loading = true;
     errorMsg = '';
     try {
-      items = await listClients(realmID);
+      const [clients, schema, info] = await Promise.all([
+        listClients(realmID),
+        getPublishedSchema(realmID).catch(() => null),
+        getServerInfo().catch(() => null)
+      ]);
+      items = clients;
+      schemaAttributes = schema?.definition.attributes ?? [];
+      if (info?.public_base_url) publicBaseURL = info.public_base_url;
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os clientes.';
     } finally {
@@ -324,6 +337,16 @@
               </td>
               <td data-label="Ações" class="whitespace-nowrap">
                 <div class="flex flex-wrap items-center sm:justify-end gap-1.5">
+                  <button type="button" onclick={() => integration?.open(c)} class="btn btn-secondary btn-sm">
+                    <Icon name="globe" size={13} />
+                    <span>Integração</span>
+                  </button>
+                  {#if c.status === 'active'}
+                    <button type="button" disabled={busy} onclick={() => editor?.open(c)} class="btn btn-secondary btn-sm">
+                      <Icon name="edit" size={13} />
+                      <span>Editar</span>
+                    </button>
+                  {/if}
                   {#if c.client_type === 'confidential' && c.status === 'active'}
                     <button
                       type="button"
@@ -355,6 +378,18 @@
     </div>
   {/if}
 </div>
+
+<ClientEditor
+  bind:this={editor}
+  {realmID}
+  attributes={schemaAttributes}
+  onSaved={(c) => {
+    feedback = `Cliente "${c.client_id}" atualizado.`;
+    void refresh();
+  }}
+/>
+
+<ClientIntegration bind:this={integration} {realmSlug} {publicBaseURL} />
 
 <!-- Create Client Modal -->
 <Modal
