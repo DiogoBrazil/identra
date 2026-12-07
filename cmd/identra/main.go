@@ -21,6 +21,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/config"
 	"github.com/DiogoBrazil/identra/internal/crypto"
 	"github.com/DiogoBrazil/identra/internal/identity"
+	"github.com/DiogoBrazil/identra/internal/notify"
 	"github.com/DiogoBrazil/identra/internal/oidc"
 	"github.com/DiogoBrazil/identra/internal/platform/database"
 	"github.com/DiogoBrazil/identra/internal/platform/httpserver"
@@ -225,6 +226,7 @@ func runServe() error {
 	identitySvc := identity.NewService(identityRepo, hasher, cfg.MasterKey)
 	clientRepo := client.NewPostgresRepository(pool, auditSvc)
 	clientSvc := client.NewService(clientRepo)
+	identitySvc.SetPublishGuard(admin.SchemaReferenceGuard(realmSvc, clientSvc))
 	adminHandler := admin.NewHandler(adminSvc, realmSvc, identitySvc, clientSvc, auditSvc, cfg.CookieSecure)
 	adminHandler.SetKeyStore(crypto.NewPostgresKeyStoreRepository(pool, auditSvc), cipher)
 
@@ -239,7 +241,42 @@ func runServe() error {
 	tokenEncKey := sha256.Sum256(append([]byte("identra:oidc:token-enc:"), cfg.MasterKey...))
 	dispatcher := oidc.NewBackChannelLogoutDispatcher(cfg.Env != config.EnvProduction)
 	oidcRepo := oidc.NewPostgresRepository(pool, cipher, clientSvc, auditSvc, dispatcher)
+	oidcRepo.SetPublicBaseURL(cfg.PublicBaseURL)
+	authSvc.SetLogoutNotifier(oidcRepo)
 	authHandler.SetAuthFlowStore(oidcRepo)
+
+	// Password reset by e-mail is available only when SMTP is configured for the instance.
+	var recoveryNotifier auth.RecoveryNotifier
+	if cfg.SMTP.Enabled() {
+		sender, err := notify.NewSMTPSender(notify.SMTPConfig{
+			Host:             cfg.SMTP.Host,
+			Port:             cfg.SMTP.Port,
+			Username:         cfg.SMTP.Username,
+			Password:         cfg.SMTP.Password,
+			From:             cfg.SMTP.From,
+			TLSMode:          cfg.SMTP.TLSMode,
+			AllowPrivateHost: cfg.SMTP.AllowPrivateHost,
+		})
+		if err != nil {
+			return fmt.Errorf("configure SMTP: %w", err)
+		}
+		notifySvc := notify.NewService(notify.NewPostgresOutboxRepository(pool), cipher, sender)
+		recoveryNotifier = notifySvc
+		go notifySvc.Run(ctx, 5*time.Second, logger)
+		logger.Info("password reset e-mail delivery enabled", "smtp_host", cfg.SMTP.Host, "smtp_tls", cfg.SMTP.TLSMode)
+	}
+	recoverySvc := auth.NewRecoveryService(
+		auth.NewPostgresActionTokenRepository(pool, auditSvc),
+		identitySvc, hasher, recoveryNotifier, rateLimiter, cfg.PublicBaseURL,
+	)
+	recoverySvc.SetLogoutNotifier(oidcRepo)
+	authHandler.SetRecoveryService(recoverySvc)
+	adminHandler.SetAuthService(authSvc)
+	adminHandler.SetServerInfo(admin.ServerInfo{
+		PublicBaseURL:         cfg.PublicBaseURL,
+		PasswordResetDelivery: recoveryNotifier != nil,
+	})
+
 	authMux := http.NewServeMux()
 	authHandler.RegisterRoutes(authMux)
 
@@ -248,6 +285,7 @@ func runServe() error {
 		AllowInsecure: cfg.Env != config.EnvProduction,
 		TokenEncKey:   tokenEncKey,
 		TokenEncKeyID: "identra-v1",
+		CookieSecure:  cfg.CookieSecure,
 		Lookup:        &realmLookupAdapter{svc: realmSvc},
 		Repository:    oidcRepo,
 	})

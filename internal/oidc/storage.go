@@ -61,6 +61,12 @@ type RealmRepository interface {
 	SetIntrospectionFromToken(ctx context.Context, realmID uuid.UUID, resp *oidc.IntrospectionResponse, tokenID, subject, clientID string) error
 	SetUserinfoFromToken(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, tokenID, subject string) error
 	SetUserinfoFromRequest(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, subject, clientID string, scopes []string) error
+	PrivateClaims(ctx context.Context, realmID uuid.UUID, subject, clientID string, scopes []string) (map[string]any, error)
+}
+
+// sessionBoundRequest is implemented by token requests tied to an SSO session.
+type sessionBoundRequest interface {
+	sessionID() *uuid.UUID
 }
 
 // Storage adapts RealmRepository to zitadel/oidc/v3's op.Storage interface,
@@ -248,13 +254,22 @@ func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string,
 	return nil
 }
 
-// SetUserinfoFromRequest populates standard userinfo claims for ID tokens.
+// SetUserinfoFromRequest populates the ID token's attribute claims and its session ID (sid),
+// which RPs need to match back-channel logout tokens (OIDC Back-Channel Logout 1.0 §2.1).
 func (s *Storage) SetUserinfoFromRequest(ctx context.Context, userinfo *oidc.UserInfo, request op.IDTokenRequest, scopes []string) error {
 	rc, err := requireRealm(ctx)
 	if err != nil {
 		return err
 	}
-	return s.repo.SetUserinfoFromRequest(ctx, rc.ID, userinfo, request.GetSubject(), request.GetClientID(), scopes)
+	if err := s.repo.SetUserinfoFromRequest(ctx, rc.ID, userinfo, request.GetSubject(), request.GetClientID(), scopes); err != nil {
+		return err
+	}
+	if bound, ok := request.(sessionBoundRequest); ok {
+		if sid := bound.sessionID(); sid != nil {
+			userinfo.AppendClaims("sid", sid.String())
+		}
+	}
+	return nil
 }
 
 // SetUserinfoFromToken populates userinfo claims for the /userinfo endpoint.
@@ -275,9 +290,27 @@ func (s *Storage) SetIntrospectionFromToken(ctx context.Context, introspection *
 	return s.repo.SetIntrospectionFromToken(ctx, rc.ID, introspection, tokenID, subject, clientID)
 }
 
-// GetPrivateClaimsFromScopes returns optional custom claims mapped for scopes.
+// GetPrivateClaimsFromScopes is superseded by GetPrivateClaimsFromRequest, which sees every granted scope.
 func (s *Storage) GetPrivateClaimsFromScopes(context.Context, string, string, []string) (map[string]any, error) {
 	return nil, nil
+}
+
+// GetPrivateClaimsFromRequest implements op.CanGetPrivateClaimsFromRequest: it returns the attribute
+// claims configured for JWT access tokens. The scopes argument has the userinfo scopes (profile,
+// email, ...) stripped by the library, so the request's full granted scopes are used instead.
+func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, request op.TokenRequest, _ []string) (map[string]any, error) {
+	rc, err := requireRealm(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clientID := ""
+	if withClient, ok := request.(interface{ GetClientID() string }); ok {
+		clientID = withClient.GetClientID()
+	}
+	if clientID == "" {
+		return nil, nil
+	}
+	return s.repo.PrivateClaims(ctx, rc.ID, request.GetSubject(), clientID, request.GetScopes())
 }
 
 // GetKeyByIDAndClientID resolves per-client public keys for private_key_jwt (Phase 5+).
@@ -604,6 +637,10 @@ func (r *MemoryPoCRepository) SetUserinfoFromToken(_ context.Context, _ uuid.UUI
 	return nil
 }
 
+func (r *MemoryPoCRepository) PrivateClaims(context.Context, uuid.UUID, string, string, []string) (map[string]any, error) {
+	return nil, nil
+}
+
 func (r *MemoryPoCRepository) SetUserinfoFromRequest(_ context.Context, _ uuid.UUID, userinfo *oidc.UserInfo, subject, _ string, _ []string) error {
 	userinfo.Subject = subject
 	return nil
@@ -618,3 +655,8 @@ func hashSecret(secret string) string {
 	sum := sha256.Sum256([]byte(secret))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
+
+var (
+	_ op.CanGetPrivateClaimsFromRequest = (*Storage)(nil)
+	_ op.CanSetUserinfoFromRequest      = (*Storage)(nil)
+)

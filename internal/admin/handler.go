@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/DiogoBrazil/identra/internal/audit"
+	"github.com/DiogoBrazil/identra/internal/auth"
 	"github.com/DiogoBrazil/identra/internal/client"
 	"github.com/DiogoBrazil/identra/internal/crypto"
 	"github.com/DiogoBrazil/identra/internal/identity"
@@ -35,6 +36,8 @@ type Handler struct {
 	keyRepo      crypto.KeyStoreRepository
 	cipher       *crypto.EnvelopeCipher
 	cookieSecure bool
+	authSvc      *auth.Service
+	serverInfo   ServerInfo
 }
 
 // NewHandler constructs the admin API HTTP handler.
@@ -65,6 +68,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	h.registerClientRoutes(mux)
 	h.registerKeyRoutes(mux)
 	h.registerAuditRoutes(mux)
+	h.registerSessionRoutes(mux)
 }
 
 func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *http.Request, SessionActor)) http.Handler {
@@ -273,6 +277,16 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 	if !ok {
 		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header or version field is required for optimistic concurrency")
 		return
+	}
+	if req.Settings != nil {
+		if err := req.Settings.Validate(); err != nil {
+			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
+			return
+		}
+		if err := h.validateRealmClaimSettings(r.Context(), realmID, *req.Settings); err != nil {
+			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
+			return
+		}
 	}
 
 	updated, err := h.realmSvc.Update(r.Context(), &actor.AdminID, realm.UpdateParams{

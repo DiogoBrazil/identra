@@ -494,7 +494,7 @@ func (h *ssoHarness) SetUserinfoFromToken(_ context.Context, realmID uuid.UUID, 
 			cl = c
 		}
 	}
-	idoidc.PopulateUserInfo(userinfo, u, cl, meta.scopes)
+	idoidc.PopulateUserInfo(userinfo, h.claimSubjectLocked(realmID, u), cl, meta.scopes, client.DestinationUserInfo)
 	return nil
 }
 func (h *ssoHarness) SetUserinfoFromRequest(_ context.Context, realmID uuid.UUID, userinfo *zoidc.UserInfo, subject, clientID string, scopes []string) error {
@@ -503,8 +503,29 @@ func (h *ssoHarness) SetUserinfoFromRequest(_ context.Context, realmID uuid.UUID
 	subUUID, _ := uuid.Parse(subject)
 	u := h.users[realmID][subUUID]
 	cl := h.clients[realmID][clientID]
-	idoidc.PopulateUserInfo(userinfo, u, cl, scopes)
+	idoidc.PopulateUserInfo(userinfo, h.claimSubjectLocked(realmID, u), cl, scopes, client.DestinationIDToken)
 	return nil
+}
+func (h *ssoHarness) PrivateClaims(_ context.Context, realmID uuid.UUID, subject, clientID string, scopes []string) (map[string]any, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	subUUID, _ := uuid.Parse(subject)
+	return idoidc.BuildClaims(h.claimSubjectLocked(realmID, h.users[realmID][subUUID]), h.clients[realmID][clientID], scopes, client.DestinationAccessToken), nil
+}
+func (h *ssoHarness) claimSubjectLocked(realmID uuid.UUID, u identity.User) idoidc.ClaimSubject {
+	sub := idoidc.ClaimSubject{UserID: u.ID, Attributes: u.Attributes}
+	for _, rl := range h.realms {
+		if rl.ID == realmID {
+			sub.Realm = rl.Settings
+		}
+	}
+	for _, sv := range h.schemas[realmID] {
+		if sv.Status == identity.SchemaStatusPublished {
+			def := sv.Definition
+			sub.Schema = &def
+		}
+	}
+	return sub
 }
 
 // AuthFlowStore

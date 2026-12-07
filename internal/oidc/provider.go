@@ -41,8 +41,10 @@ type ProviderConfig struct {
 	AllowInsecure bool
 	TokenEncKey   [32]byte
 	TokenEncKeyID string
-	Lookup        RealmLookup
-	Repository    RealmRepository
+	// CookieSecure must match the SSR auth handler so logout clears the same cookies.
+	CookieSecure bool
+	Lookup       RealmLookup
+	Repository   RealmRepository
 }
 
 // NewMultiRealmHandler constructs a multi-realm OIDC handler backed by zitadel/oidc/v3.
@@ -104,6 +106,11 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 				metadata.ResponseTypesSupported = []string{string(zoidc.ResponseTypeCode)}
 				metadata.DeviceAuthorizationEndpoint = ""
 				op.Discover(w, metadata)
+				return
+			}
+			if req.URL.Path == "/logout" {
+				lw, lr := withLogoutState(w, req, cfg.CookieSecure)
+				next.ServeHTTP(lw, lr)
 				return
 			}
 			if req.URL.Path == "/token" {
