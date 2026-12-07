@@ -50,7 +50,29 @@ func WithinRealmTx(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, f
 	if realmID == uuid.Nil {
 		return errors.New("realmID must not be nil")
 	}
+	if bound, ok := ctx.Value(realmTxKey{}).(realmTx); ok {
+		if bound.pool != pool || bound.realmID != realmID {
+			return errors.New("cannot change connection pool or realm within a bound transaction")
+		}
+		return fn(bound.tx)
+	}
 	return withinTxWithSetting(ctx, pool, "identra.realm_id", realmID.String(), fn)
+}
+
+type realmTxKey struct{}
+
+type realmTx struct {
+	pool    *pgxpool.Pool
+	realmID uuid.UUID
+	tx      pgx.Tx
+}
+
+// WithRealmTxContext lets an operation and its synchronous repository calls share
+// one transaction. Only the outer call commits or rolls back that transaction.
+func WithRealmTxContext(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, fn func(context.Context) error) error {
+	return WithinRealmTx(ctx, pool, realmID, func(tx pgx.Tx) error {
+		return fn(context.WithValue(ctx, realmTxKey{}, realmTx{pool: pool, realmID: realmID, tx: tx}))
+	})
 }
 
 // WithinGlobalAuditTx starts a transaction with transaction-local `identra.global_audit = 'true'`

@@ -218,9 +218,17 @@ func (m *memAuthRepo) UpdatePasswordCredential(_ context.Context, realmID, userI
 	return nil
 }
 
-func (m *memAuthRepo) CreateSession(_ context.Context, realmID uuid.UUID, session Session, _ audit.Event) error {
+func (m *memAuthRepo) CreateSession(_ context.Context, realmID uuid.UUID, session Session, verifiedHash, rehash string, _ audit.Event) error {
+	m.idRepo.mu.Lock()
+	defer m.idRepo.mu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if verifiedHash != "" && m.idRepo.creds[realmID][session.UserID] != verifiedHash {
+		return ErrInvalidCredentials
+	}
+	if rehash != "" {
+		m.idRepo.creds[realmID][session.UserID] = rehash
+	}
 	if m.sessions[realmID] == nil {
 		m.sessions[realmID] = make(map[uuid.UUID]Session)
 	}
@@ -284,9 +292,15 @@ func (m *memAuthRepo) RevokeSession(_ context.Context, realmID, sessionID, userI
 	return nil
 }
 
-func (m *memAuthRepo) RevokeOtherUserSessions(_ context.Context, realmID, userID, keepSessionID uuid.UUID, _ audit.Event) error {
+func (m *memAuthRepo) ChangePassword(_ context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, _ audit.Event) error {
+	m.idRepo.mu.Lock()
+	defer m.idRepo.mu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.idRepo.creds[realmID][userID] != verifiedHash {
+		return ErrInvalidCredentials
+	}
+	m.idRepo.creds[realmID][userID] = newHash
 	now := time.Now().UTC()
 	for id, s := range m.sessions[realmID] {
 		if s.UserID == userID && id != keepSessionID && s.RevokedAt == nil {
@@ -413,5 +427,30 @@ func TestAuthenticateSelfRegRehashAndChangePassword(t *testing.T) {
 	_, _ = idSvc.DisableUser(ctx, rl.ID, nil, regRes.User.ID, regRes.User.Version)
 	if _, err := authSvc.AuthenticatePassword(ctx, rl, "alice@example.com", "new-stronger-password-15", "10.0.0.5", "ua-4"); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("expected disabled user login to return ErrInvalidCredentials, got %v", err)
+	}
+}
+
+func TestRequiredMFARealmRejectsPasswordOnlySessions(t *testing.T) {
+	ctx := context.Background()
+	authSvc, _, repo, _, rl := setupAuthTestService(t, false)
+	rl.Settings.SelfRegistrationEnabled = true
+	attrs := map[string]any{"name": "Test User", "email": "mfa-check@example.test"}
+	const password = "synthetic-password-for-test"
+	previous, err := authSvc.RegisterSelf(ctx, rl, attrs, password, "192.0.2.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rl.Settings.MFAPolicy = "required"
+	if _, err := authSvc.AuthenticatePassword(ctx, rl, "mfa-check@example.test", password, "192.0.2.2", "test"); !errors.Is(err, ErrMFARequired) {
+		t.Errorf("MFA-required realm accepted a password-only login: %v", err)
+	}
+	if _, err := authSvc.RegisterSelf(ctx, rl, map[string]any{"name": "Another User", "email": "another@example.test"}, password, "192.0.2.3", "test"); !errors.Is(err, ErrMFARequired) {
+		t.Errorf("MFA-required realm accepted a password-only registration: %v", err)
+	}
+	if _, _, err := authSvc.ValidateSession(ctx, rl, previous.RawSessionToken); !errors.Is(err, ErrSessionInvalid) {
+		t.Errorf("MFA-required realm accepted a legacy password-only session: %v", err)
+	}
+	if count := len(repo.sessions[rl.ID]); count != 1 {
+		t.Fatalf("MFA-required flows created unexpected sessions: %d", count)
 	}
 }

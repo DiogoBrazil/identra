@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"golang.org/x/text/language"
 )
@@ -92,6 +93,51 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 	if cfg.AllowInsecure {
 		opts = append(opts, op.WithAllowInsecure())
 	}
+	postgres, transactional := cfg.Repository.(*PostgresRepository)
+	var codeExchange, refreshExchange http.Handler
+	var provider *op.Provider
+	opts = append(opts, op.WithHttpInterceptors(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodGet && req.URL.Path == zoidc.DiscoveryEndpoint {
+				metadata := op.CreateDiscoveryConfig(req.Context(), provider, storage)
+				metadata.GrantTypesSupported = []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken}
+				metadata.ResponseTypesSupported = []string{string(zoidc.ResponseTypeCode)}
+				metadata.DeviceAuthorizationEndpoint = ""
+				op.Discover(w, metadata)
+				return
+			}
+			if req.URL.Path == "/token" {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Pragma", "no-cache")
+				if req.Method != http.MethodPost {
+					w.Header().Set("Allow", http.MethodPost)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				if req.URL.RawQuery != "" || req.ParseForm() != nil {
+					op.RequestError(w, req, zoidc.ErrInvalidRequest(), nil)
+					return
+				}
+				switch zoidc.GrantType(req.Form.Get("grant_type")) {
+				case zoidc.GrantTypeCode:
+					if transactional {
+						codeExchange.ServeHTTP(w, req)
+						return
+					}
+				case zoidc.GrantTypeRefreshToken:
+					if transactional {
+						refreshExchange.ServeHTTP(w, req)
+						return
+					}
+				case "":
+				default:
+					op.RequestError(w, req, zoidc.ErrUnsupportedGrantType(), nil)
+					return
+				}
+			}
+			next.ServeHTTP(w, req)
+		})
+	}))
 
 	issuerFn := func(insecure bool) (op.IssuerFromRequest, error) {
 		if err := op.ValidateIssuer(baseURL+"/realms/validation", insecure); err != nil {
@@ -106,9 +152,14 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 		}, nil
 	}
 
-	provider, err := op.NewProvider(opCfg, storage, issuerFn, opts...)
+	var err error
+	provider, err = op.NewProvider(opCfg, storage, issuerFn, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create zitadel oidc provider: %w", err)
+	}
+	if transactional {
+		codeExchange = codeExchangeHandler(provider, postgres)
+		refreshExchange = refreshExchangeHandler(provider, postgres)
 	}
 
 	return &MultiRealmHandler{

@@ -245,9 +245,15 @@ func (h *ssoHarness) GetPasswordCredential(_ context.Context, realmID, userID uu
 func (h *ssoHarness) UpdatePasswordCredential(context.Context, uuid.UUID, uuid.UUID, string) error {
 	return nil
 }
-func (h *ssoHarness) CreateSession(_ context.Context, realmID uuid.UUID, s auth.Session, _ audit.Event) error {
+func (h *ssoHarness) CreateSession(_ context.Context, realmID uuid.UUID, s auth.Session, verifiedHash, rehash string, _ audit.Event) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if verifiedHash != "" && h.creds[realmID][s.UserID] != verifiedHash {
+		return auth.ErrInvalidCredentials
+	}
+	if rehash != "" {
+		h.creds[realmID][s.UserID] = rehash
+	}
 	if h.sessions[realmID] == nil {
 		h.sessions[realmID] = make(map[uuid.UUID]auth.Session)
 	}
@@ -273,7 +279,7 @@ func (h *ssoHarness) ListUserSessions(context.Context, uuid.UUID, uuid.UUID) ([]
 func (h *ssoHarness) RevokeSession(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, audit.Event) error {
 	return nil
 }
-func (h *ssoHarness) RevokeOtherUserSessions(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, audit.Event) error {
+func (h *ssoHarness) ChangePassword(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string, audit.Event) error {
 	return nil
 }
 func (h *ssoHarness) RevokeAllUserSessions(context.Context, uuid.UUID, uuid.UUID, audit.Event) error {
@@ -541,27 +547,24 @@ func (h *ssoHarness) HasConsentedScopes(_ context.Context, realmID, userID, clie
 	}
 	return true, nil
 }
-func (h *ssoHarness) SaveConsent(_ context.Context, realmID, userID, clientRefID uuid.UUID, granted []string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.consents[realmID] == nil {
-		h.consents[realmID] = make(map[string][]string)
-	}
-	h.consents[realmID][userID.String()+":"+clientRefID.String()] = slices.Clone(granted)
-	return nil
-}
-func (h *ssoHarness) CompleteAuthRequest(_ context.Context, realmID uuid.UUID, requestID string, userID, userSessionID uuid.UUID, authTime time.Time, amr []string, acr string, _ uuid.UUID) error {
+func (h *ssoHarness) CompleteAuthRequest(_ context.Context, realmID uuid.UUID, requestID string, session auth.Session, saveConsent bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ar := h.authReqs[realmID][requestID]
 	if ar == nil {
 		return errors.New("not found")
 	}
-	ar.userID = userID
-	ar.userSessionID = userSessionID
-	ar.authTime = authTime
-	ar.amr = amr
-	ar.acr = acr
+	if saveConsent {
+		if h.consents[realmID] == nil {
+			h.consents[realmID] = make(map[string][]string)
+		}
+		h.consents[realmID][session.UserID.String()+":"+ar.clientRefID.String()] = slices.Clone(ar.scopes)
+	}
+	ar.userID = session.UserID
+	ar.userSessionID = session.ID
+	ar.authTime = session.AuthTime
+	ar.amr = session.AMR
+	ar.acr = session.ACR
 	ar.authenticated = true
 	ar.consented = true
 	return nil

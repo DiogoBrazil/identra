@@ -22,6 +22,7 @@ var (
 	ErrRegistrationDisabled = errors.New("self-registration is disabled for this realm")
 	ErrSessionInvalid       = errors.New("session is invalid or expired")
 	ErrWeakPassword         = errors.New("password does not meet realm minimum length")
+	ErrMFARequired          = errors.New("multi-factor authentication is required")
 )
 
 // Session represents a realm-isolated user SSO session.

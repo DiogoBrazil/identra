@@ -20,12 +20,12 @@ import (
 type Repository interface {
 	GetPasswordCredential(ctx context.Context, realmID, userID uuid.UUID) (string, error)
 	UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, newHash string) error
-	CreateSession(ctx context.Context, realmID uuid.UUID, session Session, auditEvent audit.Event) error
+	CreateSession(ctx context.Context, realmID uuid.UUID, session Session, verifiedHash, rehash string, auditEvent audit.Event) error
 	GetSessionByTokenHash(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (Session, identity.User, error)
 	TouchSession(ctx context.Context, realmID, sessionID uuid.UUID, newIdleExpiry time.Time) error
 	ListUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]Session, error)
 	RevokeSession(ctx context.Context, realmID, sessionID, userID uuid.UUID, auditEvent audit.Event) error
-	RevokeOtherUserSessions(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, auditEvent audit.Event) error
+	ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, auditEvent audit.Event) error
 	RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID, auditEvent audit.Event) error
 }
 
@@ -71,8 +71,25 @@ func (r *PostgresRepository) UpdatePasswordCredential(ctx context.Context, realm
 }
 
 // CreateSession persists a new SSO user session and audit event atomically.
-func (r *PostgresRepository) CreateSession(ctx context.Context, realmID uuid.UUID, session Session, auditEvent audit.Event) error {
+func (r *PostgresRepository) CreateSession(ctx context.Context, realmID uuid.UUID, session Session, verifiedHash, rehash string, auditEvent audit.Event) error {
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var userID uuid.UUID
+		if err := tx.QueryRow(ctx, `
+			SELECT u.id FROM users u JOIN realms r ON r.id = u.realm_id
+			WHERE u.realm_id = $1 AND u.id = $2 AND u.enabled AND r.status = 'active'
+			  AND (r.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY($3::text[]))
+			  AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp()) FOR SHARE OF u, r`,
+			realmID, session.UserID, session.AMR).Scan(&userID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrInvalidCredentials
+			}
+			return err
+		}
+		if verifiedHash != "" {
+			if err := lockVerifiedPassword(ctx, tx, realmID, session.UserID, verifiedHash, rehash); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO user_sessions (
 				id, realm_id, user_id, session_token_hash, csrf_token_hash,
@@ -90,6 +107,23 @@ func (r *PostgresRepository) CreateSession(ctx context.Context, realmID uuid.UUI
 		}
 		return nil
 	})
+}
+
+func lockVerifiedPassword(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UUID, verifiedHash, newHash string) error {
+	var currentHash string
+	err := tx.QueryRow(ctx, `
+		SELECT secret_data FROM user_credentials
+		WHERE realm_id = $1 AND user_id = $2 AND type = 'password' FOR UPDATE`, realmID, userID).Scan(&currentHash)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && currentHash != verifiedHash {
+		return ErrInvalidCredentials
+	}
+	if err != nil || newHash == "" {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE user_credentials SET secret_data = $1, updated_at = NOW()
+		WHERE realm_id = $2 AND user_id = $3 AND type = 'password'`, newHash, realmID, userID)
+	return err
 }
 
 // GetSessionByTokenHash resolves a user session and its user strictly within realmID.
@@ -183,9 +217,22 @@ func (r *PostgresRepository) RevokeSession(ctx context.Context, realmID, session
 	})
 }
 
-// RevokeOtherUserSessions revokes all active sessions for userID except keepSessionID.
-func (r *PostgresRepository) RevokeOtherUserSessions(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, auditEvent audit.Event) error {
+// ChangePassword replaces the verified credential and revokes other sessions in one commit.
+func (r *PostgresRepository) ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, auditEvent audit.Event) error {
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if err := lockVerifiedPassword(ctx, tx, realmID, userID, verifiedHash, newHash); err != nil {
+			return err
+		}
+		var id uuid.UUID
+		if err := tx.QueryRow(ctx, `
+			SELECT id FROM user_sessions WHERE realm_id = $1 AND user_id = $2 AND id = $3
+			  AND revoked_at IS NULL AND expires_at > clock_timestamp() AND idle_expires_at > clock_timestamp()
+			FOR UPDATE`, realmID, userID, keepSessionID).Scan(&id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrSessionInvalid
+			}
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE user_sessions SET revoked_at = NOW()
 			WHERE realm_id = $1 AND user_id = $2 AND id <> $3 AND revoked_at IS NULL

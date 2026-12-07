@@ -35,8 +35,7 @@ type PendingAuthRequest struct {
 type AuthFlowStore interface {
 	GetPendingAuthRequest(ctx context.Context, realmID uuid.UUID, requestID string) (PendingAuthRequest, error)
 	HasConsentedScopes(ctx context.Context, realmID, userID, clientRefID uuid.UUID, requiredScopes []string) (bool, error)
-	SaveConsent(ctx context.Context, realmID, userID, clientRefID uuid.UUID, grantedScopes []string) error
-	CompleteAuthRequest(ctx context.Context, realmID uuid.UUID, requestID string, userID, userSessionID uuid.UUID, authTime time.Time, amr []string, acr string, clientRefID uuid.UUID) error
+	CompleteAuthRequest(ctx context.Context, realmID uuid.UUID, requestID string, session Session, saveConsent bool) error
 	CancelAuthRequest(ctx context.Context, realmID uuid.UUID, requestID string) error
 }
 
@@ -107,7 +106,7 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess.UserID, sess.ID, sess.AuthTime, sess.AMR, sess.ACR, req.ClientRefID); err != nil {
+	if err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess, false); err != nil {
 		h.renderError(w, r, rl, msg, http.StatusInternalServerError, "Unable to complete authorization request")
 		return
 	}
@@ -176,11 +175,7 @@ func (h *Handler) handleConsentSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.flowStore.SaveConsent(r.Context(), rl.ID, sess.UserID, req.ClientRefID, req.Scopes); err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, "Unable to save consent")
-		return
-	}
-	if err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess.UserID, sess.ID, sess.AuthTime, sess.AMR, sess.ACR, req.ClientRefID); err != nil {
+	if err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess, true); err != nil {
 		h.renderError(w, r, rl, msg, http.StatusInternalServerError, "Unable to complete authorization request")
 		return
 	}

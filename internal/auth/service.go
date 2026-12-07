@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -79,14 +80,16 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realm.Realm, rawI
 		s.recordFailure(ctx, rl.ID, &user.ID, "account_disabled_or_locked")
 		return AuthResult{}, ErrInvalidCredentials
 	}
-
-	if s.hasher.NeedsRehash(storedHash) {
-		if newHash, err := s.hasher.Hash(ctx, password); err == nil {
-			_ = s.repo.UpdatePasswordCredential(ctx, rl.ID, user.ID, newHash)
-		}
+	if rl.Settings.MFAPolicy == "required" {
+		return AuthResult{}, ErrMFARequired
 	}
 
-	return s.issueSession(ctx, rl, user, userAgent)
+	var newHash string
+	if s.hasher.NeedsRehash(storedHash) {
+		newHash, _ = s.hasher.Hash(ctx, password)
+	}
+
+	return s.issueSession(ctx, rl, user, userAgent, storedHash, newHash)
 }
 
 // RegisterSelf registers a new user when self_registration_enabled is true for rl,
@@ -94,6 +97,9 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realm.Realm, rawI
 func (s *Service) RegisterSelf(ctx context.Context, rl realm.Realm, attrs map[string]any, password, clientIP, userAgent string) (AuthResult, error) {
 	if !rl.Settings.SelfRegistrationEnabled {
 		return AuthResult{}, ErrRegistrationDisabled
+	}
+	if rl.Settings.MFAPolicy == "required" {
+		return AuthResult{}, ErrMFARequired
 	}
 	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "") {
 		return AuthResult{}, ErrRateLimited
@@ -108,7 +114,7 @@ func (s *Service) RegisterSelf(ctx context.Context, rl realm.Realm, attrs map[st
 	if err != nil {
 		return AuthResult{}, err
 	}
-	return s.issueSession(ctx, rl, user, userAgent)
+	return s.issueSession(ctx, rl, user, userAgent, "", "")
 }
 
 // ValidateSession verifies rawSessionToken within realmID, checks expiration/revocation/user status,
@@ -126,6 +132,9 @@ func (s *Service) ValidateSession(ctx context.Context, rl realm.Realm, rawSessio
 		return Session{}, identity.User{}, ErrSessionInvalid
 	}
 	if user.LockedUntil != nil && now.Before(*user.LockedUntil) {
+		return Session{}, identity.User{}, ErrSessionInvalid
+	}
+	if rl.Settings.MFAPolicy == "required" && !slices.Contains(sess.AMR, "otp") {
 		return Session{}, identity.User{}, ErrSessionInvalid
 	}
 
@@ -160,10 +169,6 @@ func (s *Service) ChangePassword(ctx context.Context, rl realm.Realm, sess Sessi
 	if err != nil {
 		return err
 	}
-	if err := s.repo.UpdatePasswordCredential(ctx, rl.ID, sess.UserID, newHash); err != nil {
-		return err
-	}
-
 	ev := audit.Event{
 		EventType:    "auth.password.changed",
 		ActorType:    "user",
@@ -171,7 +176,7 @@ func (s *Service) ChangePassword(ctx context.Context, rl realm.Realm, sess Sessi
 		ResourceType: "user",
 		Outcome:      audit.OutcomeSuccess,
 	}
-	return s.repo.RevokeOtherUserSessions(ctx, rl.ID, sess.UserID, sess.ID, ev)
+	return s.repo.ChangePassword(ctx, rl.ID, sess.UserID, sess.ID, storedHash, newHash, ev)
 }
 
 // ListUserSessions lists active sessions for userID in realmID.
@@ -203,7 +208,7 @@ func (s *Service) LogoutSession(ctx context.Context, sess Session) error {
 	return s.repo.RevokeSession(ctx, sess.RealmID, sess.ID, sess.UserID, ev)
 }
 
-func (s *Service) issueSession(ctx context.Context, rl realm.Realm, user identity.User, userAgent string) (AuthResult, error) {
+func (s *Service) issueSession(ctx context.Context, rl realm.Realm, user identity.User, userAgent, verifiedHash, rehash string) (AuthResult, error) {
 	rawSess, sessHash, err := generateTokenPair()
 	if err != nil {
 		return AuthResult{}, err
@@ -246,7 +251,7 @@ func (s *Service) issueSession(ctx context.Context, rl realm.Realm, user identit
 		ResourceType: "user_session",
 		Outcome:      audit.OutcomeSuccess,
 	}
-	if err := s.repo.CreateSession(ctx, rl.ID, sess, ev); err != nil {
+	if err := s.repo.CreateSession(ctx, rl.ID, sess, verifiedHash, rehash, ev); err != nil {
 		return AuthResult{}, err
 	}
 	return AuthResult{
