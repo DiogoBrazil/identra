@@ -10,15 +10,16 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
 - **Multi-Tenant Realms with Fail-Closed RLS**: Each realm isolates OIDC issuers (`/realms/{slug}`), signing keys, user schemas, users, clients, and audit logs, enforced in PostgreSQL 19 via `ENABLE` + `FORCE ROW LEVEL SECURITY` (`identra_app` runs with `NOBYPASSRLS`).
 - **OAuth 2.0 & OpenID Connect Provider (`zitadel/oidc/v3`)**:
   - Authorization Code Flow with mandatory PKCE (`S256`)
-  - Short-lived `ES256` JWT access tokens + ID tokens + UserInfo + JWKS + Discovery (`/.well-known/openid-configuration`)
+  - Short-lived `ES256` JWT access tokens (or opaque tokens per client) + ID tokens + UserInfo + JWKS + Discovery (`/.well-known/openid-configuration`)
+  - Claims configurable per realm (standard OIDC claims) and per client (custom claims and token destinations); sensitive attributes are never released
   - Refresh Token Rotation with atomic `SELECT ... FOR UPDATE` and reuse family revocation
   - Token Introspection (RFC 7662) and Revocation (RFC 7009)
-  - RP-Initiated Logout and SSRF-safe Back-Channel Logout
+  - Per-session RP-Initiated Logout that revokes the session's tokens across clients, explicit "end all sessions", and SSRF-safe Back-Channel Logout
 - **Adaptive Identity & MFA**:
   - Dynamic per-realm user profiles validated with compiled JSON Schema Draft 2020-12 (`additionalProperties: false`), NFKC normalization, RE2 patterns, and atomic uniqueness enforcement
   - Argon2id password hashing + constant-time dummy verification
   - TOTP MFA (`last_timestep` anti-replay protection) and single-use SHA-256 recovery codes
-  - Encrypted transactional outbox (`notification_outbox`) with SMTP TLS delivery and exponential backoff
+  - Self-service password reset by e-mail (instance SMTP, see [docs/OPERATIONS.md](docs/OPERATIONS.md)) via an encrypted transactional outbox with TLS delivery and exponential backoff
 - **Isolated Control Plane**:
   - Separate `administrators` domain completely isolated from realm `users`
   - Versioned REST Admin API (`/api/v1/admin/*`, documented in [api/openapi.yaml](api/openapi.yaml))
