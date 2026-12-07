@@ -15,6 +15,7 @@
 
 <form method="post" action="/realms/{{.RealmSlug}}/register">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  {{if .AuthRequestID}}<input type="hidden" name="auth_request_id" value="{{.AuthRequestID}}">{{end}}
 
   {{range .Fields}}
   <div class="field">
@@ -49,6 +50,6 @@
 </form>
 
 <div class="footer-link">
-  {{.Msg.HaveAccountPrompt}} <a href="/realms/{{.RealmSlug}}/login">{{.Msg.SignInLink}}</a>
+  {{.Msg.HaveAccountPrompt}} <a href="/realms/{{.RealmSlug}}/login{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.SignInLink}}</a>
 </div>
 {{end}}

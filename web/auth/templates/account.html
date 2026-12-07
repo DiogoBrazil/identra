@@ -124,6 +124,11 @@
       </li>
       {{end}}
     </ul>
+    <form class="revoke-all" method="post" action="/realms/{{.RealmSlug}}/account/sessions/revoke-all">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <span class="hint">{{.Msg.RevokeAllHint}}</span>
+      <button class="btn btn-danger-outline btn-small" type="submit">{{.Msg.RevokeAllButton}}</button>
+    </form>
   </section>
 </div>
 {{end}}

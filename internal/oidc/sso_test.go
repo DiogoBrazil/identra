@@ -276,14 +276,14 @@ func (h *ssoHarness) TouchSession(context.Context, uuid.UUID, uuid.UUID, time.Ti
 func (h *ssoHarness) ListUserSessions(context.Context, uuid.UUID, uuid.UUID) ([]auth.Session, error) {
 	return nil, nil
 }
-func (h *ssoHarness) RevokeSession(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, audit.Event) error {
-	return nil
+func (h *ssoHarness) RevokeSession(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, audit.Event) ([]auth.LogoutTarget, error) {
+	return nil, nil
 }
-func (h *ssoHarness) ChangePassword(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string, audit.Event) error {
-	return nil
+func (h *ssoHarness) ChangePassword(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string, audit.Event) ([]auth.LogoutTarget, error) {
+	return nil, nil
 }
-func (h *ssoHarness) RevokeAllUserSessions(context.Context, uuid.UUID, uuid.UUID, audit.Event) error {
-	return nil
+func (h *ssoHarness) RevokeAllUserSessions(context.Context, uuid.UUID, uuid.UUID, audit.Event) ([]auth.LogoutTarget, error) {
+	return nil, nil
 }
 
 // Client repo

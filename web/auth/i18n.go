@@ -51,6 +51,19 @@ type Messages struct {
 	ConsentSubtitle      string
 	ConsentAllowButton   string
 	ConsentDenyButton    string
+	ForgotLink           string
+	ForgotTitle          string
+	ForgotSubtitle       string
+	ForgotButton         string
+	ForgotSent           string
+	ResetTitle           string
+	ResetButton          string
+	ConfirmPasswordLabel string
+	ResetInvalid         string
+	ResetDone            string
+	PasswordMismatch     string
+	RevokeAllButton      string
+	RevokeAllHint        string
 }
 
 var translations = map[string]Messages{
@@ -99,6 +112,19 @@ var translations = map[string]Messages{
 		ConsentSubtitle:      "Solicita acesso às seguintes informações da sua conta:",
 		ConsentAllowButton:   "Autorizar",
 		ConsentDenyButton:    "Recusar",
+		ForgotLink:           "Esqueci minha senha",
+		ForgotTitle:          "Redefinir senha",
+		ForgotSubtitle:       "Informe seu identificador de acesso. Se houver uma conta com e-mail de recuperação, enviaremos um link válido por 15 minutos.",
+		ForgotButton:         "Enviar link",
+		ForgotSent:           "Se os dados corresponderem a uma conta, você receberá um e-mail com as instruções em instantes.",
+		ResetTitle:           "Criar nova senha",
+		ResetButton:          "Redefinir senha",
+		ConfirmPasswordLabel: "Confirme a nova senha",
+		ResetInvalid:         "O link de redefinição é inválido, expirou ou já foi utilizado. Solicite um novo link.",
+		ResetDone:            "Senha redefinida. Todas as sessões foram encerradas; entre novamente.",
+		PasswordMismatch:     "As senhas informadas não coincidem.",
+		RevokeAllButton:      "Encerrar todas as sessões",
+		RevokeAllHint:        "Sai de todos os dispositivos e aplicações, incluindo este navegador.",
 	},
 	"en": {
 		AuthRequestFailed:    "Unable to complete authorization request",
@@ -145,6 +171,19 @@ var translations = map[string]Messages{
 		ConsentSubtitle:      "Requests access to the following account information:",
 		ConsentAllowButton:   "Allow",
 		ConsentDenyButton:    "Deny",
+		ForgotLink:           "Forgot password?",
+		ForgotTitle:          "Reset password",
+		ForgotSubtitle:       "Enter your login identifier. If an account with a recovery e-mail exists, we will send a link valid for 15 minutes.",
+		ForgotButton:         "Send link",
+		ForgotSent:           "If the details match an account, you will receive an e-mail with instructions shortly.",
+		ResetTitle:           "Choose a new password",
+		ResetButton:          "Reset password",
+		ConfirmPasswordLabel: "Confirm new password",
+		ResetInvalid:         "The reset link is invalid, expired or already used. Request a new link.",
+		ResetDone:            "Password reset. Every session was signed out; please sign in again.",
+		PasswordMismatch:     "The passwords do not match.",
+		RevokeAllButton:      "Sign out of all sessions",
+		RevokeAllHint:        "Signs out of every device and application, including this browser.",
 	},
 }
 

@@ -24,9 +24,9 @@ type Repository interface {
 	GetSessionByTokenHash(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (Session, identity.User, error)
 	TouchSession(ctx context.Context, realmID, sessionID uuid.UUID, newIdleExpiry time.Time) error
 	ListUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]Session, error)
-	RevokeSession(ctx context.Context, realmID, sessionID, userID uuid.UUID, auditEvent audit.Event) error
-	ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, auditEvent audit.Event) error
-	RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID, auditEvent audit.Event) error
+	RevokeSession(ctx context.Context, realmID, sessionID, userID uuid.UUID, auditEvent audit.Event) ([]LogoutTarget, error)
+	ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, auditEvent audit.Event) ([]LogoutTarget, error)
+	RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID, auditEvent audit.Event) ([]LogoutTarget, error)
 }
 
 // PostgresRepository implements Repository over PostgreSQL 19 within WithinRealmTx.
@@ -195,31 +195,27 @@ func (r *PostgresRepository) ListUserSessions(ctx context.Context, realmID, user
 	return out, err
 }
 
-// RevokeSession revokes a specific user session owned by userID in realmID.
-func (r *PostgresRepository) RevokeSession(ctx context.Context, realmID, sessionID, userID uuid.UUID, auditEvent audit.Event) error {
-	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE user_sessions SET revoked_at = NOW()
-			WHERE realm_id = $1 AND id = $2 AND user_id = $3 AND revoked_at IS NULL
-		`, realmID, sessionID, userID)
+// RevokeSession revokes a specific user session owned by userID in realmID, with all its grants.
+func (r *PostgresRepository) RevokeSession(ctx context.Context, realmID, sessionID, userID uuid.UUID, auditEvent audit.Event) ([]LogoutTarget, error) {
+	var targets []LogoutTarget
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		revoked, t, err := RevokeSessionsTx(ctx, tx, realmID, SessionScope{UserID: userID, SessionIDs: []uuid.UUID{sessionID}})
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		if len(revoked) == 0 {
 			return ErrSessionInvalid
 		}
-		if r.auditSvc != nil {
-			auditEvent.RealmID = &realmID
-			auditEvent.ResourceID = sessionID.String()
-			return r.auditSvc.RecordTx(ctx, tx, auditEvent)
-		}
-		return nil
+		targets = t
+		return r.recordTx(ctx, tx, realmID, sessionID.String(), auditEvent)
 	})
+	return targets, err
 }
 
-// ChangePassword replaces the verified credential and revokes other sessions in one commit.
-func (r *PostgresRepository) ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, auditEvent audit.Event) error {
-	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+// ChangePassword replaces the verified credential and revokes the other sessions in one commit.
+func (r *PostgresRepository) ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, auditEvent audit.Event) ([]LogoutTarget, error) {
+	var targets []LogoutTarget
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		if err := lockVerifiedPassword(ctx, tx, realmID, userID, verifiedHash, newHash); err != nil {
 			return err
 		}
@@ -233,35 +229,35 @@ func (r *PostgresRepository) ChangePassword(ctx context.Context, realmID, userID
 			}
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE user_sessions SET revoked_at = NOW()
-			WHERE realm_id = $1 AND user_id = $2 AND id <> $3 AND revoked_at IS NULL
-		`, realmID, userID, keepSessionID); err != nil {
+		_, t, err := RevokeSessionsTx(ctx, tx, realmID, SessionScope{UserID: userID, ExceptID: &keepSessionID})
+		if err != nil {
 			return err
 		}
-		if r.auditSvc != nil {
-			auditEvent.RealmID = &realmID
-			auditEvent.ResourceID = userID.String()
-			return r.auditSvc.RecordTx(ctx, tx, auditEvent)
-		}
-		return nil
+		targets = t
+		return r.recordTx(ctx, tx, realmID, userID.String(), auditEvent)
 	})
+	return targets, err
 }
 
-// RevokeAllUserSessions revokes every active session for userID in realmID.
-func (r *PostgresRepository) RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID, auditEvent audit.Event) error {
-	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			UPDATE user_sessions SET revoked_at = NOW()
-			WHERE realm_id = $1 AND user_id = $2 AND revoked_at IS NULL
-		`, realmID, userID); err != nil {
+// RevokeAllUserSessions revokes every active session of userID in realmID, with all their grants.
+func (r *PostgresRepository) RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID, auditEvent audit.Event) ([]LogoutTarget, error) {
+	var targets []LogoutTarget
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		_, t, err := RevokeSessionsTx(ctx, tx, realmID, SessionScope{UserID: userID})
+		if err != nil {
 			return err
 		}
-		if r.auditSvc != nil {
-			auditEvent.RealmID = &realmID
-			auditEvent.ResourceID = userID.String()
-			return r.auditSvc.RecordTx(ctx, tx, auditEvent)
-		}
-		return nil
+		targets = t
+		return r.recordTx(ctx, tx, realmID, userID.String(), auditEvent)
 	})
+	return targets, err
+}
+
+func (r *PostgresRepository) recordTx(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, resourceID string, ev audit.Event) error {
+	if r.auditSvc == nil {
+		return nil
+	}
+	ev.RealmID = &realmID
+	ev.ResourceID = resourceID
+	return r.auditSvc.RecordTx(ctx, tx, ev)
 }

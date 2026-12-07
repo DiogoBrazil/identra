@@ -643,3 +643,35 @@ select:disabled {
     border: 1px solid CanvasText;
   }
 }
+
+/* Inline field link ("forgot password") */
+.field-link {
+  display: inline-block;
+  margin-top: 0.45rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.field-link:hover {
+  filter: brightness(0.85);
+}
+
+/* Sign out of all sessions */
+.revoke-all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.revoke-all .hint {
+  margin: 0;
+  flex: 1 1 16rem;
+}

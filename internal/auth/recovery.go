@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/audit"
 	"github.com/DiogoBrazil/identra/internal/crypto"
+	"github.com/DiogoBrazil/identra/internal/identity"
 	"github.com/DiogoBrazil/identra/internal/platform/database"
 	"github.com/DiogoBrazil/identra/internal/realm"
 )
@@ -23,18 +26,24 @@ const (
 )
 
 var (
-	ErrActionTokenInvalid = errors.New("action token is invalid, expired, or already consumed")
+	ErrActionTokenInvalid  = errors.New("action token is invalid, expired, or already consumed")
+	ErrRecoveryUnavailable = errors.New("password recovery is not available for this realm")
 )
 
 // RecoveryNotifier enqueues outbound recovery notifications without coupling auth to SMTP details.
 type RecoveryNotifier interface {
-	EnqueuePasswordReset(ctx context.Context, realmID uuid.UUID, recipientEmail, rawToken string) error
+	EnqueuePasswordReset(ctx context.Context, realmID uuid.UUID, recipientEmail, resetLink, realmName, locale string) error
 }
 
 // ActionTokenRepository persists single-use action tokens for password resets and verification.
 type ActionTokenRepository interface {
 	CreateActionToken(ctx context.Context, realmID, userID uuid.UUID, purpose string, targetAttrID *uuid.UUID, targetValue string, tokenHash []byte, expiresAt time.Time, auditEvent audit.Event) error
 	ConsumeActionToken(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (uuid.UUID, *uuid.UUID, string, error)
+	// ActionTokenValid reports whether an unconsumed, unexpired token exists (no side effects).
+	ActionTokenValid(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (bool, error)
+	// ResetPassword consumes a password reset token, replaces the password and terminates every
+	// session of the user with all their tokens, atomically.
+	ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash string, auditEvent audit.Event) (uuid.UUID, []LogoutTarget, error)
 }
 
 // PostgresActionTokenRepository implements ActionTokenRepository over PostgreSQL 19 within WithinRealmTx.
@@ -97,100 +106,187 @@ func (r *PostgresActionTokenRepository) ConsumeActionToken(ctx context.Context, 
 	return userID, targetAttrID, targetVal, err
 }
 
-// RecoveryService issues single-use recovery tokens (supporting both SMTP and e-mail-less realms)
-// and completes password resets while revoking all existing sessions.
-type RecoveryService struct {
-	tokens   ActionTokenRepository
-	authRepo Repository
-	hasher   *crypto.PasswordHasher
-	notifier RecoveryNotifier
-	auditSvc *audit.Service
-	now      func() time.Time
+func (r *PostgresActionTokenRepository) ActionTokenValid(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (bool, error) {
+	var ok bool
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM action_tokens
+			WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3
+			  AND consumed_at IS NULL AND expires_at > clock_timestamp())`, realmID, purpose, tokenHash).Scan(&ok)
+	})
+	return ok, err
 }
 
-// NewRecoveryService constructs a RecoveryService.
+func (r *PostgresActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash string, auditEvent audit.Event) (uuid.UUID, []LogoutTarget, error) {
+	var userID uuid.UUID
+	var targets []LogoutTarget
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			UPDATE action_tokens SET consumed_at = clock_timestamp()
+			WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3
+			  AND consumed_at IS NULL AND expires_at > clock_timestamp()
+			RETURNING user_id`, realmID, PurposePasswordReset, tokenHash).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrActionTokenInvalid
+		}
+		if err != nil {
+			return err
+		}
+		// Any other outstanding reset link for the user stops working with this one.
+		if _, err := tx.Exec(ctx, `
+			UPDATE action_tokens SET consumed_at = clock_timestamp()
+			WHERE realm_id = $1 AND user_id = $2 AND purpose = $3 AND consumed_at IS NULL`,
+			realmID, userID, PurposePasswordReset); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO user_credentials (realm_id, user_id, type, secret_data)
+			VALUES ($1, $2, 'password', $3)
+			ON CONFLICT (realm_id, user_id, type)
+			DO UPDATE SET secret_data = EXCLUDED.secret_data, updated_at = NOW()`, realmID, userID, newHash); err != nil {
+			return fmt.Errorf("update password credential: %w", err)
+		}
+		_, t, err := RevokeSessionsTx(ctx, tx, realmID, SessionScope{UserID: userID})
+		if err != nil {
+			return err
+		}
+		targets = t
+		if r.auditSvc != nil {
+			auditEvent.RealmID = &realmID
+			auditEvent.ActorID = &userID
+			auditEvent.ResourceID = userID.String()
+			return r.auditSvc.RecordTx(ctx, tx, auditEvent)
+		}
+		return nil
+	})
+	return userID, targets, err
+}
+
+// RecoveryService implements self-service password reset by e-mail: single-use links with a short
+// TTL, anti-enumeration responses, and an atomic reset that ends every session of the user.
+type RecoveryService struct {
+	tokens      ActionTokenRepository
+	identitySvc *identity.Service
+	hasher      *crypto.PasswordHasher
+	notifier    RecoveryNotifier
+	rateLimiter *MultiDimRateLimiter
+	logout      LogoutNotifier
+	publicBase  string
+	now         func() time.Time
+}
+
+// NewRecoveryService constructs a RecoveryService. publicBaseURL builds the links sent by e-mail.
 func NewRecoveryService(
 	tokens ActionTokenRepository,
-	authRepo Repository,
+	identitySvc *identity.Service,
 	hasher *crypto.PasswordHasher,
 	notifier RecoveryNotifier,
-	auditSvc *audit.Service,
+	rateLimiter *MultiDimRateLimiter,
+	publicBaseURL string,
 ) *RecoveryService {
 	return &RecoveryService{
-		tokens:   tokens,
-		authRepo: authRepo,
-		hasher:   hasher,
-		notifier: notifier,
-		auditSvc: auditSvc,
-		now:      func() time.Time { return time.Now().UTC() },
+		tokens:      tokens,
+		identitySvc: identitySvc,
+		hasher:      hasher,
+		notifier:    notifier,
+		rateLimiter: rateLimiter,
+		publicBase:  strings.TrimRight(publicBaseURL, "/"),
+		now:         func() time.Time { return time.Now().UTC() },
 	}
 }
 
-// IssuePasswordResetToken creates a single-use password reset token (15m TTL).
-// If recipientEmail is provided and a notifier is configured, it enqueues an encrypted SMTP message;
-// otherwise the raw token is returned for controlled administrative out-of-band delivery.
-func (s *RecoveryService) IssuePasswordResetToken(
-	ctx context.Context,
-	rl realm.Realm,
-	userID uuid.UUID,
-	recipientEmail string,
-	actorType string,
-	actorID *uuid.UUID,
-) (string, error) {
+// SetLogoutNotifier attaches the back-channel logout dispatcher used after a reset ends sessions.
+func (s *RecoveryService) SetLogoutNotifier(n LogoutNotifier) {
+	s.logout = n
+}
+
+// Available reports whether the realm offers "forgot password": enabled by the realm, an e-mail
+// attribute configured, and SMTP delivery wired into this instance.
+func (s *RecoveryService) Available(rl realm.Realm) bool {
+	return s != nil && s.notifier != nil && rl.Settings.PasswordResetEnabled && rl.Settings.RecoveryEmailAttribute != ""
+}
+
+// RequestPasswordReset e-mails a reset link when identifier matches an enabled user with a recovery
+// e-mail. It returns nil whether or not a user matched, so callers cannot enumerate accounts;
+// only rate limiting (ErrRateLimited) and unavailability are reported.
+func (s *RecoveryService) RequestPasswordReset(ctx context.Context, rl realm.Realm, identifier, clientIP, authRequestID string) error {
+	if !s.Available(rl) {
+		return ErrRecoveryUnavailable
+	}
+	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "reset:"+identifier) {
+		return ErrRateLimited
+	}
+	user, err := s.identitySvc.LookupByLoginIdentifier(ctx, rl.ID, identifier)
+	if err != nil || !user.Enabled {
+		return nil
+	}
+	recipient, _ := user.Attributes[rl.Settings.RecoveryEmailAttribute].(string)
+	if strings.TrimSpace(recipient) == "" {
+		return nil
+	}
+
 	raw, hash, err := generateTokenPair()
 	if err != nil {
-		return "", err
+		return err
 	}
 	ev := audit.Event{
 		RealmID:      &rl.ID,
 		EventType:    "auth.recovery.password_reset.issued",
-		ActorType:    actorType,
-		ActorID:      actorID,
+		ActorType:    "user",
+		ActorID:      &user.ID,
 		ResourceType: "action_token",
 		Outcome:      audit.OutcomeSuccess,
 	}
-	if err := s.tokens.CreateActionToken(ctx, rl.ID, userID, PurposePasswordReset, nil, "", hash, s.now().Add(passwordResetTTL), ev); err != nil {
-		return "", err
+	if err := s.tokens.CreateActionToken(ctx, rl.ID, user.ID, PurposePasswordReset, nil, "", hash, s.now().Add(passwordResetTTL), ev); err != nil {
+		return err
 	}
-	if recipientEmail != "" && s.notifier != nil {
-		if err := s.notifier.EnqueuePasswordReset(ctx, rl.ID, recipientEmail, raw); err != nil {
-			return "", err
-		}
-		return "", nil
+	link := s.publicBase + "/realms/" + url.PathEscape(rl.Slug) + "/reset-password?token=" + url.QueryEscape(raw)
+	if authRequestID != "" {
+		link += "&authRequestID=" + url.QueryEscape(authRequestID)
 	}
-	return raw, nil
+	locale := rl.Theme.DefaultLocale
+	if locale == "" {
+		locale = "pt-BR"
+	}
+	return s.notifier.EnqueuePasswordReset(ctx, rl.ID, recipient, link, rl.DisplayName, locale)
 }
 
-// CompletePasswordReset atomically consumes the reset token, enforces realm password policy,
-// updates Argon2id credentials, and revokes all active SSO sessions for the user.
+// ResetTokenValid reports whether rawToken can still be used (to render the reset form).
+func (s *RecoveryService) ResetTokenValid(ctx context.Context, rl realm.Realm, rawToken string) bool {
+	if rawToken == "" || len(rawToken) > 256 {
+		return false
+	}
+	ok, err := s.tokens.ActionTokenValid(ctx, rl.ID, PurposePasswordReset, hashBytes(rawToken))
+	return err == nil && ok
+}
+
+// CompletePasswordReset consumes the token, enforces the realm password policy, replaces the
+// Argon2id credential and terminates every session and token of the user in one transaction.
 func (s *RecoveryService) CompletePasswordReset(ctx context.Context, rl realm.Realm, rawToken, newPassword string) error {
 	minLen := effectiveMinPasswordLength(rl)
 	if len([]rune(newPassword)) < minLen {
 		return fmt.Errorf("%w: minimum length is %d", ErrWeakPassword, minLen)
 	}
-	if rawToken == "" {
+	// Reject unknown tokens before paying for Argon2id.
+	if !s.ResetTokenValid(ctx, rl, rawToken) {
 		return ErrActionTokenInvalid
 	}
-
-	userID, _, _, err := s.tokens.ConsumeActionToken(ctx, rl.ID, PurposePasswordReset, hashBytes(rawToken))
-	if err != nil {
-		return err
-	}
-
 	newHash, err := s.hasher.Hash(ctx, newPassword)
 	if err != nil {
 		return err
 	}
-	if err := s.authRepo.UpdatePasswordCredential(ctx, rl.ID, userID, newHash); err != nil {
-		return err
-	}
-
 	ev := audit.Event{
 		EventType:    "auth.recovery.password_reset.completed",
 		ActorType:    "user",
-		ActorID:      &userID,
 		ResourceType: "user",
 		Outcome:      audit.OutcomeSuccess,
 	}
-	return s.authRepo.RevokeAllUserSessions(ctx, rl.ID, userID, ev)
+	_, targets, err := s.tokens.ResetPassword(ctx, rl.ID, hashBytes(rawToken), newHash, ev)
+	if err != nil {
+		return err
+	}
+	if s.logout != nil && len(targets) > 0 {
+		s.logout.NotifyLogout(ctx, rl.ID, rl.Slug, targets)
+	}
+	return nil
 }

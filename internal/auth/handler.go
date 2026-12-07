@@ -39,6 +39,7 @@ type Handler struct {
 	identitySvc    *identity.Service
 	realms         RealmReader
 	flowStore      AuthFlowStore
+	recovery       *RecoveryService
 	templates      map[string]*template.Template
 	staticHandler  http.Handler
 	cookieSecure   bool
@@ -73,6 +74,11 @@ func (h *Handler) SetAuthFlowStore(store AuthFlowStore) {
 	h.flowStore = store
 }
 
+// SetRecoveryService enables the self-service password reset pages.
+func (h *Handler) SetRecoveryService(svc *RecoveryService) {
+	h.recovery = svc
+}
+
 // RegisterRoutes mounts SSR authentication routes on mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /realms/{slug}/static/{file...}", h.handleStatic)
@@ -84,6 +90,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/account/profile", h.handleAccountProfile)
 	mux.HandleFunc("POST /realms/{slug}/account/password", h.handleAccountPassword)
 	mux.HandleFunc("POST /realms/{slug}/account/sessions/{session_id}/revoke", h.handleRevokeSession)
+	mux.HandleFunc("POST /realms/{slug}/account/sessions/revoke-all", h.handleRevokeAllSessions)
+	mux.HandleFunc("GET /realms/{slug}/forgot-password", h.handleForgotPasswordPage)
+	mux.HandleFunc("POST /realms/{slug}/forgot-password", h.handleForgotPasswordSubmit)
+	mux.HandleFunc("GET /realms/{slug}/reset-password", h.handleResetPasswordPage)
+	mux.HandleFunc("POST /realms/{slug}/reset-password", h.handleResetPasswordSubmit)
 	mux.HandleFunc("POST /realms/{slug}/account/logout", h.handleLogout)
 	mux.HandleFunc("GET /realms/{slug}/oidc/login", h.handleOIDCLogin)
 	mux.HandleFunc("GET /realms/{slug}/consent", h.handleConsentPage)
@@ -106,6 +117,8 @@ func IsAuthUIPath(path string) bool {
 		sub == "/account" ||
 		sub == "/oidc/login" ||
 		sub == "/consent" ||
+		sub == "/forgot-password" ||
+		sub == "/reset-password" ||
 		strings.HasPrefix(sub, "/account/") ||
 		strings.HasPrefix(sub, "/static/")
 }
@@ -148,15 +161,8 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authReqID := sanitizeAuthRequestID(r.URL.Query().Get("authRequestID"))
-	if authReqID == "" {
-		authReqID = sanitizeAuthRequestID(r.URL.Query().Get("auth_request_id"))
-	}
-
-	data := h.basePageData(rl, msg, msg.SignInTitle, false, csrfToken)
-	data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
-	data.AuthRequestID = authReqID
-	data.SelfRegistrationEnabled = rl.Settings.SelfRegistrationEnabled
+	authReqID := queryAuthRequestID(r)
+	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 	h.render(w, http.StatusOK, "login.html", data)
 }
 
@@ -183,11 +189,8 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	res, err := h.authSvc.AuthenticatePassword(r.Context(), rl, identifier, password, h.clientIP(r), r.UserAgent())
 	if err != nil {
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
-		data := h.basePageData(rl, msg, msg.SignInTitle, false, csrfToken)
-		data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
-		data.AuthRequestID = authReqID
+		data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 		data.PrefillIdentifier = identifier
-		data.SelfRegistrationEnabled = rl.Settings.SelfRegistrationEnabled
 
 		status := http.StatusUnauthorized
 		if errors.Is(err, ErrRateLimited) {
@@ -202,11 +205,34 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	h.setRealmSessionCookies(w, rl, res.RawSessionToken, res.RawCSRFToken)
 
+	h.redirectAfterAuthentication(w, r, rl, authReqID)
+}
+
+func (h *Handler) loginPageData(r *http.Request, rl realm.Realm, msg authweb.Messages, csrfToken, authReqID string) pageData {
+	data := h.basePageData(rl, msg, msg.SignInTitle, false, csrfToken)
+	data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
+	data.AuthRequestID = authReqID
+	data.SelfRegistrationEnabled = rl.Settings.SelfRegistrationEnabled
+	data.PasswordResetAvailable = h.recovery.Available(rl)
+	return data
+}
+
+// redirectAfterAuthentication resumes the pending OIDC authorization request, so the user returns
+// to the client application; without one the user lands on the account page.
+func (h *Handler) redirectAfterAuthentication(w http.ResponseWriter, r *http.Request, rl realm.Realm, authReqID string) {
 	if authReqID != "" {
 		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/oidc/login?authRequestID="+url.QueryEscape(authReqID), http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
+}
+
+// queryAuthRequestID reads the pending authorization request ID from either spelling.
+func queryAuthRequestID(r *http.Request) string {
+	if id := sanitizeAuthRequestID(r.URL.Query().Get("authRequestID")); id != "" {
+		return id
+	}
+	return sanitizeAuthRequestID(r.URL.Query().Get("auth_request_id"))
 }
 
 func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +261,7 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 	data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 	data.Fields = buildSchemaFields(sv.Definition, nil, true)
 	data.PasswordMinLength = effectiveMinPasswordLength(rl)
+	data.AuthRequestID = queryAuthRequestID(r)
 	h.render(w, http.StatusOK, "register.html", data)
 }
 
@@ -263,12 +290,14 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	authReqID := sanitizeAuthRequestID(r.FormValue("auth_request_id"))
 	attrs, err := parseSchemaFormAttributes(sv.Definition, r, false)
 	if err != nil {
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
 		data.PasswordMinLength = effectiveMinPasswordLength(rl)
+		data.AuthRequestID = authReqID
 		data.Error = msg.RegistrationGeneric
 		h.render(w, http.StatusBadRequest, "register.html", data)
 		return
@@ -281,6 +310,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
 		data.PasswordMinLength = effectiveMinPasswordLength(rl)
+		data.AuthRequestID = authReqID
 
 		status := http.StatusBadRequest
 		switch {
@@ -298,7 +328,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setRealmSessionCookies(w, rl, res.RawSessionToken, res.RawCSRFToken)
-	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
+	h.redirectAfterAuthentication(w, r, rl, authReqID)
 }
 
 func (h *Handler) handleAccountPage(w http.ResponseWriter, r *http.Request) {
@@ -391,8 +421,27 @@ func (h *Handler) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
 		return
 	}
-	_ = h.authSvc.RevokeUserSession(r.Context(), rl.ID, sess.UserID, targetID)
+	_ = h.authSvc.RevokeUserSession(r.Context(), rl, sess.UserID, targetID)
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
+}
+
+// handleRevokeAllSessions signs the user out of every device, including this browser.
+func (h *Handler) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request) {
+	rl, sess, _, ok := h.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if err := h.authSvc.RevokeAllSessions(r.Context(), rl, sess.UserID, "user", &sess.UserID); err != nil {
+		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
+		return
+	}
+	h.clearRealmSessionCookies(w, rl.Slug)
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +454,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
-	_ = h.authSvc.LogoutSession(r.Context(), sess)
+	_ = h.authSvc.LogoutSession(r.Context(), rl, sess)
 	h.clearRealmSessionCookies(w, rl.Slug)
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
 }
@@ -481,18 +530,7 @@ func (h *Handler) setRealmSessionCookies(w http.ResponseWriter, rl realm.Realm, 
 }
 
 func (h *Handler) clearRealmSessionCookies(w http.ResponseWriter, slug string) {
-	path := "/realms/" + slug
-	for _, name := range []string{UserSessionCookieName, AuthCSRFCookieName} {
-		http.SetCookie(w, &http.Cookie{
-			Name:     name,
-			Value:    "",
-			Path:     path,
-			HttpOnly: true,
-			Secure:   h.cookieSecure,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   -1,
-		})
-	}
+	ClearSessionCookies(w, slug, h.cookieSecure)
 }
 
 func (h *Handler) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, slug string) (string, error) {
@@ -565,6 +603,9 @@ type pageData struct {
 	PrefillIdentifier       string
 	IdentifierPrompt        string
 	SelfRegistrationEnabled bool
+	PasswordResetAvailable  bool
+	ResetToken              string
+	Info                    string
 	PasswordMinLength       int
 	UserVersion             int
 	Fields                  []fieldView
@@ -667,6 +708,9 @@ func buildSchemaFields(def identity.SchemaDefinition, values map[string]any, for
 		if !forRegistration && !attr.VisibleToUser {
 			continue
 		}
+		if forRegistration && !attr.OnRegistration() {
+			continue
+		}
 		if attr.Type == identity.TypeArray {
 			continue
 		}
@@ -717,6 +761,9 @@ func parseSchemaFormAttributes(def identity.SchemaDefinition, r *http.Request, o
 	attrs := make(map[string]any)
 	for _, attr := range def.Attributes {
 		if onlyEditable && !attr.EditableByUser {
+			continue
+		}
+		if !onlyEditable && !attr.OnRegistration() {
 			continue
 		}
 		if attr.Type == identity.TypeArray {
