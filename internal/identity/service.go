@@ -83,17 +83,12 @@ func (s *Service) PublishSchema(ctx context.Context, realmID uuid.UUID, actorID 
 		return SchemaVersion{}, SchemaImpactReport{}, err
 	}
 
-	count, err := s.repo.CountUsers(ctx, realmID)
-	if err != nil {
-		return SchemaVersion{}, SchemaImpactReport{}, err
-	}
-	report.AffectedUsersCount = count
-
-	var reindexer UniqueReindexer
-	if count > 0 {
-		reindexer = func(u User) ([]UniqueAttributeEntry, error) {
-			return s.buildUniqueEntries(realmID, compiled.Definition, u.Attributes)
+	reindexer := func(u User) ([]UniqueAttributeEntry, error) {
+		if _, err := compiled.ValidateAttributes(u.Attributes); err != nil {
+			return nil, fmt.Errorf("%w: an existing user profile requires migration", ErrIncompatibleSchemaChange)
 		}
+		report.AffectedUsersCount++
+		return s.buildUniqueEntries(realmID, compiled.Definition, u.Attributes)
 	}
 
 	ev := audit.Event{
@@ -104,7 +99,7 @@ func (s *Service) PublishSchema(ctx context.Context, realmID uuid.UUID, actorID 
 		Outcome:      audit.OutcomeSuccess,
 		Metadata:     map[string]any{"version_number": versionNumber},
 	}
-	published, err := s.repo.PublishSchema(ctx, realmID, versionNumber, reindexer, ev)
+	published, err := s.repo.PublishSchema(ctx, realmID, versionNumber, prev.VersionNumber, reindexer, ev)
 	if err != nil {
 		return SchemaVersion{}, SchemaImpactReport{}, err
 	}
@@ -310,12 +305,12 @@ func (s *Service) DeleteUser(ctx context.Context, realmID uuid.UUID, actorID *uu
 // LookupByLoginIdentifier normalizes rawIdentifier against all attributes marked login_identifier
 // in the realm's published schema and queries user_unique_attributes.
 func (s *Service) LookupByLoginIdentifier(ctx context.Context, realmID uuid.UUID, rawIdentifier string) (User, error) {
-	_, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
+	version, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
 	if err != nil {
 		return User{}, err
 	}
 
-	candidates := make([]string, 0, 2)
+	candidates := make([]LoginCandidate, 0, 2)
 	for _, attr := range compiled.Definition.Attributes {
 		if !attr.LoginIdentifier {
 			continue
@@ -324,12 +319,12 @@ func (s *Service) LookupByLoginIdentifier(ctx context.Context, realmID uuid.UUID
 		if err != nil {
 			continue
 		}
-		candidates = append(candidates, candidate)
+		candidates = append(candidates, LoginCandidate{AttributeID: attr.ID, Value: candidate})
 	}
 	if len(candidates) == 0 {
 		return User{}, ErrUserNotFound
 	}
-	return s.repo.FindByLoginIdentifier(ctx, realmID, candidates)
+	return s.repo.FindByLoginIdentifier(ctx, realmID, version.VersionNumber, candidates)
 }
 
 func (s *Service) loadCompiledPublishedSchema(ctx context.Context, realmID uuid.UUID) (SchemaVersion, *CompiledSchema, error) {

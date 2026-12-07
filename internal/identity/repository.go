@@ -18,13 +18,18 @@ import (
 // UniqueReindexer builds updated unique attribute entries for an existing user when publishing a schema.
 type UniqueReindexer func(user User) ([]UniqueAttributeEntry, error)
 
+type LoginCandidate struct {
+	AttributeID uuid.UUID
+	Value       string
+}
+
 // Repository defines realm-isolated persistence for user schemas, users, and unique attributes.
 type Repository interface {
 	CreateSchemaDraft(ctx context.Context, realmID uuid.UUID, def SchemaDefinition, jsonSchema json.RawMessage, auditEvent audit.Event) (SchemaVersion, error)
 	GetPublishedSchema(ctx context.Context, realmID uuid.UUID) (SchemaVersion, error)
 	GetSchemaVersion(ctx context.Context, realmID uuid.UUID, versionNumber int) (SchemaVersion, error)
 	CountUsers(ctx context.Context, realmID uuid.UUID) (int64, error)
-	PublishSchema(ctx context.Context, realmID uuid.UUID, versionNumber int, reindex UniqueReindexer, auditEvent audit.Event) (SchemaVersion, error)
+	PublishSchema(ctx context.Context, realmID uuid.UUID, versionNumber, expectedPublished int, reindex UniqueReindexer, auditEvent audit.Event) (SchemaVersion, error)
 
 	CreateUser(ctx context.Context, realmID uuid.UUID, user User, uniqueEntries []UniqueAttributeEntry, passwordHash string, auditEvent audit.Event) (User, error)
 	GetUserByID(ctx context.Context, realmID, userID uuid.UUID) (User, error)
@@ -32,7 +37,7 @@ type Repository interface {
 	UpdateUser(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, attrs map[string]any, schemaVersion int, uniqueEntries []UniqueAttributeEntry, auditEvent audit.Event) (User, error)
 	DisableUser(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, auditEvent audit.Event) (User, error)
 	DeleteUser(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, auditEvent audit.Event) error
-	FindByLoginIdentifier(ctx context.Context, realmID uuid.UUID, candidateValues []string) (User, error)
+	FindByLoginIdentifier(ctx context.Context, realmID uuid.UUID, version int, candidates []LoginCandidate) (User, error)
 }
 
 // PostgresRepository implements Repository using WithinRealmTx and PostgreSQL RLS.
@@ -130,9 +135,15 @@ func (r *PostgresRepository) CountUsers(ctx context.Context, realmID uuid.UUID) 
 
 // PublishSchema atomically promotes a draft schema to published, archives the previous one,
 // and optionally rebuilds user_unique_attributes for existing users inside the same transaction.
-func (r *PostgresRepository) PublishSchema(ctx context.Context, realmID uuid.UUID, versionNumber int, reindex UniqueReindexer, auditEvent audit.Event) (SchemaVersion, error) {
+func (r *PostgresRepository) PublishSchema(ctx context.Context, realmID uuid.UUID, versionNumber, expectedPublished int, reindex UniqueReindexer, auditEvent audit.Event) (SchemaVersion, error) {
 	var out SchemaVersion
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 81167))`, realmID.String()); err != nil {
+			return err
+		}
+		if err := requirePublishedVersion(ctx, tx, realmID, expectedPublished); err != nil {
+			return err
+		}
 		var current SchemaVersion
 		if err := scanSchemaVersion(tx.QueryRow(ctx, `
 			SELECT id, realm_id, version_number, status, definition, json_schema, created_at, published_at
@@ -179,7 +190,10 @@ func (r *PostgresRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 					rows.Close()
 					return err
 				}
-				_ = json.Unmarshal(rawAttrs, &u.Attributes)
+				if err := json.Unmarshal(rawAttrs, &u.Attributes); err != nil {
+					rows.Close()
+					return fmt.Errorf("decode stored attributes: %w", err)
+				}
 				existing = append(existing, u)
 			}
 			rows.Close()
@@ -196,6 +210,11 @@ func (r *PostgresRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 					return err
 				}
 				if err := insertUniqueEntries(ctx, tx, realmID, u.ID, entries); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `
+					UPDATE users SET schema_version = $3, version = version + 1, updated_at = NOW()
+					WHERE realm_id = $1 AND id = $2`, realmID, u.ID, versionNumber); err != nil {
 					return err
 				}
 			}
@@ -221,6 +240,9 @@ func (r *PostgresRepository) CreateUser(ctx context.Context, realmID uuid.UUID, 
 
 	var created User
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if err := lockPublishedVersion(ctx, tx, realmID, user.SchemaVersion); err != nil {
+			return err
+		}
 		var rawAttrs []byte
 		err := tx.QueryRow(ctx, `
 			INSERT INTO users (id, realm_id, enabled, attributes, schema_version)
@@ -316,6 +338,9 @@ func (r *PostgresRepository) UpdateUser(ctx context.Context, realmID, userID uui
 
 	var updated User
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if err := lockPublishedVersion(ctx, tx, realmID, schemaVersion); err != nil {
+			return err
+		}
 		var current User
 		if err := scanUser(tx.QueryRow(ctx, `
 			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
@@ -434,23 +459,69 @@ func (r *PostgresRepository) DeleteUser(ctx context.Context, realmID, userID uui
 }
 
 // FindByLoginIdentifier resolves a user matching any of the candidate normalized login identifiers.
-func (r *PostgresRepository) FindByLoginIdentifier(ctx context.Context, realmID uuid.UUID, candidateValues []string) (User, error) {
-	if len(candidateValues) == 0 {
+func (r *PostgresRepository) FindByLoginIdentifier(ctx context.Context, realmID uuid.UUID, version int, candidates []LoginCandidate) (User, error) {
+	if len(candidates) == 0 {
 		return User{}, ErrUserNotFound
+	}
+	ids := make([]uuid.UUID, 0, len(candidates))
+	values := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		ids = append(ids, candidate.AttributeID)
+		values = append(values, candidate.Value)
 	}
 	var out User
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		return scanUser(tx.QueryRow(ctx, `
+		if err := lockPublishedVersion(ctx, tx, realmID, version); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
 			SELECT u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at
-			FROM user_unique_attributes a
-			JOIN users u ON u.realm_id = a.realm_id AND u.id = a.user_id
-			WHERE a.realm_id = $1
-			  AND a.is_login_identifier = TRUE
-			  AND a.normalized_value = ANY($2)
-			LIMIT 1
-		`, realmID, candidateValues), &out)
+			FROM (
+				SELECT DISTINCT a.user_id
+				FROM unnest($2::uuid[], $3::text[]) AS candidate(id, value)
+				JOIN user_unique_attributes a ON a.attribute_id = candidate.id AND a.normalized_value = candidate.value
+				WHERE a.realm_id = $1 AND a.is_login_identifier
+				LIMIT 2
+			) matched
+			JOIN users u ON u.realm_id = $1 AND u.id = matched.user_id`, realmID, ids, values)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return ErrUserNotFound
+		}
+		if err := scanUser(rows, &out); err != nil {
+			return err
+		}
+		if rows.Next() {
+			return ErrUserNotFound
+		}
+		return rows.Err()
 	})
 	return out, err
+}
+
+func lockPublishedVersion(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, expected int) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1::text, 81167))`, realmID.String()); err != nil {
+		return err
+	}
+	return requirePublishedVersion(ctx, tx, realmID, expected)
+}
+
+func requirePublishedVersion(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, expected int) error {
+	var published int
+	err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT version_number FROM user_schema_versions WHERE realm_id = $1 AND status = 'published'), 0)`, realmID).Scan(&published)
+	if err != nil {
+		return err
+	}
+	if published != expected {
+		return ErrSchemaVersionConflict
+	}
+	return nil
 }
 
 func insertUniqueEntries(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UUID, entries []UniqueAttributeEntry) error {

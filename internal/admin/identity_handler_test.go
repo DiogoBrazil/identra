@@ -79,7 +79,7 @@ func (m *testIdentityRepo) CountUsers(_ context.Context, realmID uuid.UUID) (int
 	return int64(len(m.users[realmID])), nil
 }
 
-func (m *testIdentityRepo) PublishSchema(_ context.Context, realmID uuid.UUID, versionNumber int, _ identity.UniqueReindexer, _ audit.Event) (identity.SchemaVersion, error) {
+func (m *testIdentityRepo) PublishSchema(_ context.Context, realmID uuid.UUID, versionNumber int, _ int, _ identity.UniqueReindexer, _ audit.Event) (identity.SchemaVersion, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	list := m.schemas[realmID]
@@ -179,7 +179,7 @@ func (m *testIdentityRepo) DeleteUser(_ context.Context, realmID, userID uuid.UU
 	return nil
 }
 
-func (m *testIdentityRepo) FindByLoginIdentifier(context.Context, uuid.UUID, []string) (identity.User, error) {
+func (m *testIdentityRepo) FindByLoginIdentifier(context.Context, uuid.UUID, int, []identity.LoginCandidate) (identity.User, error) {
 	return identity.User{}, identity.ErrUserNotFound
 }
 

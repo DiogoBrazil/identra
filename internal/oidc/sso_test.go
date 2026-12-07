@@ -168,7 +168,7 @@ func (h *ssoHarness) CountUsers(_ context.Context, realmID uuid.UUID) (int64, er
 	defer h.mu.Unlock()
 	return int64(len(h.users[realmID])), nil
 }
-func (h *ssoHarness) PublishSchema(_ context.Context, realmID uuid.UUID, ver int, _ identity.UniqueReindexer, _ audit.Event) (identity.SchemaVersion, error) {
+func (h *ssoHarness) PublishSchema(_ context.Context, realmID uuid.UUID, ver int, _ int, _ identity.UniqueReindexer, _ audit.Event) (identity.SchemaVersion, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for i := range h.schemas[realmID] {
@@ -217,12 +217,12 @@ func (h *ssoHarness) DisableUser(context.Context, uuid.UUID, uuid.UUID, int, aud
 func (h *ssoHarness) DeleteUser(context.Context, uuid.UUID, uuid.UUID, int, audit.Event) error {
 	return nil
 }
-func (h *ssoHarness) FindByLoginIdentifier(_ context.Context, realmID uuid.UUID, candidates []string) (identity.User, error) {
+func (h *ssoHarness) FindByLoginIdentifier(_ context.Context, realmID uuid.UUID, _ int, candidates []identity.LoginCandidate) (identity.User, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for uid, entries := range h.uniques[realmID] {
 		for _, e := range entries {
-			if e.IsLoginIdentifier && slices.Contains(candidates, e.NormalizedValue) {
+			if e.IsLoginIdentifier && slices.Contains(candidates, identity.LoginCandidate{AttributeID: e.AttributeID, Value: e.NormalizedValue}) {
 				u := h.users[realmID][uid]
 				u.Attributes = maps.Clone(u.Attributes)
 				return u, nil

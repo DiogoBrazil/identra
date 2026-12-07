@@ -80,7 +80,7 @@ func (m *memoryIdentityRepo) CountUsers(_ context.Context, realmID uuid.UUID) (i
 	return int64(len(m.users[realmID])), nil
 }
 
-func (m *memoryIdentityRepo) PublishSchema(_ context.Context, realmID uuid.UUID, versionNumber int, reindex UniqueReindexer, _ audit.Event) (SchemaVersion, error) {
+func (m *memoryIdentityRepo) PublishSchema(_ context.Context, realmID uuid.UUID, versionNumber int, _ int, reindex UniqueReindexer, _ audit.Event) (SchemaVersion, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	list := m.schemas[realmID]
@@ -240,12 +240,12 @@ func (m *memoryIdentityRepo) DeleteUser(_ context.Context, realmID, userID uuid.
 	return nil
 }
 
-func (m *memoryIdentityRepo) FindByLoginIdentifier(_ context.Context, realmID uuid.UUID, candidateValues []string) (User, error) {
+func (m *memoryIdentityRepo) FindByLoginIdentifier(_ context.Context, realmID uuid.UUID, _ int, candidateValues []LoginCandidate) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for uid, entries := range m.uniques[realmID] {
 		for _, e := range entries {
-			if e.IsLoginIdentifier && slices.Contains(candidateValues, e.NormalizedValue) {
+			if e.IsLoginIdentifier && slices.Contains(candidateValues, LoginCandidate{AttributeID: e.AttributeID, Value: e.NormalizedValue}) {
 				u := m.users[realmID][uid]
 				u.Attributes = maps.Clone(u.Attributes)
 				return u, nil
