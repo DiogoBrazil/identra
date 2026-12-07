@@ -114,7 +114,7 @@ func (r *PostgresRepository) RealmKeySet(ctx context.Context, realmID uuid.UUID)
 		rows, err := tx.Query(ctx, `
 			SELECT kid, algorithm, public_jwk
 			FROM signing_keys
-			WHERE realm_id = $1 AND status IN ('active', 'verify_only')
+			WHERE realm_id = $1 AND (status = 'active' OR (status = 'verify_only' AND expires_at > clock_timestamp()))
 			ORDER BY created_at DESC
 		`, realmID)
 		if err != nil {

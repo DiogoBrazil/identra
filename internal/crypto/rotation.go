@@ -106,6 +106,10 @@ func (r *PostgresKeyStoreRepository) RotateRealmKey(
 
 	var created RealmKeyMetadata
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var lockedRealm uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT id FROM realms WHERE id = $1 FOR UPDATE`, realmID).Scan(&lockedRealm); err != nil {
+			return fmt.Errorf("lock realm for signing key rotation: %w", err)
+		}
 		switch mode {
 		case RotationPeriodic:
 			exp := time.Now().UTC().Add(gracePeriod)
