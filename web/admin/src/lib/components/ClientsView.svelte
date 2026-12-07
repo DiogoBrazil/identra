@@ -26,6 +26,8 @@
   let modalError = $state('');
   let feedback = $state('');
   let searchQuery = $state('');
+  let typeFilter = $state<'all' | 'public' | 'confidential'>('all');
+  let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
 
   let createModal: Modal | undefined = $state();
   let secretModal: Modal | undefined = $state();
@@ -49,12 +51,12 @@
 
   const filteredItems = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (c) =>
-        c.client_id.toLowerCase().includes(q) ||
-        c.name.toLowerCase().includes(q)
-    );
+    return items.filter((c) => {
+      if (typeFilter !== 'all' && c.client_type !== typeFilter) return false;
+      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      if (!q) return true;
+      return c.client_id.toLowerCase().includes(q) || c.name.toLowerCase().includes(q);
+    });
   });
 
   const stats = $derived([
@@ -232,17 +234,29 @@
 
   {#if items.length > 0}
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="relative w-full sm:max-w-xs">
-        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
-          <Icon name="search" size={15} />
-        </span>
-        <input
-          type="search"
-          aria-label="Filtrar clientes OIDC"
-          placeholder="Buscar por client_id ou nome…"
-          bind:value={searchQuery}
-          class="input-field pl-9"
-        />
+      <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+        <div class="relative w-full sm:max-w-xs">
+          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+            <Icon name="search" size={15} />
+          </span>
+          <input
+            type="search"
+            aria-label="Filtrar clientes OIDC"
+            placeholder="Buscar por client_id ou nome…"
+            bind:value={searchQuery}
+            class="input-field pl-9"
+          />
+        </div>
+        <select aria-label="Filtrar por tipo de cliente" bind:value={typeFilter} class="select-field w-auto min-w-36">
+          <option value="all">Todos os tipos</option>
+          <option value="public">Público</option>
+          <option value="confidential">Confidencial</option>
+        </select>
+        <select aria-label="Filtrar por status do cliente" bind:value={statusFilter} class="select-field w-auto min-w-36">
+          <option value="all">Todos os status</option>
+          <option value="active">Somente ativos</option>
+          <option value="disabled">Desativados</option>
+        </select>
       </div>
       <p class="text-xs text-[#656b75] tabular-nums">
         Exibindo <strong class="text-[#141619]">{filteredItems.length}</strong> de {items.length}
@@ -277,15 +291,15 @@
         description={`Não encontramos clientes correspondentes a "${searchQuery}".`}
       >
         {#snippet action()}
-          <button type="button" onclick={() => { searchQuery = ''; }} class="btn btn-secondary btn-sm">
-            Limpar busca
+          <button type="button" onclick={() => { searchQuery = ''; typeFilter = 'all'; statusFilter = 'all'; }} class="btn btn-secondary btn-sm">
+            Limpar filtros
           </button>
         {/snippet}
       </EmptyState>
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="clients-heading" class="table-wrapper">
+    <div tabindex="0" role="region" aria-labelledby="clients-heading" class="table-wrapper table-wrapper-dense">
       <table class="responsive-table">
         <caption class="visually-hidden">Clientes OIDC cadastrados no realm</caption>
         <thead>

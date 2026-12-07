@@ -4,6 +4,7 @@
   import type { AttributeDefinition, SchemaDefinition, SchemaImpactReport, SchemaVersion } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
+  import EmptyState from './ui/EmptyState.svelte';
   import Icon from './ui/Icon.svelte';
   import PageHeader from './ui/PageHeader.svelte';
 
@@ -14,8 +15,8 @@
   let { realmID }: Props = $props();
 
   type AttrType = AttributeDefinition['type'];
+  type DetailTab = 'edit' | 'preview-register' | 'preview-account';
 
-  /** Editable attribute: the definition plus local bookkeeping. */
   interface EditableAttribute {
     key: number;
     published: boolean;
@@ -54,7 +55,9 @@
 
   let published = $state<SchemaVersion | null>(null);
   let attrs: EditableAttribute[] = $state([]);
-  let expanded = $state<number | null>(null);
+  let selectedKey = $state<number | null>(null);
+  let detailTab = $state<DetailTab>('edit');
+  let attrSearch = $state('');
   let nextKey = 1;
 
   let loading = $state(false);
@@ -79,6 +82,39 @@
       display_order: order
     };
   }
+
+  const PRESETS: { id: string; buttonLabel: string; def: Partial<AttributeDefinition> & { name: string; label: string; type: AttrType } }[] = [
+    {
+      id: 'email',
+      buttonLabel: '+ E-mail',
+      def: { name: 'email', label: 'E-mail', type: 'email', required: true, unique: true, searchable: true, login_identifier: true, editable_by_user: false, description: 'Seu endereço de e-mail principal.' }
+    },
+    {
+      id: 'full_name',
+      buttonLabel: '+ Nome completo',
+      def: { name: 'full_name', label: 'Nome completo', type: 'string', required: true, searchable: true, editable_by_user: true }
+    },
+    {
+      id: 'cpf',
+      buttonLabel: '+ CPF',
+      def: { name: 'cpf', label: 'CPF', type: 'cpf', unique: true, searchable: true, editable_by_user: false, description: 'Somente números ou com pontuação padrão.' }
+    },
+    {
+      id: 'phone_number',
+      buttonLabel: '+ Telefone',
+      def: { name: 'phone_number', label: 'Telefone', type: 'phone', searchable: true, editable_by_user: true, description: 'Formato internacional E.164 (ex.: +5511999998888).' }
+    },
+    {
+      id: 'birthdate',
+      buttonLabel: '+ Data nasc.',
+      def: { name: 'birthdate', label: 'Data de nascimento', type: 'date', editable_by_user: true }
+    },
+    {
+      id: 'department',
+      buttonLabel: '+ Departamento',
+      def: { name: 'department', label: 'Departamento', type: 'string', searchable: true, editable_by_user: false }
+    }
+  ];
 
   function toEditable(def: AttributeDefinition, isPublished: boolean): EditableAttribute {
     const copy: AttributeDefinition = JSON.parse(JSON.stringify(def));
@@ -105,10 +141,22 @@
     attrs = sv
       ? [...sv.definition.attributes].sort((a, b) => a.display_order - b.display_order).map((a) => toEditable(a, true))
       : starterAttributes();
-    expanded = null;
+    selectedKey = attrs[0]?.key ?? null;
   }
 
-  /** Builds the API payload: validation keeps only the fields that apply to the attribute type. */
+  const filteredAttrs = $derived.by(() => {
+    const q = attrSearch.trim().toLowerCase();
+    if (!q) return attrs;
+    return attrs.filter(
+      (a) =>
+        a.def.name.toLowerCase().includes(q) ||
+        a.def.label.toLowerCase().includes(q) ||
+        typeLabel(a.def.type).toLowerCase().includes(q)
+    );
+  });
+
+  const selectedAttr = $derived(attrs.find((a) => a.key === selectedKey) ?? attrs[0] ?? null);
+
   function buildDefinition(list: EditableAttribute[] = attrs): SchemaDefinition {
     return {
       attributes: list.map((a, i) => {
@@ -194,7 +242,6 @@
 
   const isValid = $derived(globalErrors.length === 0 && [...errorsByKey.values()].every((e) => e.length === 0));
 
-  /** Changes to published attributes that affect existing users, shown before publishing. */
   const pendingImpact = $derived.by(() => {
     const notes: string[] = [];
     if (!published) return notes;
@@ -224,7 +271,6 @@
       : ''
   );
   const isDirty = $derived(!published || JSON.stringify(buildDefinition()) !== publishedBaseline);
-
   const jsonPreview = $derived(JSON.stringify(buildDefinition(), null, 2));
 
   async function refresh() {
@@ -252,20 +298,35 @@
     refresh();
   });
 
-  function addAttribute() {
-    const a = toEditable(blankAttribute(attrs.length + 1), false);
+  function addAttribute(partial?: Partial<AttributeDefinition>) {
+    if (attrs.length >= MAX_ATTRIBUTES) return;
+    if (partial?.name) {
+      const existing = attrs.find((a) => a.def.name === partial.name);
+      if (existing) {
+        selectedKey = existing.key;
+        detailTab = 'edit';
+        return;
+      }
+    }
+    const base = { ...blankAttribute(attrs.length + 1), ...partial };
+    const a = toEditable(base, false);
     attrs.push(a);
-    expanded = a.key;
+    selectedKey = a.key;
+    detailTab = 'edit';
   }
 
   function removeAttribute(a: EditableAttribute) {
+    const idx = attrs.indexOf(a);
     attrs = attrs.filter((o) => o !== a);
-    if (expanded === a.key) expanded = null;
+    if (selectedKey === a.key) {
+      selectedKey = attrs[Math.min(idx, attrs.length - 1)]?.key ?? null;
+    }
   }
 
-  function move(index: number, delta: number) {
+  function moveByKey(key: number, delta: number) {
+    const index = attrs.findIndex((a) => a.key === key);
     const target = index + delta;
-    if (target < 0 || target >= attrs.length) return;
+    if (index < 0 || target < 0 || target >= attrs.length) return;
     const copy = [...attrs];
     [copy[index], copy[target]] = [copy[target], copy[index]];
     attrs = copy;
@@ -310,13 +371,21 @@
       busy = false;
     }
   }
+
+  function previewFields(mode: 'register' | 'account') {
+    return buildDefinition().attributes.filter((a) => {
+      if (a.type === 'array') return false;
+      if (mode === 'register') return a.required || a.show_on_registration !== false;
+      return a.visible_to_user;
+    });
+  }
 </script>
 
 <div class="space-y-5">
   <PageHeader
     headingId="schema-heading"
-    title="Atributos de usuário"
-    description="Defina os campos do perfil dos usuários deste realm. Cada publicação gera uma versão imutável e é validada contra os usuários existentes."
+    title="Esquema de usuários"
+    description="Modele os atributos do perfil, identifique campos de login e visualize em tempo real os formulários de cadastro e conta."
   >
     {#snippet meta()}
       {#if published}
@@ -324,11 +393,12 @@
       {:else if !loading}
         <Badge tone="warning" icon="alert" label="Sem versão publicada" />
       {/if}
+      <Badge tone="neutral" label={`${attrs.length}/${MAX_ATTRIBUTES} atributos`} />
     {/snippet}
     {#snippet actions()}
-      <button type="button" onclick={addAttribute} disabled={loading || attrs.length >= MAX_ATTRIBUTES} class="btn btn-secondary">
+      <button type="button" onclick={() => addAttribute()} disabled={loading || attrs.length >= MAX_ATTRIBUTES} class="btn btn-primary">
         <Icon name="plus" size={16} />
-        <span>Adicionar atributo</span>
+        <span>Novo atributo</span>
       </button>
     {/snippet}
   </PageHeader>
@@ -359,224 +429,406 @@
   {#if loading}
     <div class="surface-card p-10 text-center text-sm text-[#656b75]">Carregando atributos…</div>
   {:else}
-    <section class="surface-card overflow-hidden" aria-labelledby="schema-heading">
-      <ul class="divide-y divide-[#e3e2db]">
-        {#each attrs as a, i (a.key)}
-          {@const errs = errorsByKey.get(a.key) ?? []}
-          <li class={expanded === a.key ? 'bg-[#fcfcfa]' : ''}>
-            <div class="flex flex-wrap items-center gap-3 px-4 py-3">
-              <div class="flex flex-col">
-                <button type="button" class="btn btn-ghost btn-sm px-1" aria-label={`Mover ${a.def.name || 'atributo'} para cima`} disabled={i === 0} onclick={() => move(i, -1)}>▲</button>
-                <button type="button" class="btn btn-ghost btn-sm px-1" aria-label={`Mover ${a.def.name || 'atributo'} para baixo`} disabled={i === attrs.length - 1} onclick={() => move(i, 1)}>▼</button>
-              </div>
-              <button
-                type="button"
-                class="flex-1 min-w-0 text-left cursor-pointer"
-                aria-expanded={expanded === a.key}
-                aria-controls={`attr-panel-${a.key}`}
-                onclick={() => { expanded = expanded === a.key ? null : a.key; }}
-              >
-                <span class="font-semibold text-[#141619]">{a.def.label || 'Novo atributo'}</span>
-                <span class="code-pill ml-2">{a.def.name || '—'}</span>
-                <span class="ml-2 text-xs text-[#656b75]">{typeLabel(a.def.type)}</span>
-              </button>
-              <div class="flex flex-wrap gap-1.5">
-                {#if errs.length}<Badge tone="danger" icon="alert" label="Corrigir" />{/if}
-                {#if a.def.required}<Badge tone="brand" label="Obrigatório" />{/if}
-                {#if a.def.unique || a.def.login_identifier}<Badge tone="neutral" label="Único" />{/if}
-                {#if a.def.login_identifier}<Badge tone="success" icon="key" label="Login" />{/if}
-                {#if a.def.sensitive}<Badge tone="warning" icon="lock" label="Sensível" />{/if}
-                {#if !a.def.required && a.def.show_on_registration === false}<Badge tone="neutral" label="Fora do cadastro" />{/if}
-              </div>
-              <button type="button" class="btn btn-ghost btn-sm" onclick={() => { expanded = expanded === a.key ? null : a.key; }}>
-                <Icon name="edit" size={13} />
-                <span>{expanded === a.key ? 'Fechar' : 'Editar'}</span>
-              </button>
-            </div>
+    <!-- Quick presets bar -->
+    <div class="surface-card px-4 py-3 flex flex-wrap items-center gap-2">
+      <span class="text-xs font-semibold text-[#4a4f57] mr-1">Modelos rápidos:</span>
+      {#each PRESETS as preset (preset.id)}
+        {@const exists = attrs.some((a) => a.def.name === preset.def.name)}
+        <button
+          type="button"
+          disabled={attrs.length >= MAX_ATTRIBUTES && !exists}
+          onclick={() => addAttribute(preset.def)}
+          class={`btn btn-sm ${exists ? 'btn-ghost text-[#0d5c63]' : 'btn-secondary'}`}
+          title={exists ? `Selecionar "${preset.def.name}"` : `Adicionar atributo "${preset.def.name}"`}
+        >
+          <span>{preset.buttonLabel}</span>
+          {#if exists}<Icon name="check" size={12} />{/if}
+        </button>
+      {/each}
+    </div>
 
-            {#if expanded === a.key}
-              <div id={`attr-panel-${a.key}`} class="px-4 pb-5 pt-1 space-y-4 border-t border-dashed border-[#e3e2db]">
-                {#if errs.length}
-                  <ul role="alert" class="text-xs text-[#991b1b] list-disc pl-5 space-y-0.5 pt-3">
-                    {#each errs as e}<li>{e}</li>{/each}
-                  </ul>
-                {/if}
+    <div class="schema-builder-grid">
+      <!-- Left Master List -->
+      <section class="surface-card schema-list-panel overflow-hidden" aria-labelledby="schema-heading">
+        <div class="p-3 border-b border-[#e3e2db] space-y-2 bg-[#fcfcfa]">
+          <div class="relative">
+            <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+              <Icon name="search" size={14} />
+            </span>
+            <input
+              type="search"
+              aria-label="Filtrar atributos"
+              placeholder="Buscar atributo ou tipo…"
+              bind:value={attrSearch}
+              class="input-field pl-9 text-xs min-block-size-9"
+            />
+          </div>
+        </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-3">
+        <ul class="divide-y divide-[#e3e2db] schema-list-scroll">
+          {#if filteredAttrs.length === 0}
+            <li class="p-6 text-center text-xs text-[#656b75]">
+              Nenhum atributo corresponde à busca.
+            </li>
+          {:else}
+            {#each filteredAttrs as a (a.key)}
+              {@const idx = attrs.indexOf(a)}
+              {@const errs = errorsByKey.get(a.key) ?? []}
+              {@const active = selectedAttr?.key === a.key}
+              <li class={active ? 'bg-[#edf5f5]' : 'hover:bg-[#f7f7f4]'}>
+                <div class="flex items-center gap-2 px-3 py-2.5">
+                  <div class="flex flex-col gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      class="p-0.5 rounded text-[#656b75] hover:bg-[#e3e2db] hover:text-[#141619] disabled:opacity-25 cursor-pointer"
+                      aria-label={`Mover ${a.def.name || 'atributo'} para cima`}
+                      disabled={idx <= 0 || attrSearch.trim() !== ''}
+                      onclick={() => moveByKey(a.key, -1)}
+                    >
+                      <Icon name="chevron-up" size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      class="p-0.5 rounded text-[#656b75] hover:bg-[#e3e2db] hover:text-[#141619] disabled:opacity-25 cursor-pointer"
+                      aria-label={`Mover ${a.def.name || 'atributo'} para baixo`}
+                      disabled={idx < 0 || idx >= attrs.length - 1 || attrSearch.trim() !== ''}
+                      onclick={() => moveByKey(a.key, 1)}
+                    >
+                      <Icon name="chevron-down" size={13} />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="flex-1 min-w-0 text-left cursor-pointer space-y-1"
+                    aria-current={active ? 'true' : undefined}
+                    onclick={() => {
+                      selectedKey = a.key;
+                      detailTab = 'edit';
+                    }}
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-semibold text-sm text-[#141619] cell-truncate">{a.def.label || 'Novo atributo'}</span>
+                      <span class="text-[11px] text-[#656b75] shrink-0">{typeLabel(a.def.type)}</span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1">
+                      <span class="code-pill text-[11px]">{a.def.name || 'sem_nome'}</span>
+                      {#if errs.length}<Badge tone="danger" icon="alert" label="Erro" />{/if}
+                      {#if a.def.login_identifier}<Badge tone="success" icon="key" label="Login" />{/if}
+                      {#if a.def.required && !a.def.login_identifier}<Badge tone="brand" label="Obrigatório" />{/if}
+                      {#if a.def.sensitive}<Badge tone="warning" icon="lock" label="Sensível" />{/if}
+                    </div>
+                  </button>
+                </div>
+              </li>
+            {/each}
+          {/if}
+        </ul>
+      </section>
+
+      <!-- Right Detail & Live Form Preview -->
+      <section class="surface-card overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#e3e2db] bg-[#fcfcfa]">
+          <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Modo de visualização do esquema">
+            <button
+              type="button"
+              aria-pressed={detailTab === 'edit'}
+              onclick={() => { detailTab = 'edit'; }}
+              class={`btn btn-sm ${detailTab === 'edit' ? 'btn-primary' : 'btn-ghost'}`}
+            >
+              <Icon name="edit" size={13} />
+              <span>Configurar atributo</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={detailTab === 'preview-register'}
+              onclick={() => { detailTab = 'preview-register'; }}
+              class={`btn btn-sm ${detailTab === 'preview-register' ? 'btn-primary' : 'btn-ghost'}`}
+            >
+              <Icon name="eye" size={13} />
+              <span>Preview Cadastro</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={detailTab === 'preview-account'}
+              onclick={() => { detailTab = 'preview-account'; }}
+              class={`btn btn-sm ${detailTab === 'preview-account' ? 'btn-primary' : 'btn-ghost'}`}
+            >
+              <Icon name="users" size={13} />
+              <span>Preview Conta</span>
+            </button>
+          </div>
+
+          {#if detailTab === 'edit' && selectedAttr}
+            <button type="button" class="btn btn-danger-outline btn-sm" onclick={() => removeAttribute(selectedAttr)}>
+              <Icon name="trash" size={13} />
+              <span>Remover</span>
+            </button>
+          {/if}
+        </div>
+
+        {#if detailTab === 'edit'}
+          {#if !selectedAttr}
+            <EmptyState
+              icon="braces"
+              title="Selecione um atributo"
+              description="Escolha um atributo na lista ao lado ou adicione um novo para configurar tipo, regras e validações."
+            />
+          {:else}
+            {@const errs = errorsByKey.get(selectedAttr.key) ?? []}
+            <div class="p-5 space-y-5">
+              {#if errs.length}
+                <Alert tone="error" title="Ajustes necessários neste atributo" message={errs.join(' · ')} />
+              {/if}
+
+              <!-- Identification group -->
+              <div class="space-y-3.5">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">Identificação e tipo</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                   <div>
-                    <label class="field-label" for={`attr-label-${a.key}`}>Rótulo</label>
-                    <input id={`attr-label-${a.key}`} class="input-field" maxlength="100" placeholder="Nome completo" bind:value={a.def.label} />
+                    <label class="field-label" for={`attr-label-${selectedAttr.key}`}>Rótulo visível</label>
+                    <input id={`attr-label-${selectedAttr.key}`} class="input-field" maxlength="100" placeholder="Nome completo" bind:value={selectedAttr.def.label} />
                   </div>
                   <div>
-                    <label class="field-label" for={`attr-name-${a.key}`}>Identificador</label>
+                    <label class="field-label" for={`attr-name-${selectedAttr.key}`}>Identificador técnico</label>
                     <input
-                      id={`attr-name-${a.key}`}
+                      id={`attr-name-${selectedAttr.key}`}
                       class="input-field font-mono"
                       placeholder="full_name"
                       maxlength="49"
-                      disabled={a.published}
-                      title={a.published ? 'Atributos publicados não podem ser renomeados: os perfis existentes usam este identificador.' : undefined}
-                      bind:value={a.def.name}
+                      disabled={selectedAttr.published}
+                      title={selectedAttr.published ? 'Atributos publicados não podem ser renomeados.' : undefined}
+                      bind:value={selectedAttr.def.name}
                     />
-                    {#if a.published}<span class="field-hint mt-1">Fixo após publicado.</span>{/if}
+                    {#if selectedAttr.published}<span class="field-hint mt-1">Imutável após publicação.</span>{/if}
                   </div>
                   <div>
-                    <label class="field-label" for={`attr-type-${a.key}`}>Tipo</label>
+                    <label class="field-label" for={`attr-type-${selectedAttr.key}`}>Tipo de dado</label>
                     <select
-                      id={`attr-type-${a.key}`}
+                      id={`attr-type-${selectedAttr.key}`}
                       class="select-field"
-                      disabled={a.published}
-                      value={a.def.type}
-                      onchange={(e) => setType(a, (e.currentTarget as HTMLSelectElement).value as AttrType)}
+                      disabled={selectedAttr.published}
+                      value={selectedAttr.def.type}
+                      onchange={(e) => setType(selectedAttr, (e.currentTarget as HTMLSelectElement).value as AttrType)}
                     >
                       {#each TYPE_OPTIONS as opt}<option value={opt.value}>{opt.label}</option>{/each}
                     </select>
-                    {#if a.published}<span class="field-hint mt-1">Fixo após publicado.</span>{/if}
+                    {#if selectedAttr.published}<span class="field-hint mt-1">Imutável após publicação.</span>{/if}
                   </div>
                 </div>
 
                 <div>
-                  <label class="field-label" for={`attr-desc-${a.key}`}>Descrição (opcional)</label>
-                  <input id={`attr-desc-${a.key}`} class="input-field" maxlength="300" bind:value={a.def.description} />
+                  <label class="field-label" for={`attr-desc-${selectedAttr.key}`}>Texto de ajuda (exibido acima do campo)</label>
+                  <input id={`attr-desc-${selectedAttr.key}`} class="input-field" maxlength="300" placeholder="Ex.: Digite seu e-mail corporativo" bind:value={selectedAttr.def.description} />
                 </div>
+              </div>
 
-                <fieldset class="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
-                  <legend class="field-label">Regras</legend>
+              <!-- Rules & Security -->
+              <fieldset class="pt-4 border-t border-[#e3e2db] grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+                <legend class="field-label">Regras de negócio e segurança</legend>
+                <label class="check-option">
+                  <input type="checkbox" bind:checked={selectedAttr.def.required} disabled={selectedAttr.def.login_identifier} />
+                  <span>Obrigatório</span>
+                </label>
+                <label class="check-option">
+                  <input type="checkbox" bind:checked={selectedAttr.def.unique} disabled={selectedAttr.def.login_identifier} />
+                  <span>Valor único no realm</span>
+                </label>
+                <label class="check-option">
+                  <input
+                    type="checkbox"
+                    checked={selectedAttr.def.login_identifier}
+                    disabled={!LOGIN_TYPES.includes(selectedAttr.def.type)}
+                    onchange={(e) => setLoginIdentifier(selectedAttr, (e.currentTarget as HTMLInputElement).checked)}
+                  />
+                  <span>Identificador de login</span>
+                </label>
+                <label class="check-option">
+                  <input type="checkbox" bind:checked={selectedAttr.def.searchable} />
+                  <span>Pesquisável na administração</span>
+                </label>
+                <label class="check-option">
+                  <input type="checkbox" bind:checked={selectedAttr.def.sensitive} />
+                  <span>Sensível (nunca exportado em tokens)</span>
+                </label>
+                {#if selectedAttr.def.type === 'email' || selectedAttr.def.type === 'phone'}
                   <label class="check-option">
-                    <input type="checkbox" bind:checked={a.def.required} disabled={a.def.login_identifier} />
-                    <span>Obrigatório</span>
+                    <input type="checkbox" bind:checked={selectedAttr.def.verification_required} />
+                    <span>Exige verificação</span>
                   </label>
-                  <label class="check-option">
-                    <input type="checkbox" bind:checked={a.def.unique} disabled={a.def.login_identifier} />
-                    <span>Valor único no realm</span>
-                  </label>
-                  <label class="check-option">
-                    <input
-                      type="checkbox"
-                      checked={a.def.login_identifier}
-                      disabled={!LOGIN_TYPES.includes(a.def.type)}
-                      onchange={(e) => setLoginIdentifier(a, (e.currentTarget as HTMLInputElement).checked)}
-                    />
-                    <span>Identificador de login</span>
-                  </label>
-                  <label class="check-option">
-                    <input type="checkbox" bind:checked={a.def.searchable} />
-                    <span>Pesquisável na administração</span>
-                  </label>
-                  <label class="check-option">
-                    <input type="checkbox" bind:checked={a.def.sensitive} />
-                    <span>Sensível (mascarado e nunca enviado em tokens)</span>
-                  </label>
-                  {#if a.def.type === 'email' || a.def.type === 'phone'}
-                    <label class="check-option">
-                      <input type="checkbox" bind:checked={a.def.verification_required} />
-                      <span>Exige verificação</span>
-                    </label>
-                  {/if}
-                </fieldset>
+                {/if}
+              </fieldset>
 
-                <fieldset class="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
-                  <legend class="field-label">Visibilidade para o usuário</legend>
-                  <label class="check-option">
-                    <input
-                      type="checkbox"
-                      checked={a.def.required || a.def.show_on_registration !== false}
-                      disabled={a.def.required}
-                      onchange={(e) => { a.def.show_on_registration = (e.currentTarget as HTMLInputElement).checked; }}
-                    />
-                    <span>Exibir no cadastro{a.def.required ? ' (obrigatórios sempre aparecem)' : ''}</span>
-                  </label>
-                  <label class="check-option">
-                    <input type="checkbox" bind:checked={a.def.visible_to_user} />
-                    <span>Exibir na página da conta</span>
-                  </label>
-                  <label class="check-option">
-                    <input type="checkbox" bind:checked={a.def.editable_by_user} disabled={!a.def.visible_to_user} />
-                    <span>Usuário pode editar</span>
-                  </label>
-                </fieldset>
+              <!-- Visibility -->
+              <fieldset class="pt-4 border-t border-[#e3e2db] grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+                <legend class="field-label">Visibilidade nas páginas do usuário</legend>
+                <label class="check-option">
+                  <input
+                    type="checkbox"
+                    checked={selectedAttr.def.required || selectedAttr.def.show_on_registration !== false}
+                    disabled={selectedAttr.def.required}
+                    onchange={(e) => { selectedAttr.def.show_on_registration = (e.currentTarget as HTMLInputElement).checked; }}
+                  />
+                  <span>Exibir no cadastro{selectedAttr.def.required ? ' (obrigatório)' : ''}</span>
+                </label>
+                <label class="check-option">
+                  <input type="checkbox" bind:checked={selectedAttr.def.visible_to_user} />
+                  <span>Exibir na página Minha Conta</span>
+                </label>
+                <label class="check-option">
+                  <input type="checkbox" bind:checked={selectedAttr.def.editable_by_user} disabled={!selectedAttr.def.visible_to_user} />
+                  <span>Usuário pode editar</span>
+                </label>
+              </fieldset>
 
-                {#if TEXT_TYPES.includes(a.def.type)}
+              <!-- Type-specific validation -->
+              {#if TEXT_TYPES.includes(selectedAttr.def.type)}
+                <div class="pt-4 border-t border-[#e3e2db] space-y-3">
+                  <h3 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">Validação de texto</h3>
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div>
-                      <label class="field-label" for={`attr-min-${a.key}`}>Tamanho mínimo</label>
-                      <input id={`attr-min-${a.key}`} type="number" min="0" max={MAX_STRING} class="input-field"
-                        value={a.def.validation?.min_length ?? ''}
-                        oninput={(e) => { a.def.validation!.min_length = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
+                      <label class="field-label" for={`attr-min-${selectedAttr.key}`}>Tamanho mínimo</label>
+                      <input id={`attr-min-${selectedAttr.key}`} type="number" min="0" max={MAX_STRING} class="input-field"
+                        value={selectedAttr.def.validation?.min_length ?? ''}
+                        oninput={(e) => { selectedAttr.def.validation!.min_length = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
                     </div>
                     <div>
-                      <label class="field-label" for={`attr-max-${a.key}`}>Tamanho máximo</label>
-                      <input id={`attr-max-${a.key}`} type="number" min="1" max={MAX_STRING} class="input-field" placeholder={String(MAX_STRING)}
-                        value={a.def.validation?.max_length ?? ''}
-                        oninput={(e) => { a.def.validation!.max_length = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
+                      <label class="field-label" for={`attr-max-${selectedAttr.key}`}>Tamanho máximo</label>
+                      <input id={`attr-max-${selectedAttr.key}`} type="number" min="1" max={MAX_STRING} class="input-field" placeholder={String(MAX_STRING)}
+                        value={selectedAttr.def.validation?.max_length ?? ''}
+                        oninput={(e) => { selectedAttr.def.validation!.max_length = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
                     </div>
                     <div>
-                      <label class="field-label" for={`attr-pattern-${a.key}`}>Expressão regular</label>
-                      <input id={`attr-pattern-${a.key}`} class="input-field font-mono text-xs" maxlength="256" placeholder="^[A-Z]{'{2}'}[0-9]+$"
-                        bind:value={a.def.validation!.pattern} />
+                      <label class="field-label" for={`attr-pattern-${selectedAttr.key}`}>Regex RE2</label>
+                      <input id={`attr-pattern-${selectedAttr.key}`} class="input-field font-mono text-xs" maxlength="256" placeholder="^[A-Z]{'{2}'}[0-9]+$"
+                        bind:value={selectedAttr.def.validation!.pattern} />
                     </div>
                   </div>
-                {:else if a.def.type === 'integer' || a.def.type === 'decimal'}
+                </div>
+              {:else if selectedAttr.def.type === 'integer' || selectedAttr.def.type === 'decimal'}
+                <div class="pt-4 border-t border-[#e3e2db] space-y-3">
+                  <h3 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">Limites numéricos</h3>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label class="field-label" for={`attr-nmin-${a.key}`}>Valor mínimo</label>
-                      <input id={`attr-nmin-${a.key}`} type="number" step={a.def.type === 'integer' ? '1' : 'any'} class="input-field"
-                        value={a.def.validation?.min ?? ''}
-                        oninput={(e) => { a.def.validation!.min = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
+                      <label class="field-label" for={`attr-nmin-${selectedAttr.key}`}>Valor mínimo</label>
+                      <input id={`attr-nmin-${selectedAttr.key}`} type="number" step={selectedAttr.def.type === 'integer' ? '1' : 'any'} class="input-field"
+                        value={selectedAttr.def.validation?.min ?? ''}
+                        oninput={(e) => { selectedAttr.def.validation!.min = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
                     </div>
                     <div>
-                      <label class="field-label" for={`attr-nmax-${a.key}`}>Valor máximo</label>
-                      <input id={`attr-nmax-${a.key}`} type="number" step={a.def.type === 'integer' ? '1' : 'any'} class="input-field"
-                        value={a.def.validation?.max ?? ''}
-                        oninput={(e) => { a.def.validation!.max = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
+                      <label class="field-label" for={`attr-nmax-${selectedAttr.key}`}>Valor máximo</label>
+                      <input id={`attr-nmax-${selectedAttr.key}`} type="number" step={selectedAttr.def.type === 'integer' ? '1' : 'any'} class="input-field"
+                        value={selectedAttr.def.validation?.max ?? ''}
+                        oninput={(e) => { selectedAttr.def.validation!.max = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
                     </div>
                   </div>
-                {:else if a.def.type === 'enum'}
+                </div>
+              {:else if selectedAttr.def.type === 'enum'}
+                <div class="pt-4 border-t border-[#e3e2db]">
+                  <label class="field-label" for={`attr-enum-${selectedAttr.key}`}>Opções permitidas (uma por linha)</label>
+                  <textarea id={`attr-enum-${selectedAttr.key}`} rows="4" class="textarea-field font-mono text-xs" bind:value={selectedAttr.enumText}></textarea>
+                </div>
+              {:else if selectedAttr.def.type === 'array'}
+                <div class="pt-4 border-t border-[#e3e2db] grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label class="field-label" for={`attr-enum-${a.key}`}>Opções (uma por linha)</label>
-                    <textarea id={`attr-enum-${a.key}`} rows="4" class="textarea-field font-mono text-xs" bind:value={a.enumText}></textarea>
+                    <label class="field-label" for={`attr-item-${selectedAttr.key}`}>Tipo dos itens</label>
+                    <select id={`attr-item-${selectedAttr.key}`} class="select-field" disabled={selectedAttr.published} bind:value={selectedAttr.def.validation!.array_item_type}>
+                      <option value="string">Texto</option>
+                      <option value="integer">Número inteiro</option>
+                      <option value="decimal">Número decimal</option>
+                      <option value="boolean">Sim / não</option>
+                    </select>
                   </div>
-                {:else if a.def.type === 'array'}
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div>
-                      <label class="field-label" for={`attr-item-${a.key}`}>Tipo dos itens</label>
-                      <select id={`attr-item-${a.key}`} class="select-field" disabled={a.published} bind:value={a.def.validation!.array_item_type}>
-                        <option value="string">Texto</option>
-                        <option value="integer">Número inteiro</option>
-                        <option value="decimal">Número decimal</option>
-                        <option value="boolean">Sim / não</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label class="field-label" for={`attr-items-${a.key}`}>Máximo de itens</label>
-                      <input id={`attr-items-${a.key}`} type="number" min="1" max={MAX_ARRAY} class="input-field" placeholder={String(MAX_ARRAY)}
-                        value={a.def.validation?.max_items ?? ''}
-                        oninput={(e) => { a.def.validation!.max_items = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
-                    </div>
+                  <div>
+                    <label class="field-label" for={`attr-items-${selectedAttr.key}`}>Máximo de itens</label>
+                    <input id={`attr-items-${selectedAttr.key}`} type="number" min="1" max={MAX_ARRAY} class="input-field" placeholder={String(MAX_ARRAY)}
+                      value={selectedAttr.def.validation?.max_items ?? ''}
+                      oninput={(e) => { selectedAttr.def.validation!.max_items = numberOrUndefined((e.currentTarget as HTMLInputElement).value); }} />
                   </div>
-                {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        {:else}
+          {@const mode = detailTab === 'preview-register' ? 'register' : 'account'}
+          {@const pFields = previewFields(mode)}
+          <div class="p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-semibold text-[#141619]">
+                  {mode === 'register' ? 'Simulação: Página de Cadastro' : 'Simulação: Minha Conta (Perfil)'}
+                </h3>
+                <p class="text-xs text-[#656b75]">
+                  {mode === 'register'
+                    ? 'Campos exibidos no autocadastro público (/register). Atributos de lista (array) não são exibidos.'
+                    : 'Campos visíveis ao usuário autenticado (/account?tab=profile). Campos somente leitura ficam bloqueados.'}
+                </p>
+              </div>
+              <Badge tone="neutral" label={`${pFields.length} campo(s) visível(is)`} />
+            </div>
 
-                <div class="flex justify-end pt-2 border-t border-[#e3e2db]">
-                  <button type="button" class="btn btn-danger-outline btn-sm" onclick={() => removeAttribute(a)}>
-                    <Icon name="trash" size={13} />
-                    <span>Remover atributo</span>
-                  </button>
+            {#if pFields.length === 0}
+              <EmptyState
+                icon="eye-off"
+                title="Nenhum atributo visível nesta tela"
+                description="Ajuste as opções de visibilidade dos atributos para exibi-los aqui."
+              />
+            {:else}
+              <div class={`rounded-xl border border-[#e3e2db] bg-[#f6f6f3] p-5 ${mode === 'register' ? 'max-w-md mx-auto' : ''}`}>
+                <div class={mode === 'account' ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : 'space-y-3.5'}>
+                  {#each pFields as f (f.name || f.display_order)}
+                    <div class={f.type === 'boolean' && mode === 'account' ? 'sm:col-span-2' : ''}>
+                      {#if f.type === 'boolean'}
+                        <label class="check-option">
+                          <input type="checkbox" disabled={mode === 'account' && !f.editable_by_user} />
+                          <span>{f.label || f.name}</span>
+                        </label>
+                      {:else}
+                        {@const previewID = `preview-${mode}-${f.name || f.display_order}`}
+                        <label class="field-label" for={previewID}>
+                          {f.label || f.name || 'Sem rótulo'}
+                          {#if f.required && mode === 'register'}<span class="text-[#b42318]"> *</span>{/if}
+                          {#if mode === 'account' && !f.editable_by_user}
+                            <span class="ml-1.5 rounded-full bg-[#e3e2db] px-2 py-0.5 text-[10px] font-medium text-[#4a4f57]">Somente leitura</span>
+                          {/if}
+                        </label>
+                        {#if f.description}
+                          <span class="field-hint">{f.description}</span>
+                        {/if}
+                        {#if f.type === 'enum'}
+                          <select id={previewID} class="select-field" disabled={mode === 'account' && !f.editable_by_user}>
+                            <option value="">--</option>
+                            {#each f.validation?.enum_options ?? [] as opt}<option>{opt}</option>{/each}
+                          </select>
+                        {:else}
+                          <input
+                            id={previewID}
+                            class="input-field"
+                            readonly={mode === 'account' && !f.editable_by_user}
+                            disabled={mode === 'account' && !f.editable_by_user}
+                            placeholder={f.type === 'email' ? 'nome@empresa.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
+                          />
+                        {/if}
+                      {/if}
+                    </div>
+                  {/each}
                 </div>
               </div>
             {/if}
-          </li>
-        {/each}
-      </ul>
-    </section>
+          </div>
+        {/if}
+      </section>
+    </div>
 
     {#if globalErrors.length}
-      <Alert tone="warning" title="Antes de publicar" message={globalErrors.join(' ')} />
+      <Alert tone="warning" title="Requisitos para publicar" message={globalErrors.join(' ')} />
     {/if}
+
     {#if pendingImpact.length && isDirty}
       <section class="surface-card p-4" aria-labelledby="impact-title">
         <h2 id="impact-title" class="text-sm font-semibold text-[#141619] flex items-center gap-1.5">
           <Icon name="alert" size={14} />
-          Mudanças que afetam usuários existentes
+          Mudanças que afetam usuários existentes ({pendingImpact.length})
         </h2>
         <ul class="mt-2 text-xs text-[#4b515b] list-disc pl-5 space-y-1">
           {#each pendingImpact as note}<li>{note}</li>{/each}
@@ -584,18 +836,24 @@
       </section>
     {/if}
 
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <p class="text-xs text-[#656b75]">
+    <div class="sticky-publish-bar">
+      <div class="text-xs text-[#4a4f57]">
         {#if published?.published_at}
-          Versão atual publicada em {formatDateTime(published.published_at)}.
+          Versão publicada: <strong class="text-[#141619]">v{published.version_number}</strong> ({formatDateTime(published.published_at)}).
+        {:else}
+          Rascunho inicial ainda não publicado.
         {/if}
-        {#if isDirty}Há alterações não publicadas.{/if}
-      </p>
-      <div class="flex gap-2">
+        {#if isDirty}
+          <span class="ml-1 font-semibold text-[#0d5c63]">Alterações pendentes de publicação.</span>
+        {/if}
+      </div>
+      <div class="flex flex-wrap gap-2">
         {#if isDirty && published}
-          <button type="button" class="btn btn-secondary" disabled={busy} onclick={() => loadFrom(published)}>Descartar alterações</button>
+          <button type="button" class="btn btn-secondary btn-sm" disabled={busy} onclick={() => loadFrom(published)}>
+            Descartar alterações
+          </button>
         {/if}
-        <button type="button" class="btn btn-primary" disabled={busy || !isValid || !isDirty} onclick={save}>
+        <button type="button" class="btn btn-primary btn-sm" disabled={busy || !isValid || !isDirty} onclick={save}>
           <Icon name="check" size={15} />
           <span>{busy ? 'Publicando…' : 'Publicar nova versão'}</span>
         </button>

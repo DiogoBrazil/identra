@@ -233,10 +233,14 @@ func runServe() error {
 	authRepo := auth.NewPostgresRepository(pool, auditSvc)
 	rateLimiter := auth.NewMultiDimRateLimiter(auth.RateLimitRule{}, auth.RateLimitRule{}, auth.RateLimitRule{})
 	authSvc := auth.NewService(authRepo, identitySvc, hasher, auditSvc, rateLimiter)
+	mfaSvc := auth.NewMFAService(auth.NewPostgresMFARepository(pool, auditSvc), cipher, auditSvc)
+	authSvc.SetMFAService(mfaSvc)
 	authHandler, err := auth.NewHandler(authSvc, identitySvc, realmSvc, cfg.CookieSecure, cfg.TrustedProxies)
 	if err != nil {
 		return err
 	}
+	mfaCookieKey := sha256.Sum256(append([]byte("identra:auth:mfa-cookie:"), cfg.MasterKey...))
+	authHandler.SetMFAService(mfaSvc, mfaCookieKey[:])
 
 	tokenEncKey := sha256.Sum256(append([]byte("identra:oidc:token-enc:"), cfg.MasterKey...))
 	dispatcher := oidc.NewBackChannelLogoutDispatcher(cfg.Env != config.EnvProduction)

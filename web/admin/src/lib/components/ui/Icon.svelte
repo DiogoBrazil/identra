@@ -24,6 +24,10 @@
     | 'check-circle'
     | 'info'
     | 'chevron-right'
+    | 'chevron-left'
+    | 'chevron-up'
+    | 'chevron-down'
+    | 'external'
     | 'search'
     | 'filter'
     | 'rotate'
@@ -134,6 +138,16 @@
     <circle cx="12" cy="8.2" r="0.6" fill="currentColor" />
   {:else if name === 'chevron-right'}
     <path d="m9.5 6 6 6-6 6" />
+  {:else if name === 'chevron-left'}
+    <path d="m14.5 6-6 6 6 6" />
+  {:else if name === 'chevron-up'}
+    <path d="m6 14.5 6-6 6 6" />
+  {:else if name === 'chevron-down'}
+    <path d="m6 9.5 6 6 6-6" />
+  {:else if name === 'external'}
+    <path d="M14 5h5v5" />
+    <path d="M10 14 19 5" />
+    <path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" />
   {:else if name === 'search'}
     <circle cx="11" cy="11" r="7" />
     <path d="m20 20-4.2-4.2" />

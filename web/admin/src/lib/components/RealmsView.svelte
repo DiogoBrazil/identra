@@ -26,6 +26,7 @@
   let disableModal: Modal | undefined = $state();
 
   let searchQuery = $state('');
+  let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
   let busy = $state(false);
   let feedback = $state('');
   let errorMsg = $state('');
@@ -69,12 +70,11 @@
 
   const filteredRealms = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return realms;
-    return realms.filter(
-      (r) =>
-        r.slug.toLowerCase().includes(q) ||
-        r.display_name.toLowerCase().includes(q)
-    );
+    return realms.filter((r) => {
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+      if (!q) return true;
+      return r.slug.toLowerCase().includes(q) || r.display_name.toLowerCase().includes(q);
+    });
   });
 
   const stats = $derived([
@@ -267,17 +267,24 @@
   <!-- Toolbar -->
   {#if realms.length > 0}
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="relative w-full sm:max-w-xs">
-        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
-          <Icon name="search" size={15} />
-        </span>
-        <input
-          type="search"
-          aria-label="Filtrar realms"
-          placeholder="Buscar por slug ou nome…"
-          bind:value={searchQuery}
-          class="input-field pl-9"
-        />
+      <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+        <div class="relative w-full sm:max-w-xs">
+          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+            <Icon name="search" size={15} />
+          </span>
+          <input
+            type="search"
+            aria-label="Filtrar realms"
+            placeholder="Buscar por slug ou nome…"
+            bind:value={searchQuery}
+            class="input-field pl-9"
+          />
+        </div>
+        <select aria-label="Filtrar realms por status" bind:value={statusFilter} class="select-field w-auto min-w-36">
+          <option value="all">Todos os status</option>
+          <option value="active">Somente ativos</option>
+          <option value="disabled">Desativados</option>
+        </select>
       </div>
       <p class="text-xs text-[#656b75] tabular-nums">
         Exibindo <strong class="text-[#141619]">{filteredRealms.length}</strong> de {realms.length}
@@ -311,15 +318,15 @@
         description={`Não encontramos realms contendo "${searchQuery}".`}
       >
         {#snippet action()}
-          <button type="button" onclick={() => { searchQuery = ''; }} class="btn btn-secondary btn-sm">
-            Limpar busca
+          <button type="button" onclick={() => { searchQuery = ''; statusFilter = 'all'; }} class="btn btn-secondary btn-sm">
+            Limpar filtros
           </button>
         {/snippet}
       </EmptyState>
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper">
+    <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper table-wrapper-dense">
       <table class="responsive-table">
         <caption class="visually-hidden">Realms configurados no Identra</caption>
         <thead>
@@ -380,6 +387,18 @@
               </td>
               <td data-label="Ações" class="whitespace-nowrap">
                 <div class="flex flex-wrap sm:flex-nowrap items-center sm:justify-end gap-1.5">
+                  {#if realmItem.status === 'active'}
+                    <a
+                      href={`/realms/${realmItem.slug}/login`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="btn btn-ghost btn-sm"
+                      title="Abrir página de login deste realm em nova aba"
+                    >
+                      <Icon name="external" size={13} />
+                      <span>Login</span>
+                    </a>
+                  {/if}
                   {#if realmItem.id !== selectedRealmID}
                     <button
                       type="button"

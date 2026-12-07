@@ -17,11 +17,14 @@ func (h *Handler) handleForgotPasswordPage(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.recovery.Available(rl) {
-		http.NotFound(w, r)
+		data := h.basePageData(rl, msg, msg.ForgotUnavailableTitle, false, "")
+		data.PasswordResetUnavailable = true
+		data.AuthRequestID = queryAuthRequestID(r)
+		h.render(w, http.StatusNotFound, "forgot_password.html", data)
 		return
 	}
-	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
 	if err != nil {
 		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
@@ -80,11 +83,11 @@ func (h *Handler) handleResetPasswordPage(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.recovery.Available(rl) {
-		http.NotFound(w, r)
+		h.renderError(w, r, rl, msg, http.StatusNotFound, msg.ResetInvalid)
 		return
 	}
-	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	token := r.URL.Query().Get("token")
 	if len(token) > maxResetTokenLen || !h.recovery.ResetTokenValid(r.Context(), rl, token) {
 		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.ResetInvalid)

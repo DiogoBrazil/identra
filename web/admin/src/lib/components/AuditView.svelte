@@ -16,10 +16,14 @@
 
   let { actor, realmID, realmName = '' }: Props = $props();
 
+  const PAGE_SIZE = 25;
+
   let scope = $state<'realm' | 'global'>('realm');
   let eventType = $state('');
   let outcome = $state('');
   let appliedFilters = $state({ eventType: '', outcome: '' });
+  let offset = $state(0);
+  let hasMore = $state(false);
   let requestVersion = 0;
   let events: AuditEvent[] = $state([]);
   let loading = $state(false);
@@ -43,9 +47,13 @@
         realmID: scope === 'realm' ? realmID : undefined,
         eventType: appliedFilters.eventType || undefined,
         outcome: appliedFilters.outcome || undefined,
-        limit: 50
+        limit: PAGE_SIZE + 1,
+        offset
       });
-      if (version === requestVersion) events = result;
+      if (version === requestVersion) {
+        hasMore = result.length > PAGE_SIZE;
+        events = hasMore ? result.slice(0, PAGE_SIZE) : result;
+      }
     } catch (err) {
       if (version === requestVersion) {
         errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os eventos de auditoria.';
@@ -57,10 +65,12 @@
 
   function applyFilters(e: SubmitEvent) {
     e.preventDefault();
+    offset = 0;
     appliedFilters = { eventType: eventType.trim(), outcome };
   }
 
   function clearFilters() {
+    offset = 0;
     eventType = '';
     outcome = '';
     appliedFilters = { eventType: '', outcome: '' };
@@ -70,6 +80,7 @@
     void realmID;
     void scope;
     void appliedFilters;
+    void offset;
     refresh();
   });
 
@@ -101,7 +112,7 @@
       {#if actor.is_global_admin}
         <div>
           <label for="audit-scope" class="field-label">Escopo</label>
-          <select id="audit-scope" bind:value={scope} class="select-field">
+          <select id="audit-scope" bind:value={scope} onchange={() => { offset = 0; }} class="select-field">
             <option value="realm">Realm selecionado</option>
             <option value="global">Plano de controle global</option>
           </select>
@@ -156,7 +167,7 @@
         </strong>
       </span>
       <span class="tabular-nums">
-        {events.length} {events.length === 1 ? 'evento retornado' : 'eventos retornados'} (máx. 50)
+        {events.length} {events.length === 1 ? 'evento nesta página' : 'eventos nesta página'} (máx. {PAGE_SIZE})
       </span>
     </div>
   </form>
@@ -195,7 +206,7 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="audit-heading" class="table-wrapper">
+    <div tabindex="0" role="region" aria-labelledby="audit-heading" class="table-wrapper table-wrapper-dense">
       <table class="responsive-table">
         <caption class="visually-hidden">Registro de auditoria de segurança e administração</caption>
         <thead>
@@ -231,7 +242,14 @@
                 {#if hasMetadata(ev.metadata)}
                   <details>
                     <summary>{Object.keys(ev.metadata ?? {}).length} campo(s)</summary>
-                    <pre class="font-mono">{JSON.stringify(ev.metadata, null, 2)}</pre>
+                    <dl class="kv-list">
+                      {#each Object.entries(ev.metadata ?? {}) as [mk, mv]}
+                        <div class="kv-row">
+                          <dt class="kv-key">{mk}:</dt>
+                          <dd class="kv-val">{typeof mv === 'object' ? JSON.stringify(mv) : String(mv)}</dd>
+                        </div>
+                      {/each}
+                    </dl>
                   </details>
                 {:else}
                   <span class="text-xs text-[#8f96a3]">—</span>
@@ -245,5 +263,31 @@
         </tbody>
       </table>
     </div>
+
+    {#if offset > 0 || hasMore}
+      <div class="flex items-center justify-between gap-3 pt-1">
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          disabled={offset === 0 || loading}
+          onclick={() => { offset = Math.max(0, offset - PAGE_SIZE); }}
+        >
+          <Icon name="chevron-left" size={14} />
+          <span>Anterior</span>
+        </button>
+        <span class="text-xs text-[#656b75] tabular-nums">
+          Página {Math.floor(offset / PAGE_SIZE) + 1}
+        </span>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          disabled={!hasMore || loading}
+          onclick={() => { offset += PAGE_SIZE; }}
+        >
+          <span>Próxima</span>
+          <Icon name="chevron-right" size={14} />
+        </button>
+      </div>
+    {/if}
   {/if}
 </div>

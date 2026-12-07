@@ -85,6 +85,42 @@ func (m *memMFARepo) ConsumeRecoveryCode(_ context.Context, realmID, userID uuid
 	return ErrInvalidRecovery
 }
 
+func (m *memMFARepo) GetTOTPStatus(_ context.Context, realmID, userID uuid.UUID) (TOTPStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	if _, ok := m.secrets[k]; !ok {
+		return TOTPStatus{}, nil
+	}
+	meta := m.metas[k]
+	return TOTPStatus{
+		Enabled:                meta.Enabled,
+		Pending:                !meta.Enabled,
+		RemainingRecoveryCodes: len(m.recovery[k]),
+	}, nil
+}
+
+func (m *memMFARepo) GetPendingTOTPSecret(_ context.Context, realmID, userID uuid.UUID) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	sec, ok := m.secrets[k]
+	if !ok || m.metas[k].Enabled {
+		return "", ErrMFANotConfigured
+	}
+	return sec, nil
+}
+
+func (m *memMFARepo) DisableTOTP(_ context.Context, realmID, userID uuid.UUID, _ audit.Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	delete(m.secrets, k)
+	delete(m.metas, k)
+	delete(m.recovery, k)
+	return nil
+}
+
 type memActionToken struct {
 	userID     uuid.UUID
 	purpose    string
