@@ -87,7 +87,7 @@ func (s *Service) BootstrapGlobalAdmin(ctx context.Context, email, password stri
 		Outcome:      audit.OutcomeSuccess,
 		Metadata:     map[string]any{"email": normalizedEmail},
 	}
-	return s.repo.CreateAdmin(ctx, adm, ev)
+	return s.repo.CreateInitialGlobalAdmin(ctx, adm, ev)
 }
 
 // LoginResult returns the raw session and CSRF tokens (sent once to the client) alongside the actor.

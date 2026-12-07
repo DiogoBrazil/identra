@@ -46,6 +46,21 @@ func (m *memoryAdminRepo) HasAnyGlobalAdmin(context.Context) (bool, error) {
 func (m *memoryAdminRepo) CreateAdmin(_ context.Context, adm Administrator, _ audit.Event) (Administrator, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.insertAdmin(adm)
+}
+
+func (m *memoryAdminRepo) CreateInitialGlobalAdmin(_ context.Context, adm Administrator, _ audit.Event) (Administrator, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, a := range m.admins {
+		if a.IsGlobalAdmin {
+			return Administrator{}, ErrBootstrapAlreadyDone
+		}
+	}
+	return m.insertAdmin(adm)
+}
+
+func (m *memoryAdminRepo) insertAdmin(adm Administrator) (Administrator, error) {
 	if _, ok := m.byEmail[adm.Email]; ok {
 		return Administrator{}, ErrAdminAlreadyExists
 	}

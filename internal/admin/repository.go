@@ -18,7 +18,7 @@ import (
 // Repository defines persistence for the separated administrative domain.
 type Repository interface {
 	HasAnyGlobalAdmin(ctx context.Context) (bool, error)
-	CreateAdmin(ctx context.Context, admin Administrator, auditEvent audit.Event) (Administrator, error)
+	CreateInitialGlobalAdmin(ctx context.Context, admin Administrator, auditEvent audit.Event) (Administrator, error)
 	GetByEmail(ctx context.Context, email string) (Administrator, error)
 	GetByID(ctx context.Context, id uuid.UUID) (Administrator, error)
 	ListRealmMemberships(ctx context.Context, adminID uuid.UUID) ([]uuid.UUID, error)
@@ -29,6 +29,8 @@ type Repository interface {
 	TouchSession(ctx context.Context, sessionID uuid.UUID, newIdleExpiry time.Time) error
 	RevokeSession(ctx context.Context, sessionID uuid.UUID, auditEvent audit.Event) error
 }
+
+const globalAdminLifecycleLockID int64 = 0x4944454E5441444D
 
 // PostgresRepository implements Repository over PostgreSQL 19.
 type PostgresRepository struct {
@@ -51,10 +53,20 @@ func (r *PostgresRepository) HasAnyGlobalAdmin(ctx context.Context) (bool, error
 	return exists, nil
 }
 
-// CreateAdmin inserts a new administrator and records a global audit event.
-func (r *PostgresRepository) CreateAdmin(ctx context.Context, admin Administrator, auditEvent audit.Event) (Administrator, error) {
+// CreateInitialGlobalAdmin serializes bootstrap and commits the administrator and event together.
+func (r *PostgresRepository) CreateInitialGlobalAdmin(ctx context.Context, admin Administrator, auditEvent audit.Event) (Administrator, error) {
 	var created Administrator
 	err := database.WithinGlobalAuditTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, globalAdminLifecycleLockID); err != nil {
+			return fmt.Errorf("lock global administrator lifecycle: %w", err)
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM administrators WHERE is_global_admin)`).Scan(&exists); err != nil {
+			return fmt.Errorf("check global admin existence: %w", err)
+		}
+		if exists {
+			return ErrBootstrapAlreadyDone
+		}
 		err := tx.QueryRow(ctx, `
 			INSERT INTO administrators (id, email, password_hash, totp_secret_enc, mfa_enabled, is_global_admin, enabled)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -141,6 +153,9 @@ func (r *PostgresRepository) AssignRealmAdmin(ctx context.Context, adminID, real
 func (r *PostgresRepository) DisableOrDemoteAdmin(ctx context.Context, targetID uuid.UUID, disable, demoteGlobal bool, auditEvent audit.Event) (Administrator, error) {
 	var updated Administrator
 	err := database.WithinGlobalAuditTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, globalAdminLifecycleLockID); err != nil {
+			return fmt.Errorf("lock global administrator lifecycle: %w", err)
+		}
 		target, err := scanAdmin(tx.QueryRow(ctx, `
 			SELECT id, email, password_hash, totp_secret_enc, mfa_enabled, is_global_admin, enabled, version, created_at, updated_at
 			FROM administrators WHERE id = $1 FOR UPDATE
@@ -150,17 +165,9 @@ func (r *PostgresRepository) DisableOrDemoteAdmin(ctx context.Context, targetID 
 		}
 
 		if target.IsGlobalAdmin && target.Enabled && (disable || demoteGlobal) {
-			rows, err := tx.Query(ctx, `SELECT id FROM administrators WHERE is_global_admin = TRUE AND enabled = TRUE FOR UPDATE`)
-			if err != nil {
-				return fmt.Errorf("lock global admins: %w", err)
-			}
 			count := 0
-			for rows.Next() {
-				count++
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				return err
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM administrators WHERE is_global_admin AND enabled`).Scan(&count); err != nil {
+				return fmt.Errorf("count active global administrators: %w", err)
 			}
 			if count <= 1 {
 				return ErrLastGlobalAdmin
@@ -190,7 +197,9 @@ func (r *PostgresRepository) DisableOrDemoteAdmin(ctx context.Context, targetID 
 		}
 
 		if disable {
-			_, _ = tx.Exec(ctx, `UPDATE admin_sessions SET revoked_at = NOW() WHERE administrator_id = $1 AND revoked_at IS NULL`, targetID)
+			if _, err := tx.Exec(ctx, `UPDATE admin_sessions SET revoked_at = NOW() WHERE administrator_id = $1 AND revoked_at IS NULL`, targetID); err != nil {
+				return fmt.Errorf("revoke disabled administrator sessions: %w", err)
+			}
 		}
 
 		if r.auditSvc != nil {
