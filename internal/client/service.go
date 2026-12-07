@@ -89,6 +89,9 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 		if settings.RefreshTokenTTLSeconds == 0 {
 			settings.RefreshTokenTTLSeconds = def.RefreshTokenTTLSeconds
 		}
+		if settings.AccessTokenFormat == "" {
+			settings.AccessTokenFormat = def.AccessTokenFormat
+		}
 	}
 	if err := settings.Validate(); err != nil {
 		return CreateResult{}, err
@@ -96,6 +99,9 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 
 	allowedScopes := normalizeScopes(params.AllowedScopes, []string{"openid", "profile", "email", "phone", "offline_access"})
 	defaultScopes := normalizeScopes(params.DefaultScopes, []string{"openid"})
+	if err := validateMappingScopes(settings, allowedScopes); err != nil {
+		return CreateResult{}, err
+	}
 
 	var rawSecret, secretHash string
 	if params.ClientType == TypeConfidential {
@@ -194,7 +200,32 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 		}
 	}
 	if params.Settings != nil {
+		if params.Settings.AccessTokenFormat == "" {
+			params.Settings.AccessTokenFormat = AccessTokenFormatJWT
+		}
 		if err := params.Settings.Validate(); err != nil {
+			return Client{}, err
+		}
+	}
+	if params.AllowedScopes != nil {
+		params.AllowedScopes = normalizeScopes(params.AllowedScopes, []string{"openid"})
+	}
+	if params.DefaultScopes != nil {
+		params.DefaultScopes = normalizeScopes(params.DefaultScopes, []string{"openid"})
+	}
+	if params.Settings != nil || params.AllowedScopes != nil {
+		cur, err := s.repo.GetByID(ctx, realmID, params.ID)
+		if err != nil {
+			return Client{}, err
+		}
+		settings, scopes := cur.Settings, cur.AllowedScopes
+		if params.Settings != nil {
+			settings = *params.Settings
+		}
+		if params.AllowedScopes != nil {
+			scopes = params.AllowedScopes
+		}
+		if err := validateMappingScopes(settings, scopes); err != nil {
 			return Client{}, err
 		}
 	}
@@ -272,6 +303,17 @@ func (s *Service) VerifySecret(ctx context.Context, realmID uuid.UUID, clientID,
 	}
 	if !matched {
 		return ErrInvalidClientSecret
+	}
+	return nil
+}
+
+// validateMappingScopes requires every claim mapping to depend on a scope the client may request,
+// so a mapping can never be unreachable or silently granted through an unrelated scope.
+func validateMappingScopes(settings Settings, allowedScopes []string) error {
+	for _, m := range settings.ClaimMappings {
+		if !slices.Contains(allowedScopes, m.RequiredScope) {
+			return fmt.Errorf("%w: claim %q requires scope %q, which is not an allowed scope", ErrInvalidClientConfig, m.TargetClaim, m.RequiredScope)
+		}
 	}
 	return nil
 }

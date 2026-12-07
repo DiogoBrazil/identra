@@ -26,6 +26,15 @@ type Service struct {
 
 	mu    sync.RWMutex
 	cache map[schemaCacheKey]*CompiledSchema
+
+	// publishGuard rejects a schema that would break configuration referencing its attributes
+	// (token claims, password recovery). Optional.
+	publishGuard func(ctx context.Context, realmID uuid.UUID, next SchemaDefinition) error
+}
+
+// SetPublishGuard installs a check that runs before a schema version is published.
+func (s *Service) SetPublishGuard(guard func(ctx context.Context, realmID uuid.UUID, next SchemaDefinition) error) {
+	s.publishGuard = guard
 }
 
 // NewService constructs an identity Service.
@@ -81,6 +90,11 @@ func (s *Service) PublishSchema(ctx context.Context, realmID uuid.UUID, actorID 
 		}
 	} else if !errors.Is(err, ErrSchemaNotPublished) {
 		return SchemaVersion{}, SchemaImpactReport{}, err
+	}
+	if s.publishGuard != nil {
+		if err := s.publishGuard(ctx, realmID, draft.Definition); err != nil {
+			return SchemaVersion{}, SchemaImpactReport{}, fmt.Errorf("%w: %w", ErrIncompatibleSchemaChange, err)
+		}
 	}
 
 	reindexer := func(u User) ([]UniqueAttributeEntry, error) {
