@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getMe, listRealms, logout } from './lib/api';
+  import { actorInitials } from './lib/format';
   import type { Realm, SessionActor } from './lib/types';
   import AuditView from './lib/components/AuditView.svelte';
   import ClientsView from './lib/components/ClientsView.svelte';
@@ -8,8 +9,34 @@
   import RealmsView from './lib/components/RealmsView.svelte';
   import SchemaView from './lib/components/SchemaView.svelte';
   import UsersView from './lib/components/UsersView.svelte';
+  import Alert from './lib/components/ui/Alert.svelte';
+  import Badge from './lib/components/ui/Badge.svelte';
+  import BrandMark from './lib/components/ui/BrandMark.svelte';
+  import CopyButton from './lib/components/ui/CopyButton.svelte';
+  import EmptyState from './lib/components/ui/EmptyState.svelte';
+  import Icon, { type IconName } from './lib/components/ui/Icon.svelte';
 
   type Section = 'realms' | 'clients' | 'users' | 'schema' | 'keys' | 'audit';
+
+  interface NavItem {
+    id: Section;
+    label: string;
+    icon: IconName;
+    group: 'platform' | 'realm';
+    requiresRealm: boolean;
+  }
+
+  const navItems: NavItem[] = [
+    { id: 'realms', label: 'Realms', icon: 'layers', group: 'platform', requiresRealm: false },
+    { id: 'audit', label: 'Registro de auditoria', icon: 'activity', group: 'platform', requiresRealm: false },
+    { id: 'clients', label: 'Clientes OIDC', icon: 'apps', group: 'realm', requiresRealm: true },
+    { id: 'users', label: 'Usuários', icon: 'users', group: 'realm', requiresRealm: true },
+    { id: 'schema', label: 'Esquema de usuários', icon: 'braces', group: 'realm', requiresRealm: true },
+    { id: 'keys', label: 'Chaves de assinatura', icon: 'key', group: 'realm', requiresRealm: true }
+  ];
+
+  const platformNav = navItems.filter((i) => i.group === 'platform');
+  const realmNav = navItems.filter((i) => i.group === 'realm');
 
   let initializing = $state(true);
   let actor: SessionActor | null = $state(null);
@@ -19,8 +46,10 @@
   let shellError = $state('');
   let content = $state<HTMLElement>();
   let menuOpen = $state(false);
+  let loggingOut = $state(false);
 
   const selectedRealm = $derived(realms.find((r) => r.id === selectedRealmID) ?? null);
+  const currentNav = $derived(navItems.find((i) => i.id === activeSection) ?? navItems[0]);
 
   async function loadRealms() {
     shellError = '';
@@ -41,10 +70,28 @@
   }
 
   async function handleLogout() {
-    await logout();
-    actor = null;
-    realms = [];
-    selectedRealmID = '';
+    loggingOut = true;
+    try {
+      await logout();
+      actor = null;
+      realms = [];
+      selectedRealmID = '';
+      menuOpen = false;
+    } finally {
+      loggingOut = false;
+    }
+  }
+
+  function navigate(section: Section) {
+    activeSection = section;
+    menuOpen = false;
+    content?.focus();
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && menuOpen) {
+      menuOpen = false;
+    }
   }
 
   $effect(() => {
@@ -65,38 +112,84 @@
       active = false;
     };
   });
-
-  const navItems: { id: Section; label: string; requiresRealm: boolean }[] = [
-    { id: 'realms', label: 'Realms', requiresRealm: false },
-    { id: 'clients', label: 'Clientes OIDC', requiresRealm: true },
-    { id: 'users', label: 'Usuários', requiresRealm: true },
-    { id: 'schema', label: 'Esquema de usuários', requiresRealm: true },
-    { id: 'keys', label: 'Chaves de assinatura', requiresRealm: true },
-    { id: 'audit', label: 'Registro de auditoria', requiresRealm: false }
-  ];
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 {#if initializing}
-  <main class="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
-    Carregando o console administrativo…
+  <main class="min-h-dvh flex flex-col items-center justify-center gap-3.5 bg-[#f6f6f3] text-[#4a4f57] p-6">
+    <div class="flex items-center justify-center size-11 rounded-xl bg-[#111315] text-white shadow-sm">
+      <BrandMark size={22} />
+    </div>
+    <p class="text-sm font-medium text-[#141619]">Carregando console do Identra…</p>
   </main>
 {:else if !actor}
   <LoginView onSuccess={handleAuthenticated} />
 {:else}
   <div class="admin-shell">
-    <aside class="admin-sidebar">
+    <!-- Backdrop for mobile drawer -->
+    <div
+      class="sidebar-backdrop"
+      class:is-open={menuOpen}
+      aria-hidden="true"
+      onclick={() => { menuOpen = false; }}
+    ></div>
+
+    <!-- Obsidian Navigation Rail -->
+    <aside
+      id="admin-navigation-drawer"
+      aria-label="Navegação principal"
+      class="admin-sidebar"
+      class:is-open={menuOpen}
+    >
       <div class="space-y-6">
-        <div>
-          <p class="text-xs font-semibold uppercase tracking-wider text-blue-400">Identra IdP</p>
-          <p class="text-lg font-bold text-white">Console administrativo</p>
+        <!-- Brand Header -->
+        <div class="flex items-center justify-between gap-2 px-1">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="flex items-center justify-center size-8 rounded-lg bg-[#0d5c63] text-white border border-white/15 shrink-0">
+              <BrandMark size={18} />
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <span class="text-[0.9375rem] font-semibold tracking-tight text-white">Identra</span>
+                <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.2 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]">
+                  IdP
+                </span>
+              </div>
+              <p class="text-[11px] text-[#8f96a3] truncate">Console Administrativo</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onclick={() => { menuOpen = false; }}
+            aria-label="Fechar menu de navegação"
+            class="mobile-only-control inline-flex items-center justify-center size-9 rounded-md text-[#9aa0aa] hover:bg-[#21252a] hover:text-white cursor-pointer"
+          >
+            <Icon name="x" size={18} />
+          </button>
         </div>
 
-        <div>
-          <label for="realm-switcher" class="block text-xs font-medium text-slate-400 mb-1">Realm ativo</label>
+        <!-- Active Realm Context Switcher -->
+        <div class="rounded-lg border border-[#262a30] bg-[#16191d] p-2.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <label for="realm-switcher" class="text-[11px] font-semibold uppercase tracking-wider text-[#8f96a3]">
+              Realm ativo
+            </label>
+            {#if selectedRealm}
+              <span class="inline-flex items-center gap-1 text-[11px] text-[#9aa0aa]">
+                <span
+                  class={`inline-block size-1.5 rounded-full ${selectedRealm.status === 'active' ? 'bg-[#10b981]' : 'bg-[#7c8491]'}`}
+                  aria-hidden="true"
+                ></span>
+                {selectedRealm.status === 'active' ? 'Ativo' : 'Inativo'}
+              </span>
+            {/if}
+          </div>
           <select
             id="realm-switcher"
             bind:value={selectedRealmID}
-            class="w-full rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-2 text-sm text-white"
+            class="rail-select"
           >
             {#if realms.length === 0}
               <option value="">Nenhum realm cadastrado</option>
@@ -106,87 +199,186 @@
               {/each}
             {/if}
           </select>
+          {#if selectedRealm}
+            <p class="font-mono text-[11px] text-[#7c8491] truncate px-0.5" title={`/realms/${selectedRealm.slug}`}>
+              /realms/{selectedRealm.slug}
+            </p>
+          {/if}
         </div>
 
-        <button class="section-toggle" type="button" aria-expanded={menuOpen} aria-controls="admin-sections" onclick={() => menuOpen = !menuOpen}>
-          {menuOpen ? 'Fechar menu' : 'Seções'}
-        </button>
-        <nav id="admin-sections" aria-label="Seções administrativas" class="space-y-1" class:menu-open={menuOpen}>
-          {#each navItems as item (item.id)}
-            <button
-              type="button"
-              disabled={item.requiresRealm && !selectedRealmID}
-              onclick={() => {
-                activeSection = item.id;
-                menuOpen = false;
-                content?.focus();
-              }}
-              aria-current={activeSection === item.id ? 'page' : undefined}
-              class={`w-full text-left rounded-lg px-3 py-2 text-sm font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${activeSection === item.id ? 'bg-blue-700 text-white' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}`}
-            >
-              {item.label}
-            </button>
-          {/each}
+        <!-- Navigation Groups -->
+        <nav aria-label="Seções administrativas" class="space-y-5">
+          <div>
+            <p class="rail-section-label">Plano de controle</p>
+            <div class="space-y-0.5">
+              {#each platformNav as item (item.id)}
+                <button
+                  type="button"
+                  onclick={() => navigate(item.id)}
+                  aria-current={activeSection === item.id ? 'page' : undefined}
+                  class="rail-nav-btn"
+                >
+                  <Icon name={item.icon} size={16} />
+                  <span class="truncate">{item.label}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between px-3 mb-1.5">
+              <p class="text-[0.6875rem] font-semibold tracking-[0.08em] uppercase text-[#7c8491]">
+                Identidade &amp; Acesso
+              </p>
+              {#if selectedRealm}
+                <span class="font-mono text-[10px] text-[#7cc9ce] truncate max-w-[6.5rem]" title={selectedRealm.slug}>
+                  {selectedRealm.slug}
+                </span>
+              {/if}
+            </div>
+            <div class="space-y-0.5">
+              {#each realmNav as item (item.id)}
+                <button
+                  type="button"
+                  disabled={item.requiresRealm && !selectedRealmID}
+                  title={item.requiresRealm && !selectedRealmID ? 'Crie ou selecione um realm primeiro' : undefined}
+                  onclick={() => navigate(item.id)}
+                  aria-current={activeSection === item.id ? 'page' : undefined}
+                  class="rail-nav-btn"
+                >
+                  <Icon name={item.icon} size={16} />
+                  <span class="truncate">{item.label}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
         </nav>
       </div>
 
-      <div class="pt-6 border-t border-slate-800 mt-6 space-y-2">
-        <p class="text-xs text-slate-400 truncate" title={actor.email}>{actor.email}</p>
-        <p class="text-[11px] uppercase tracking-wider text-slate-400">
-          {actor.is_global_admin ? 'Administrador global' : 'Administrador do realm'}
-        </p>
+      <!-- Operator Identity Footer -->
+      <div class="mt-6 pt-4 border-t border-[#262a30] space-y-3">
+        <div class="flex items-center gap-2.5 px-1">
+          <div class="flex items-center justify-center size-8 rounded-full bg-[#21252a] border border-[#323740] font-mono text-xs font-semibold text-[#e5e7eb] shrink-0">
+            {actorInitials(actor.email)}
+          </div>
+          <div class="min-w-0 flex-1">
+            <p class="text-xs font-medium text-[#f4f4f1] truncate" title={actor.email}>{actor.email}</p>
+            <p class="text-[11px] text-[#8f96a3] truncate">
+              {actor.is_global_admin ? 'Administrador global' : 'Administrador do realm'}
+            </p>
+          </div>
+        </div>
         <button
           type="button"
+          disabled={loggingOut}
           onclick={handleLogout}
-          class="w-full rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+          class="flex items-center justify-center gap-2 w-full min-h-10 rounded-md border border-[#2d323a] bg-[#171a1e] px-3 py-1.5 text-xs font-medium text-[#d4d8df] hover:bg-[#23272e] hover:text-white transition cursor-pointer disabled:opacity-50"
         >
-          Sair
+          <Icon name="logout" size={14} />
+          <span>{loggingOut ? 'Encerrando…' : 'Encerrar sessão'}</span>
         </button>
       </div>
     </aside>
 
-    <main bind:this={content} tabindex="-1" class="admin-content space-y-5">
-      {#if shellError}
-        <div role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-sm text-red-800">
-          {shellError}
+    <!-- Main Workspace Column -->
+    <div class="admin-workspace">
+      <!-- Sticky Contextual Top Bar -->
+      <header class="admin-topbar">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            class="mobile-only-control btn btn-secondary btn-sm px-2.5"
+            aria-expanded={menuOpen}
+            aria-controls="admin-navigation-drawer"
+            aria-label="Abrir menu de navegação"
+            onclick={() => { menuOpen = !menuOpen; }}
+          >
+            <Icon name="menu" size={17} />
+            <span class="hidden xs:inline">Menu</span>
+          </button>
+
+          <nav aria-label="Localização atual" class="flex items-center gap-1.5 text-xs text-[#656b75] min-w-0">
+            <span class="font-medium text-[#4a4f57] hidden sm:inline">Identra</span>
+            <Icon name="chevron-right" size={13} class="hidden sm:inline text-[#a0a5ad]" />
+            {#if selectedRealm && currentNav.requiresRealm}
+              <span class="font-mono text-[#141619] truncate max-w-[10rem] sm:max-w-[14rem]" title={selectedRealm.display_name}>
+                {selectedRealm.slug}
+              </span>
+              <Icon name="chevron-right" size={13} class="text-[#a0a5ad]" />
+            {/if}
+            <span class="font-semibold text-[#141619] truncate">{currentNav.label}</span>
+          </nav>
         </div>
-      {/if}
 
-      {#if selectedRealm && navItems.some((item) => item.id === activeSection && item.requiresRealm)}
-        <p class="realm-context">{selectedRealm.display_name} <span>{selectedRealm.slug}</span></p>
-      {/if}
+        <div class="flex items-center gap-2 shrink-0">
+          {#if selectedRealm && currentNav.requiresRealm}
+            <div class="hidden md:flex items-center gap-1.5 rounded-md border border-[#e3e2db] bg-[#f6f6f3] pl-2.5 pr-1 py-0.5">
+              <span class="text-[11px] text-[#656b75]">Emissor</span>
+              <code class="text-[11px] font-medium text-[#141619]">/realms/{selectedRealm.slug}</code>
+              <CopyButton value={`${window.location.origin}/realms/${selectedRealm.slug}/.well-known/openid-configuration`} label="Copiar URL de descoberta OIDC" />
+            </div>
+            <Badge
+              tone={selectedRealm.status === 'active' ? 'success' : 'neutral'}
+              dot
+              label={selectedRealm.status === 'active' ? 'Ativo' : 'Desativado'}
+            />
+          {:else if actor.is_global_admin}
+            <Badge tone="brand" icon="shield" label="Escopo global" />
+          {/if}
+        </div>
+      </header>
 
-      {#if activeSection === 'audit'}
-        <AuditView {actor} realmID={selectedRealmID} />
-      {:else if activeSection === 'realms'}
-        <RealmsView
-          {actor}
-          {realms}
-          {selectedRealmID}
-          onSelectRealm={(id) => {
-            selectedRealmID = id;
-          }}
-          onChanged={loadRealms}
-        />
-      {:else if activeSection === 'clients' && selectedRealm}
-        {#key selectedRealm.id}
-          <ClientsView realmID={selectedRealm.id} />
-        {/key}
-      {:else if activeSection === 'users' && selectedRealm}
-        {#key selectedRealm.id}
-          <UsersView realmID={selectedRealm.id} />
-        {/key}
-      {:else if activeSection === 'schema' && selectedRealm}
-        {#key selectedRealm.id}
-          <SchemaView realmID={selectedRealm.id} />
-        {/key}
-      {:else if activeSection === 'keys' && selectedRealm}
-        {#key selectedRealm.id}
-          <KeysView realmID={selectedRealm.id} realmName={selectedRealm.display_name} />
-        {/key}
-      {:else}
-        <p class="text-sm text-slate-600">Selecione ou crie um realm para gerenciar esta seção.</p>
-      {/if}
-    </main>
+      <!-- Workspace Content -->
+      <main bind:this={content} tabindex="-1" class="admin-content space-y-6">
+        {#if shellError}
+          <Alert tone="error" message={shellError} dismissible onDismiss={() => { shellError = ''; }} />
+        {/if}
+
+        {#if activeSection === 'audit'}
+          <AuditView {actor} realmID={selectedRealmID} realmName={selectedRealm?.display_name ?? ''} />
+        {:else if activeSection === 'realms'}
+          <RealmsView
+            {actor}
+            {realms}
+            {selectedRealmID}
+            onSelectRealm={(id) => {
+              selectedRealmID = id;
+            }}
+            onChanged={loadRealms}
+          />
+        {:else if activeSection === 'clients' && selectedRealm}
+          {#key selectedRealm.id}
+            <ClientsView realmID={selectedRealm.id} realmSlug={selectedRealm.slug} />
+          {/key}
+        {:else if activeSection === 'users' && selectedRealm}
+          {#key selectedRealm.id}
+            <UsersView realmID={selectedRealm.id} />
+          {/key}
+        {:else if activeSection === 'schema' && selectedRealm}
+          {#key selectedRealm.id}
+            <SchemaView realmID={selectedRealm.id} />
+          {/key}
+        {:else if activeSection === 'keys' && selectedRealm}
+          {#key selectedRealm.id}
+            <KeysView realmID={selectedRealm.id} realmName={selectedRealm.display_name} realmSlug={selectedRealm.slug} />
+          {/key}
+        {:else}
+          <div class="surface-card">
+            <EmptyState
+              icon="layers"
+              title="Nenhum realm selecionado"
+              description="Crie ou selecione um realm no menu lateral para configurar clientes OIDC, usuários, esquema dinâmico e chaves de assinatura."
+            >
+              {#snippet action()}
+                <button type="button" onclick={() => navigate('realms')} class="btn btn-primary btn-sm">
+                  <Icon name="layers" size={14} />
+                  <span>Ir para Realms</span>
+                </button>
+              {/snippet}
+            </EmptyState>
+          </div>
+        {/if}
+      </main>
+    </div>
   </div>
 {/if}

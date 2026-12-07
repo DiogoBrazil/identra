@@ -1,6 +1,9 @@
 <script lang="ts">
   import { ApiError, login } from '../api';
   import type { SessionActor } from '../types';
+  import Alert from './ui/Alert.svelte';
+  import BrandMark from './ui/BrandMark.svelte';
+  import Icon from './ui/Icon.svelte';
 
   interface Props {
     onSuccess: (actor: SessionActor) => void;
@@ -10,6 +13,7 @@
 
   let email = $state('');
   let password = $state('');
+  let showPassword = $state(false);
   let totpCode = $state('');
   let mfaRequired = $state(false);
   let loading = $state(false);
@@ -25,11 +29,11 @@
     } catch (err) {
       if (err instanceof ApiError && err.problem?.type.endsWith('/mfa_required')) {
         mfaRequired = true;
-        errorMsg = 'Digite o código TOTP do seu aplicativo autenticador para entrar.';
+        errorMsg = 'Digite o código TOTP de 6 dígitos do seu aplicativo autenticador para concluir o acesso.';
       } else if (err instanceof Error) {
         errorMsg = err.message;
       } else {
-        errorMsg = 'Falha na autenticação';
+        errorMsg = 'Falha na autenticação.';
       }
     } finally {
       loading = false;
@@ -37,74 +41,184 @@
   }
 </script>
 
-<main class="admin-login">
-  <section class="admin-login-card">
-    <div class="mb-6">
-      <p class="text-xs font-semibold uppercase tracking-wider text-blue-700">Administração do Identra</p>
-      <h1 class="text-2xl font-bold text-slate-900 mt-1">Entrar no console</h1>
+<main class="login-stage">
+  <aside class="login-brand-pane obsidian-grid obsidian-panel" aria-label="Sobre o Identra">
+    <div class="flex items-center gap-3">
+      <div class="flex items-center justify-center size-10 rounded-xl bg-[#0d5c63] text-white border border-white/15">
+        <BrandMark size={22} />
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="text-base font-semibold tracking-tight text-white">Identra</span>
+          <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]">
+            IdP
+          </span>
+        </div>
+        <p class="text-xs text-[#9aa0aa]">Plano de Controle Administrativo</p>
+      </div>
     </div>
 
-    {#if errorMsg}
-      <div role="alert" class="mb-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800">
-        {errorMsg}
-      </div>
-    {/if}
-
-    <form onsubmit={handleSubmit} class="space-y-4">
-      <div>
-        <label for="admin-email" class="block text-sm font-medium text-slate-800">E-mail do administrador</label>
-        <span id="admin-email-hint" class="field-hint">Ex.: admin@example.com</span>
-        <input
-          id="admin-email"
-          type="email"
-          required
-          autocomplete="username"
-          aria-describedby="admin-email-hint"
-          bind:value={email}
-          class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-        />
-        <div class="error-msg">Digite um e-mail de administrador válido.</div>
+    <div class="my-auto py-10 max-w-md space-y-8">
+      <div class="space-y-3">
+        <p class="font-mono text-xs uppercase tracking-[0.14em] text-[#7cc9ce]">
+          Identidade &amp; Federação
+        </p>
+        <h2 class="text-3xl font-semibold tracking-[-0.03em] text-white leading-[1.18]">
+          Controle criptográfico de acesso em um único plano operacional.
+        </h2>
+        <p class="text-sm text-[#a6acb6] leading-relaxed">
+          Gerencie realms isolados, clientes OAuth 2.0 / OIDC, esquemas dinâmicos de usuários, rotação de chaves JWKS e trilhas imutáveis de auditoria.
+        </p>
       </div>
 
-      <div>
-        <label for="admin-password" class="block text-sm font-medium text-slate-800">Senha</label>
-        <input
-          id="admin-password"
-          type="password"
-          required
-          minlength="1"
-          autocomplete="current-password"
-          bind:value={password}
-          class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-        />
-        <div class="error-msg">Digite sua senha.</div>
-      </div>
+      <dl class="space-y-4 border-t border-white/10 pt-6">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex items-center justify-center size-7 rounded-md bg-white/6 border border-white/10 text-[#8fd3d7]">
+            <Icon name="layers" size={14} />
+          </span>
+          <div>
+            <dt class="text-xs font-semibold text-white">Isolamento multi-realm com RLS</dt>
+            <dd class="text-xs text-[#9aa0aa] mt-0.5">Emissores OIDC, políticas de MFA e sessões estritamente segregados por ambiente.</dd>
+          </div>
+        </div>
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex items-center justify-center size-7 rounded-md bg-white/6 border border-white/10 text-[#8fd3d7]">
+            <Icon name="key" size={14} />
+          </span>
+          <div>
+            <dt class="text-xs font-semibold text-white">Assinatura assimétrica ES256 &amp; Envelope</dt>
+            <dd class="text-xs text-[#9aa0aa] mt-0.5">Rotação periódica com transição segura ou revogação emergencial imediata.</dd>
+          </div>
+        </div>
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex items-center justify-center size-7 rounded-md bg-white/6 border border-white/10 text-[#8fd3d7]">
+            <Icon name="shield" size={14} />
+          </span>
+          <div>
+            <dt class="text-xs font-semibold text-white">Sessão protegida com CSRF &amp; MFA</dt>
+            <dd class="text-xs text-[#9aa0aa] mt-0.5">Cookies seguros, cabeçalhos CSP restritivos e verificação em dois fatores TOTP.</dd>
+          </div>
+        </div>
+      </dl>
+    </div>
 
-      {#if mfaRequired || totpCode !== ''}
+    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-5 font-mono text-[11px] text-[#7c8491]">
+      <span>OIDC 1.0 · OAuth 2.0 · PKCE S256</span>
+      <span>JSON Schema 2020-12</span>
+    </div>
+  </aside>
+
+  <section class="login-form-pane">
+    <div class="login-card">
+      <!-- Compact brand header on mobile/tablet where side panel is hidden -->
+      <div class="flex items-center gap-2.5 mb-8 lg:hidden">
+        <div class="flex items-center justify-center size-9 rounded-lg bg-[#111315] text-white">
+          <BrandMark size={20} />
+        </div>
         <div>
-          <label for="admin-totp" class="block text-sm font-medium text-slate-800">Código do aplicativo autenticador (TOTP)</label>
-          <span id="admin-totp-hint" class="field-hint">Digite o código de 6 dígitos do seu aplicativo autenticador.</span>
-          <input
-            id="admin-totp"
-            type="text"
-            inputmode="numeric"
-            pattern="[0-9]{'{6}'}"
-            autocomplete="one-time-code"
-            aria-describedby="admin-totp-hint"
-            bind:value={totpCode}
-            class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-blue-600"
-          />
-          <div class="error-msg">Digite um código TOTP de 6 dígitos.</div>
+          <span class="text-sm font-semibold text-[#141619] block leading-tight">Identra</span>
+          <span class="text-xs text-[#656b75]">Console Administrativo</span>
+        </div>
+      </div>
+
+      <div class="mb-7">
+        <p class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-[#0d5c63]">
+          Autenticação do operador
+        </p>
+        <h1 class="mt-1.5 text-[1.625rem] font-semibold tracking-[-0.03em] text-[#141619] leading-tight">
+          Entrar no console
+        </h1>
+        <p class="mt-1.5 text-sm text-[#4a4f57]">
+          Informe suas credenciais administrativas para gerenciar o provedor de identidade.
+        </p>
+      </div>
+
+      {#if errorMsg}
+        <div class="mb-5">
+          <Alert tone="error" message={errorMsg} />
         </div>
       {/if}
 
-      <button
-        type="submit"
-        disabled={loading}
-        class="w-full rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
-      >
-        {loading ? 'Entrando…' : 'Entrar'}
-      </button>
-    </form>
+      <div class="surface-card p-6 sm:p-7">
+        <form onsubmit={handleSubmit} class="space-y-4">
+          <div>
+            <label for="admin-email" class="field-label">E-mail do administrador</label>
+            <span id="admin-email-hint" class="field-hint">Ex.: admin@example.com</span>
+            <input
+              id="admin-email"
+              type="email"
+              required
+              autocomplete="username"
+              aria-describedby="admin-email-hint"
+              placeholder="admin@organizacao.com"
+              bind:value={email}
+              class="form-control input-field"
+            />
+            <div class="error-msg">Digite um endereço de e-mail válido.</div>
+          </div>
+
+          <div>
+            <label for="admin-password" class="field-label">Senha</label>
+            <div class="relative">
+              <input
+                id="admin-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                minlength="1"
+                autocomplete="current-password"
+                bind:value={password}
+                class="form-control input-field pr-11"
+              />
+              <button
+                type="button"
+                onclick={() => { showPassword = !showPassword; }}
+                aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                aria-pressed={showPassword}
+                class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#656b75] hover:text-[#141619] cursor-pointer rounded-r-md"
+              >
+                <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />
+              </button>
+            </div>
+            <div class="error-msg">Digite sua senha para continuar.</div>
+          </div>
+
+          {#if mfaRequired || totpCode !== ''}
+            <div class="rounded-lg border border-[#b6d8da] bg-[#ebf5f5]/60 p-3.5 space-y-1.5">
+              <label for="admin-totp" class="field-label text-[#0b4b50]">
+                Código do aplicativo autenticador (TOTP)
+              </label>
+              <span id="admin-totp-hint" class="field-hint">
+                Informe os 6 dígitos gerados pelo seu autenticador.
+              </span>
+              <input
+                id="admin-totp"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]{'{6}'}"
+                maxlength="6"
+                placeholder="000000"
+                autocomplete="one-time-code"
+                aria-describedby="admin-totp-hint"
+                bind:value={totpCode}
+                class="form-control input-field font-mono text-center text-base tracking-[0.3em] tabular-nums"
+              />
+              <div class="error-msg">Digite um código TOTP numérico de 6 dígitos.</div>
+            </div>
+          {/if}
+
+          <div class="pt-1">
+            <button type="submit" disabled={loading} class="btn btn-primary w-full">
+              <Icon name="lock" size={15} />
+              <span>{loading ? 'Verificando credenciais…' : 'Entrar no console'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <p class="mt-5 flex items-center justify-center gap-1.5 text-xs text-[#656b75]">
+        <Icon name="shield" size={13} class="text-[#0d5c63]" />
+        <span>Conexão administrativa isolada com proteção CSRF</span>
+      </p>
+    </div>
   </section>
 </main>

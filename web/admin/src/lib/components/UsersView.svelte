@@ -1,6 +1,15 @@
 <script lang="ts">
   import { createUser, deleteUser, listUsers, updateUser } from '../api';
+  import { extractUserPrimaryLabel, formatDateTime, shortID } from '../format';
   import type { User } from '../types';
+  import Alert from './ui/Alert.svelte';
+  import Badge from './ui/Badge.svelte';
+  import CopyButton from './ui/CopyButton.svelte';
+  import EmptyState from './ui/EmptyState.svelte';
+  import Icon from './ui/Icon.svelte';
+  import Modal from './ui/Modal.svelte';
+  import PageHeader from './ui/PageHeader.svelte';
+  import StatStrip from './ui/StatStrip.svelte';
 
   interface Props {
     realmID: string;
@@ -12,17 +21,62 @@
   let loading = $state(false);
   let busy = $state(false);
   let errorMsg = $state('');
+  let modalError = $state('');
   let feedback = $state('');
+  let searchQuery = $state('');
 
-  let createDialog: HTMLDialogElement | undefined = $state();
-  let editDialog: HTMLDialogElement | undefined = $state();
-  let deleteDialog: HTMLDialogElement | undefined = $state();
+  let createModal: Modal | undefined = $state();
+  let editModal: Modal | undefined = $state();
+  let deleteModal: Modal | undefined = $state();
 
   let attrJSON = $state('{\n  "email": ""\n}');
   let password = $state('');
+  let showPassword = $state(false);
   let editing: User | null = $state(null);
   let editAttrJSON = $state('{}');
   let deleting: User | null = $state(null);
+
+  const filteredUsers = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter((u) => {
+      if (u.id.toLowerCase().includes(q)) return true;
+      return JSON.stringify(u.attributes ?? {}).toLowerCase().includes(q);
+    });
+  });
+
+  const stats = $derived([
+    {
+      label: 'Usuários listados',
+      value: users.length,
+      meta: 'Limite por página: 50'
+    },
+    {
+      label: 'Contas ativas',
+      value: users.filter((u) => u.enabled).length,
+      meta: `${users.filter((u) => !u.enabled).length} desativada(s)`
+    },
+    {
+      label: 'Bloqueio temporário',
+      value: users.filter((u) => Boolean(u.locked_until)).length,
+      meta: 'Com locked_until ativo'
+    }
+  ]);
+
+  function checkValidJSON(raw: string): { valid: boolean; error?: string } {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { valid: false, error: 'Deve ser um objeto JSON ({ ... }).' };
+      }
+      return { valid: true };
+    } catch (err) {
+      return { valid: false, error: err instanceof Error ? err.message : 'JSON inválido' };
+    }
+  }
+
+  const createJSONState = $derived(checkValidJSON(attrJSON));
+  const editJSONState = $derived(checkValidJSON(editAttrJSON));
 
   async function refresh() {
     if (!realmID) return;
@@ -43,37 +97,54 @@
   });
 
   function openCreate() {
-    errorMsg = '';
+    modalError = '';
     attrJSON = '{\n  "email": ""\n}';
     password = '';
-    createDialog?.showModal();
+    showPassword = false;
+    createModal?.open();
   }
 
   function openEdit(u: User) {
-    errorMsg = '';
+    modalError = '';
     editing = u;
     editAttrJSON = JSON.stringify(u.attributes, null, 2);
-    editDialog?.showModal();
+    editModal?.open();
   }
 
   function openDelete(u: User) {
-    errorMsg = '';
+    modalError = '';
     deleting = u;
-    deleteDialog?.showModal();
+    deleteModal?.open();
+  }
+
+  function formatCreateJSON() {
+    try {
+      attrJSON = JSON.stringify(JSON.parse(attrJSON), null, 2);
+    } catch {
+      /* keep user input */
+    }
+  }
+
+  function formatEditJSON() {
+    try {
+      editAttrJSON = JSON.stringify(JSON.parse(editAttrJSON), null, 2);
+    } catch {
+      /* keep user input */
+    }
   }
 
   async function submitCreate(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    errorMsg = '';
+    modalError = '';
     try {
       const attrs = JSON.parse(attrJSON) as Record<string, unknown>;
       await createUser(realmID, attrs, password || undefined);
-      createDialog?.close();
-      feedback = 'Usuário criado.';
+      createModal?.close();
+      feedback = 'Usuário criado com sucesso.';
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível criar o usuário.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível criar o usuário.';
     } finally {
       busy = false;
     }
@@ -83,15 +154,15 @@
     e.preventDefault();
     if (!editing) return;
     busy = true;
-    errorMsg = '';
+    modalError = '';
     try {
       const attrs = JSON.parse(editAttrJSON) as Record<string, unknown>;
       await updateUser(realmID, editing.id, editing.version, attrs);
-      editDialog?.close();
-      feedback = 'Usuário atualizado.';
+      editModal?.close();
+      feedback = 'Atributos do usuário atualizados.';
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível atualizar o usuário.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o usuário.';
     } finally {
       busy = false;
     }
@@ -100,126 +171,319 @@
   async function confirmDelete() {
     if (!deleting) return;
     busy = true;
-    errorMsg = '';
+    modalError = '';
     try {
       await deleteUser(realmID, deleting.id, deleting.version);
-      deleteDialog?.close();
-      feedback = 'Usuário excluído.';
+      deleteModal?.close();
+      feedback = 'Usuário excluído permanentemente.';
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível excluir o usuário.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível excluir o usuário.';
     } finally {
       busy = false;
     }
   }
 </script>
 
-<div class="space-y-4">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <div>
-      <h1 id="users-heading" class="text-xl font-semibold text-slate-900">Usuários do realm</h1>
-      <p class="text-sm text-slate-600">Os usuários são validados pelo JSON Schema publicado no realm.</p>
-    </div>
-    <button
-      type="button"
-      onclick={openCreate}
-      class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-blue-800 cursor-pointer"
-    >
-      Novo usuário
-    </button>
-  </div>
+<div class="space-y-5">
+  <PageHeader
+    headingId="users-heading"
+    title="Usuários do realm"
+    description="Identidades gerenciadas e validadas rigorosamente contra a versão publicada do JSON Schema do realm."
+  >
+    {#snippet actions()}
+      <button type="button" onclick={openCreate} class="btn btn-primary">
+        <Icon name="plus" size={16} />
+        <span>Novo usuário</span>
+      </button>
+    {/snippet}
+  </PageHeader>
+
+  <StatStrip items={stats} />
 
   {#if feedback}
-    <div role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm text-emerald-900">{feedback}</div>
+    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
   {/if}
   {#if errorMsg}
-    <div role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-sm text-red-800">{errorMsg}</div>
+    <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
 
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div tabindex="0" role="region" aria-labelledby="users-heading" class="table-wrapper">
-    <table class="responsive-table">
-      <caption class="visually-hidden">Usuários do realm selecionado</caption>
-      <thead>
-        <tr>
-          <th scope="col">ID do usuário</th>
-          <th scope="col">Status</th>
-          <th scope="col">Esquema</th>
-          <th scope="col">Atributos</th>
-          <th scope="col">Ações</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#if loading}
-          <tr><td colspan="5" class="text-center py-8 text-slate-500">Carregando usuários…</td></tr>
-        {:else if users.length === 0}
-          <tr><td colspan="5" class="text-center py-8 text-slate-500">Nenhum usuário neste realm.</td></tr>
-        {:else}
-          {#each users as u (u.id)}
+  {#if users.length > 0}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="relative w-full sm:max-w-xs">
+        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+          <Icon name="search" size={15} />
+        </span>
+        <input
+          type="search"
+          aria-label="Filtrar usuários"
+          placeholder="Buscar por e-mail, atributo ou UUID…"
+          bind:value={searchQuery}
+          class="input-field pl-9"
+        />
+      </div>
+      <p class="text-xs text-[#656b75] tabular-nums">
+        Exibindo <strong class="text-[#141619]">{filteredUsers.length}</strong> de {users.length}
+      </p>
+    </div>
+  {/if}
+
+  {#if loading}
+    <div class="surface-card p-10 text-center text-sm text-[#656b75]">
+      Carregando usuários do realm…
+    </div>
+  {:else if users.length === 0}
+    <div class="surface-card">
+      <EmptyState
+        icon="users"
+        title="Nenhum usuário cadastrado neste realm"
+        description="Certifique-se de publicar um esquema de usuários na aba Esquema antes de criar a primeira identidade."
+      >
+        {#snippet action()}
+          <button type="button" onclick={openCreate} class="btn btn-primary btn-sm">
+            <Icon name="plus" size={15} />
+            <span>Criar primeiro usuário</span>
+          </button>
+        {/snippet}
+      </EmptyState>
+    </div>
+  {:else if filteredUsers.length === 0}
+    <div class="surface-card">
+      <EmptyState
+        icon="search"
+        title="Nenhum usuário corresponde à busca"
+        description={`Nenhum registro contém "${searchQuery}".`}
+      >
+        {#snippet action()}
+          <button type="button" onclick={() => { searchQuery = ''; }} class="btn btn-secondary btn-sm">
+            Limpar busca
+          </button>
+        {/snippet}
+      </EmptyState>
+    </div>
+  {:else}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div tabindex="0" role="region" aria-labelledby="users-heading" class="table-wrapper">
+      <table class="responsive-table">
+        <caption class="visually-hidden">Usuários cadastrados no realm selecionado</caption>
+        <thead>
+          <tr>
+            <th scope="col">Identidade</th>
+            <th scope="col">Status</th>
+            <th scope="col">Esquema</th>
+            <th scope="col">Atributos</th>
+            <th scope="col">Criado em</th>
+            <th scope="col" class="text-right">Ações</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each filteredUsers as u (u.id)}
+            {@const identityLabel = extractUserPrimaryLabel(u)}
+            {@const attrKeys = Object.keys(u.attributes ?? {})}
             <tr>
-              <th scope="row" class="font-mono text-xs">{u.id}</th>
+              <th scope="row">
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-semibold text-[#141619]">{identityLabel.primary}</span>
+                  {#if identityLabel.secondary}
+                    <span class="text-xs font-normal text-[#4a4f57]">{identityLabel.secondary}</span>
+                  {/if}
+                  <div class="flex items-center gap-1 mt-0.5">
+                    <span class="font-mono text-[11px] font-normal text-[#656b75]" title={u.id}>
+                      {shortID(u.id, 12)}
+                    </span>
+                    <CopyButton value={u.id} label="Copiar UUID do usuário" />
+                  </div>
+                </div>
+              </th>
               <td data-label="Status">
-                <span class={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${u.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>
-                  {u.enabled ? 'Ativo' : 'Desativado'}
-                </span>
+                <div class="flex flex-wrap gap-1.5">
+                  <Badge
+                    tone={u.enabled ? 'success' : 'neutral'}
+                    dot
+                    label={u.enabled ? 'Ativo' : 'Desativado'}
+                  />
+                  {#if u.locked_until}
+                    <Badge tone="warning" icon="lock" label="Bloqueado" />
+                  {/if}
+                </div>
               </td>
-              <td data-label="Esquema">v{u.schema_version} (revisão {u.version})</td>
-              <td data-label="Atributos" class="font-mono text-xs max-w-md break-all"><details><summary>Ver atributos</summary><pre>{JSON.stringify(u.attributes, null, 2)}</pre></details></td>
-              <td data-label="Ações" class="space-x-2 whitespace-nowrap">
-                <button type="button" onclick={() => openEdit(u)} class="rounded border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-100 cursor-pointer">Editar</button>
-                <button type="button" onclick={() => openDelete(u)} class="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 cursor-pointer">Excluir</button>
+              <td data-label="Esquema" class="tabular-nums">
+                <span class="code-pill">v{u.schema_version}</span>
+                <span class="text-xs text-[#656b75] ml-1">rev. {u.version}</span>
+              </td>
+              <td data-label="Atributos" class="max-w-sm">
+                <details>
+                  <summary>{attrKeys.length} {attrKeys.length === 1 ? 'atributo' : 'atributos'}</summary>
+                  <pre class="font-mono">{JSON.stringify(u.attributes, null, 2)}</pre>
+                </details>
+              </td>
+              <td data-label="Criado em" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={u.created_at}>
+                {formatDateTime(u.created_at)}
+              </td>
+              <td data-label="Ações" class="whitespace-nowrap">
+                <div class="flex flex-wrap items-center sm:justify-end gap-1.5">
+                  <button type="button" onclick={() => openEdit(u)} class="btn btn-secondary btn-sm">
+                    <Icon name="edit" size={13} />
+                    <span>Editar</span>
+                  </button>
+                  <button type="button" onclick={() => openDelete(u)} class="btn btn-danger-outline btn-sm">
+                    <Icon name="trash" size={13} />
+                    <span>Excluir</span>
+                  </button>
+                </div>
               </td>
             </tr>
           {/each}
-        {/if}
-      </tbody>
-    </table>
-  </div>
+        </tbody>
+      </table>
+    </div>
+  {/if}
 </div>
 
-<dialog bind:this={createDialog} aria-labelledby="create-user-title" onclose={() => { if (createDialog) createDialog.returnValue = ''; }}>
-  <h1 id="create-user-title" class="text-lg font-semibold text-slate-900">Criar usuário</h1>
-  {#if errorMsg}<p role="alert" class="mt-2 text-sm text-red-700">{errorMsg}</p>{/if}
-  <form onsubmit={submitCreate} class="mt-4 space-y-4">
+<!-- Create User Modal -->
+<Modal
+  bind:this={createModal}
+  title="Criar usuário"
+  subtitle="Os atributos informados serão validados pelo esquema publicado neste realm."
+  titleId="create-user-title"
+>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
+  {/if}
+  <form id="create-user-form" onsubmit={submitCreate} class="space-y-4">
     <div>
-      <label for="user-attrs" class="block text-sm font-medium">Atributos (objeto JSON)</label>
-      <span class="field-hint">Os atributos devem seguir o esquema de usuários publicado neste realm.</span>
+      <div class="flex items-center justify-between gap-2 mb-1">
+        <label for="user-attrs" class="field-label mb-0">Atributos (objeto JSON)</label>
+        <div class="flex items-center gap-2">
+          <Badge
+            tone={createJSONState.valid ? 'success' : 'danger'}
+            label={createJSONState.valid ? 'JSON válido' : 'JSON inválido'}
+          />
+          <button type="button" onclick={formatCreateJSON} class="btn btn-ghost btn-sm py-1 px-2 min-h-7 text-xs">
+            Formatar
+          </button>
+        </div>
+      </div>
       <!-- svelte-ignore a11y_autofocus -->
-      <textarea id="user-attrs" rows="6" required autofocus bind:value={attrJSON} class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"></textarea>
+      <textarea
+        id="user-attrs"
+        rows="7"
+        required
+        autofocus
+        bind:value={attrJSON}
+        class="form-control textarea-field font-mono text-xs"
+      ></textarea>
+      {#if !createJSONState.valid}
+        <p class="mt-1 text-xs text-[#991b1b]">{createJSONState.error}</p>
+      {/if}
     </div>
+
     <div>
-      <label for="user-pw" class="block text-sm font-medium">Senha inicial (opcional)</label>
-      <input id="user-pw" type="password" autocomplete="new-password" bind:value={password} class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-    </div>
-    <div class="flex justify-end gap-2 pt-2">
-      <button type="button" onclick={() => createDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">Cancelar</button>
-      <button type="submit" disabled={busy} class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Salvando…' : 'Criar usuário'}</button>
+      <label for="user-pw" class="field-label">Senha inicial (opcional)</label>
+      <span class="field-hint">Respeita o comprimento mínimo configurado nas políticas do realm.</span>
+      <div class="relative">
+        <input
+          id="user-pw"
+          type={showPassword ? 'text' : 'password'}
+          autocomplete="new-password"
+          bind:value={password}
+          class="input-field pr-11"
+        />
+        <button
+          type="button"
+          onclick={() => { showPassword = !showPassword; }}
+          aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+          aria-pressed={showPassword}
+          class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#656b75] hover:text-[#141619] cursor-pointer"
+        >
+          <Icon name={showPassword ? 'eye-off' : 'eye'} size={15} />
+        </button>
+      </div>
     </div>
   </form>
-</dialog>
 
-<dialog bind:this={editDialog} aria-labelledby="edit-user-title" onclose={() => { if (editDialog) editDialog.returnValue = ''; }}>
-  <h1 id="edit-user-title" class="text-lg font-semibold text-slate-900">Editar usuário</h1>
-  {#if errorMsg}<p role="alert" class="mt-2 text-sm text-red-700">{errorMsg}</p>{/if}
-  <form onsubmit={submitEdit} class="mt-4 space-y-4">
+  {#snippet footer()}
+    <button type="button" onclick={() => createModal?.close()} class="btn btn-secondary">
+      Cancelar
+    </button>
+    <button type="submit" form="create-user-form" disabled={busy || !createJSONState.valid} class="btn btn-primary">
+      {busy ? 'Salvando…' : 'Criar usuário'}
+    </button>
+  {/snippet}
+</Modal>
+
+<!-- Edit User Modal -->
+<Modal
+  bind:this={editModal}
+  title="Editar atributos do usuário"
+  subtitle={editing ? `UUID: ${editing.id} · revisão ${editing.version}` : undefined}
+  titleId="edit-user-title"
+>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
+  {/if}
+  <form id="edit-user-form" onsubmit={submitEdit} class="space-y-4">
     <div>
-      <label for="edit-user-attrs" class="block text-sm font-medium">Atributos (objeto JSON)</label>
+      <div class="flex items-center justify-between gap-2 mb-1">
+        <label for="edit-user-attrs" class="field-label mb-0">Atributos (objeto JSON)</label>
+        <div class="flex items-center gap-2">
+          <Badge
+            tone={editJSONState.valid ? 'success' : 'danger'}
+            label={editJSONState.valid ? 'JSON válido' : 'JSON inválido'}
+          />
+          <button type="button" onclick={formatEditJSON} class="btn btn-ghost btn-sm py-1 px-2 min-h-7 text-xs">
+            Formatar
+          </button>
+        </div>
+      </div>
       <!-- svelte-ignore a11y_autofocus -->
-      <textarea id="edit-user-attrs" rows="7" required autofocus bind:value={editAttrJSON} class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"></textarea>
-    </div>
-    <div class="flex justify-end gap-2 pt-2">
-      <button type="button" onclick={() => editDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">Cancelar</button>
-      <button type="submit" disabled={busy} class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Salvando…' : 'Salvar'}</button>
+      <textarea
+        id="edit-user-attrs"
+        rows="9"
+        required
+        autofocus
+        bind:value={editAttrJSON}
+        class="form-control textarea-field font-mono text-xs"
+      ></textarea>
+      {#if !editJSONState.valid}
+        <p class="mt-1 text-xs text-[#991b1b]">{editJSONState.error}</p>
+      {/if}
     </div>
   </form>
-</dialog>
 
-<dialog bind:this={deleteDialog} aria-labelledby="delete-user-title" onclose={() => { if (deleteDialog) deleteDialog.returnValue = ''; }}>
-  <h1 id="delete-user-title" class="text-lg font-semibold text-slate-900">Excluir usuário?</h1>
-  <p class="mt-2 text-sm text-slate-600">Esta ação exclui permanentemente o registro <code class="font-mono text-xs">{deleting?.id}</code> e encerra as sessões ativas.</p>
-  <div class="mt-5 flex justify-end gap-2">
+  {#snippet footer()}
+    <button type="button" onclick={() => editModal?.close()} class="btn btn-secondary">
+      Cancelar
+    </button>
+    <button type="submit" form="edit-user-form" disabled={busy || !editJSONState.valid} class="btn btn-primary">
+      {busy ? 'Salvando…' : 'Salvar alterações'}
+    </button>
+  {/snippet}
+</Modal>
+
+<!-- Delete User Confirmation Modal -->
+<Modal
+  bind:this={deleteModal}
+  title="Excluir usuário permanentemente?"
+  titleId="delete-user-title"
+>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
+  {/if}
+  <Alert
+    tone="error"
+    title="Ação irreversível"
+    message={`Esta operação remove permanentemente o usuário ${deleting?.id ?? ''} e encerra todas as sessões ativas associadas.`}
+  />
+
+  {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => deleteDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-medium cursor-pointer">Cancelar</button>
-    <button type="button" disabled={busy} onclick={confirmDelete} class="rounded-lg bg-red-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Excluindo…' : 'Excluir usuário'}</button>
-  </div>
-</dialog>
+    <button type="button" autofocus onclick={() => deleteModal?.close()} class="btn btn-secondary">
+      Cancelar
+    </button>
+    <button type="button" disabled={busy} onclick={confirmDelete} class="btn btn-danger">
+      <Icon name="trash" size={15} />
+      <span>{busy ? 'Excluindo…' : 'Excluir usuário'}</span>
+    </button>
+  {/snippet}
+</Modal>

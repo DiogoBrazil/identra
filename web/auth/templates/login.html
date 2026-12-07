@@ -3,7 +3,14 @@
 <p class="subtitle">{{.Msg.SignInSubtitle}}</p>
 
 {{if .Error}}
-<div class="alert alert-error" role="alert">{{.Error}}</div>
+<div class="alert alert-error" role="alert">
+  <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
+    <path d="M12 9.5v4"/>
+    <circle cx="12" cy="16.8" r="0.6" fill="currentColor"/>
+  </svg>
+  <span>{{.Error}}</span>
+</div>
 {{end}}
 
 <form method="post" action="/realms/{{.RealmSlug}}/login">
