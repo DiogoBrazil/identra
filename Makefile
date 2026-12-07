@@ -23,8 +23,8 @@ up: ## Build and start full stack (PostgreSQL 19 + migrations + Identra)
 	docker compose up -d --build
 	@echo ""
 	@echo "Identra is starting:"
-	@echo "  Admin UI: http://localhost:8080/admin/"
-	@echo "  Health:   http://localhost:8080/healthz"
+	@echo "  Admin UI: http://localhost:18080/admin/"
+	@echo "  Health:   http://localhost:18080/healthz"
 	@echo "  Metrics:  http://127.0.0.1:9090/metrics"
 	@echo ""
 	@echo "First-time setup? Run: make bootstrap-admin"
@@ -65,8 +65,8 @@ psql: ## Open interactive psql shell in the PostgreSQL container
 	docker compose exec postgres psql -U postgres -d identra
 
 health: ## Check HTTP healthz and readyz endpoints
-	curl -fsS http://127.0.0.1:8080/healthz && echo ""
-	curl -fsS http://127.0.0.1:8080/readyz && echo ""
+	curl -fsS http://127.0.0.1:18080/healthz && echo ""
+	curl -fsS http://127.0.0.1:18080/readyz && echo ""
 
 # --- Frontend & Go Build ---
 
