@@ -13,7 +13,7 @@
     attributes: [
       {
         name: 'email',
-        label: 'Email',
+        label: 'E-mail',
         type: 'email',
         required: true,
         unique: true,
@@ -27,7 +27,7 @@
       },
       {
         name: 'full_name',
-        label: 'Full Name',
+        label: 'Nome completo',
         type: 'string',
         required: true,
         unique: false,
@@ -62,7 +62,7 @@
       if (err instanceof ApiError && err.status === 404) {
         published = null;
       } else {
-        errorMsg = err instanceof Error ? err.message : 'Failed to load published schema';
+        errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar o esquema publicado.';
       }
     } finally {
       loading = false;
@@ -89,12 +89,12 @@
         published = res.schema;
         lastImpact = res.impact;
         lastDraftVersion = null;
-        feedback = `Schema v${res.schema.version_number} published.`;
+        feedback = `Esquema v${res.schema.version_number} publicado.`;
       } else {
-        feedback = `Draft v${draft.version_number} saved.`;
+        feedback = `Rascunho v${draft.version_number} salvo.`;
       }
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to save schema';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível salvar o esquema.';
     } finally {
       busy = false;
     }
@@ -109,9 +109,9 @@
       published = res.schema;
       lastImpact = res.impact;
       lastDraftVersion = null;
-      feedback = `Schema v${res.schema.version_number} published.`;
+      feedback = `Esquema v${res.schema.version_number} publicado.`;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to publish draft';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível publicar o rascunho.';
     } finally {
       busy = false;
     }
@@ -120,8 +120,8 @@
 
 <div class="space-y-4">
   <div>
-    <h2 id="schema-heading" class="text-xl font-semibold text-slate-900">Dynamic User Schema</h2>
-    <p class="text-sm text-slate-600">JSON Schema Draft 2020-12 definitions compiled per realm (`additionalProperties: false`).</p>
+    <h1 id="schema-heading" class="text-xl font-semibold text-slate-900">Esquema dinâmico de usuários</h1>
+    <p class="text-sm text-slate-600">Definições JSON Schema Draft 2020-12 compiladas por realm (`additionalProperties: false`).</p>
   </div>
 
   {#if feedback}
@@ -132,39 +132,39 @@
   {/if}
 
   {#if loading}
-    <p class="text-sm text-slate-500">Loading schema…</p>
+    <p class="text-sm text-slate-500">Carregando esquema…</p>
   {:else if published}
     <div class="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
       <div class="flex items-center justify-between">
-        <span class="text-sm font-semibold">Published Version: v{published.version_number}</span>
+        <span class="text-sm font-semibold">Versão publicada v{published.version_number}</span>
         <span class="text-xs text-slate-500">{published.definition.attributes.length} attributes</span>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div tabindex="0" role="region" aria-labelledby="schema-heading" class="table-wrapper">
         <table class="responsive-table">
-          <caption class="visually-hidden">Published schema attributes</caption>
+          <caption class="visually-hidden">Atributos do esquema publicado</caption>
           <thead>
             <tr>
-              <th scope="col">Name</th>
-              <th scope="col">Type</th>
-              <th scope="col">Flags</th>
-              <th scope="col">Label</th>
+              <th scope="col">Nome</th>
+              <th scope="col">Tipo</th>
+              <th scope="col">Propriedades</th>
+              <th scope="col">Rótulo</th>
             </tr>
           </thead>
           <tbody>
             {#each published.definition.attributes as attr (attr.name)}
               <tr>
                 <th scope="row" class="font-mono text-xs">{attr.name}</th>
-                <td data-label="Type">{attr.type}</td>
-                <td data-label="Flags" class="text-xs">
+                <td data-label="Tipo">{attr.type}</td>
+                <td data-label="Propriedades" class="text-xs">
                   {[
-                    attr.required ? 'required' : '',
-                    attr.unique ? 'unique' : '',
-                    attr.login_identifier ? 'login_id' : '',
-                    attr.sensitive ? 'sensitive' : ''
-                  ].filter(Boolean).join(', ') || 'standard'}
+                    attr.required ? 'Obrigatório' : '',
+                    attr.unique ? 'Único' : '',
+                    attr.login_identifier ? 'Identificador de acesso' : '',
+                    attr.sensitive ? 'Sensível' : ''
+                  ].filter(Boolean).join(', ') || 'Padrão'}
                 </td>
-                <td data-label="Label">{attr.label}</td>
+                <td data-label="Rótulo">{attr.label}</td>
               </tr>
             {/each}
           </tbody>
@@ -173,40 +173,39 @@
     </div>
   {:else}
     <div class="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-sm text-amber-900">
-      No published user schema exists yet for this realm. Create and publish an initial schema below before registering users.
-    </div>
-  {/if}
-
-  {#if lastImpact}
-    <div class="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
-      <p class="font-semibold">Schema Publish Impact Report</p>
-      <p class="mt-1 text-xs">
-        Affected users: {lastImpact.affected_users_count} |
-        Added attributes: {(lastImpact.added_attributes ?? []).join(', ') || 'none'}
-      </p>
+      Este realm ainda não tem um esquema publicado. Crie e publique um esquema antes de cadastrar usuários.
     </div>
   {/if}
 
   <div class="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
-    <label for="schema-json" class="block text-sm font-semibold text-slate-900">Schema Definition Draft (JSON)</label>
-    <span class="field-hint">Edit the SchemaDefinition JSON payload and save a draft or publish immediately.</span>
+    <label for="schema-json" class="block text-sm font-semibold text-slate-900">Rascunho do esquema (JSON)</label>
+    <span class="field-hint">Edite a definição JSON do esquema e salve um rascunho ou publique.</span>
     <textarea
       id="schema-json"
       rows="14"
       bind:value={draftText}
       class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
     ></textarea>
+    {#if lastImpact}
+      <div class="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+        <p class="font-semibold">Impacto da publicação do esquema</p>
+        <p class="mt-1 text-xs">
+          Usuários afetados: {lastImpact.affected_users_count} |
+          Added attributes: {(lastImpact.added_attributes ?? []).join(', ') || 'Nenhum'}
+        </p>
+      </div>
+    {/if}
     <div class="flex flex-wrap gap-2 justify-end">
       <button type="button" disabled={busy} onclick={() => handleSaveDraft(false)} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">
-        Save Draft
+        Salvar rascunho
       </button>
       {#if lastDraftVersion !== null}
         <button type="button" disabled={busy} onclick={handlePublishPendingDraft} class="rounded-lg border border-blue-700 px-3.5 py-2 text-sm font-semibold text-blue-700 cursor-pointer">
-          Publish Draft v{lastDraftVersion}
+          Publicar rascunho v{lastDraftVersion}
         </button>
       {/if}
       <button type="button" disabled={busy} onclick={() => handleSaveDraft(true)} class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">
-        Save &amp; Publish
+        Salvar e publicar
       </button>
     </div>
   </div>

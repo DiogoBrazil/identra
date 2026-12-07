@@ -70,7 +70,7 @@ func TestSecurityHeadersEmbeddedSPACSPRedirectAndRequestID(t *testing.T) {
 		t.Fatalf("unexpected header values: %v", recUI.Header())
 	}
 	body := recUI.Body.String()
-	if !strings.Contains(body, "Identra Admin") {
+	if !strings.Contains(body, "<html lang=\"pt-BR\">") {
 		t.Fatalf("expected built Admin SPA HTML, got: %s", body)
 	}
 	if strings.Contains(body, "<script>") || strings.Contains(body, "javascript:") {

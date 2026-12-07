@@ -15,6 +15,17 @@
   let feedback = $state('');
 
   let createDialog: HTMLDialogElement | undefined = $state();
+  let copyStatus = $state('');
+
+  async function copySecret() {
+    try {
+      await navigator.clipboard.writeText(revealedSecret);
+      copyStatus = 'Segredo copiado.';
+    } catch {
+      copyStatus = 'Não foi possível copiar. Selecione e copie o segredo manualmente.';
+    }
+  }
+
   let secretDialog: HTMLDialogElement | undefined = $state();
   let revealedSecret = $state('');
 
@@ -32,7 +43,7 @@
     try {
       items = await listClients(realmID);
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to load clients';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os clientes.';
     } finally {
       loading = false;
     }
@@ -77,14 +88,14 @@
         settings: { require_consent: requireConsent }
       });
       createDialog?.close();
-      feedback = `Client "${res.client.client_id}" created.`;
+      feedback = `Cliente "${res.client.client_id}" criado.`;
       if (res.client_secret) {
         revealedSecret = res.client_secret;
         secretDialog?.showModal();
       }
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to create client';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível criar o cliente.';
     } finally {
       busy = false;
     }
@@ -96,9 +107,9 @@
     try {
       revealedSecret = await rotateClientSecret(realmID, c.id, 3600);
       secretDialog?.showModal();
-      feedback = `Secret rotated for "${c.client_id}" (1h grace window).`;
+      feedback = `Segredo de "${c.client_id}" rotacionado. O segredo anterior continua válido por uma hora.`;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to rotate secret';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível rotacionar o segredo.';
     } finally {
       busy = false;
     }
@@ -109,10 +120,10 @@
     errorMsg = '';
     try {
       await disableClient(realmID, c.id, c.version);
-      feedback = `Client "${c.client_id}" disabled.`;
+      feedback = `Cliente "${c.client_id}" desativado.`;
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to disable client';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível desativar o cliente.';
     } finally {
       busy = false;
     }
@@ -122,15 +133,15 @@
 <div class="space-y-4">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
-      <h2 id="clients-heading" class="text-xl font-semibold text-slate-900">OAuth 2.0 / OIDC Clients</h2>
-      <p class="text-sm text-slate-600">PKCE S256 enforced; exact redirect URI matching required.</p>
+      <h1 id="clients-heading" class="text-xl font-semibold text-slate-900">Clientes OAuth 2.0 / OIDC</h1>
+      <p class="text-sm text-slate-600">O uso de PKCE S256 é obrigatório. As URIs de redirecionamento devem corresponder exatamente.</p>
     </div>
     <button
       type="button"
       onclick={openCreate}
       class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-blue-800 cursor-pointer"
     >
-      Register Client
+      Cadastrar cliente
     </button>
   </div>
 
@@ -144,43 +155,43 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div tabindex="0" role="region" aria-labelledby="clients-heading" class="table-wrapper">
     <table class="responsive-table">
-      <caption class="visually-hidden">Registered OIDC clients</caption>
+      <caption class="visually-hidden">Clientes OIDC cadastrados</caption>
       <thead>
         <tr>
-          <th scope="col">Client ID</th>
-          <th scope="col">Name</th>
-          <th scope="col">Type</th>
+          <th scope="col">ID do cliente</th>
+          <th scope="col">Nome</th>
+          <th scope="col">Tipo</th>
           <th scope="col">Status</th>
-          <th scope="col">Redirect URIs</th>
-          <th scope="col">Actions</th>
+          <th scope="col">URIs de redirecionamento</th>
+          <th scope="col">Ações</th>
         </tr>
       </thead>
       <tbody>
         {#if loading}
-          <tr><td colspan="6" class="text-center py-8 text-slate-500">Loading clients…</td></tr>
+          <tr><td colspan="6" class="text-center py-8 text-slate-500">Carregando clientes…</td></tr>
         {:else if items.length === 0}
-          <tr><td colspan="6" class="text-center py-8 text-slate-500">No clients registered in this realm.</td></tr>
+          <tr><td colspan="6" class="text-center py-8 text-slate-500">Nenhum cliente cadastrado neste realm.</td></tr>
         {:else}
           {#each items as c (c.id)}
             <tr>
               <th scope="row" class="font-mono text-xs">{c.client_id}</th>
-              <td data-label="Name">{c.name}</td>
-              <td data-label="Type">{c.client_type}</td>
+              <td data-label="Nome">{c.name}</td>
+              <td data-label="Tipo">{c.client_type === 'public' ? 'Público' : 'Confidencial'}</td>
               <td data-label="Status">
                 <span class={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${c.status === 'active' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>
-                  {c.status}
+                  {c.status === 'active' ? 'Ativo' : 'Desativado'}
                 </span>
               </td>
-              <td data-label="Redirect URIs" class="font-mono text-xs">{c.redirect_uris.join(', ')}</td>
-              <td data-label="Actions" class="space-x-2 whitespace-nowrap">
+              <td data-label="URIs de redirecionamento" class="font-mono text-xs"><details><summary>{c.redirect_uris.length} URIs</summary><ul>{#each c.redirect_uris as uri}<li>{uri}</li>{/each}</ul></details></td>
+              <td data-label="Ações" class="space-x-2 whitespace-nowrap">
                 {#if c.client_type === 'confidential' && c.status === 'active'}
                   <button type="button" disabled={busy} onclick={() => handleRotateSecret(c)} class="rounded border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-100 cursor-pointer">
-                    Rotate Secret
+                    Rotacionar segredo
                   </button>
                 {/if}
                 {#if c.status === 'active'}
                   <button type="button" disabled={busy} onclick={() => handleDisable(c)} class="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 cursor-pointer">
-                    Disable
+                    Desativar
                   </button>
                 {/if}
               </td>
@@ -197,45 +208,45 @@
   aria-labelledby="create-client-title"
   onclose={() => { if (createDialog) createDialog.returnValue = ''; }}
 >
-  <h1 id="create-client-title" class="text-lg font-semibold text-slate-900">Register OIDC Client</h1>
+  <h1 id="create-client-title" class="text-lg font-semibold text-slate-900">Cadastrar cliente OIDC</h1>
   <form onsubmit={submitCreate} class="mt-4 space-y-4">
     <div>
-      <label for="client-id" class="block text-sm font-medium">Client ID</label>
+      <label for="client-id" class="block text-sm font-medium">ID do cliente</label>
       <span class="field-hint">3-128 chars: letters, numbers, dot, underscore, hyphen.</span>
       <!-- svelte-ignore a11y_autofocus -->
       <input id="client-id" type="text" required autofocus pattern="^[A-Za-z0-9._-]{'{3,128}'}$" bind:value={clientID} class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
-      <div class="error-msg">Invalid client_id format.</div>
+      <div class="error-msg">Formato inválido para client_id.</div>
     </div>
     <div class="grid grid-cols-2 gap-3">
       <div>
-        <label for="client-name" class="block text-sm font-medium">Display Name</label>
+        <label for="client-name" class="block text-sm font-medium">Nome de exibição</label>
         <input id="client-name" type="text" required bind:value={name} class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
       </div>
       <div>
-        <label for="client-type" class="block text-sm font-medium">Client Type</label>
+        <label for="client-type" class="block text-sm font-medium">Tipo de cliente</label>
         <select id="client-type" bind:value={clientType} class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-          <option value="public">public (SPA / mobile)</option>
-          <option value="confidential">confidential (backend)</option>
+          <option value="public">Público (SPA ou aplicativo móvel)</option>
+          <option value="confidential">Confidencial (backend)</option>
         </select>
       </div>
     </div>
     <div>
-      <label for="client-redirects" class="block text-sm font-medium">Redirect URIs (one per line)</label>
-      <span class="field-hint">Exact HTTPS URLs or http://localhost/127.0.0.1 for local dev.</span>
+      <label for="client-redirects" class="block text-sm font-medium">URIs de redirecionamento (uma por linha)</label>
+      <span class="field-hint">Informe as URLs HTTPS completas. Em desenvolvimento local, use HTTP com localhost ou 127.0.0.1.</span>
       <textarea id="client-redirects" rows="3" required bind:value={redirectURIsText} class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"></textarea>
     </div>
     <div>
-      <label for="client-scopes" class="block text-sm font-medium">Allowed Scopes</label>
+      <label for="client-scopes" class="block text-sm font-medium">Escopos permitidos</label>
       <input id="client-scopes" type="text" bind:value={scopesText} class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" />
     </div>
     <label class="flex items-center gap-2 text-sm">
       <input type="checkbox" bind:checked={requireConsent} />
-      Require interactive consent screen
+      Exigir confirmação de consentimento
     </label>
     <div class="flex justify-end gap-2 pt-2">
-      <button type="button" onclick={() => createDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">Cancel</button>
+      <button type="button" onclick={() => createDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">Cancelar</button>
       <button type="submit" disabled={busy} class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">
-        {busy ? 'Creating…' : 'Create Client'}
+        {busy ? 'Criando…' : 'Criar cliente'}
       </button>
     </div>
   </form>
@@ -247,15 +258,18 @@
   onclose={() => {
     revealedSecret = '';
     if (secretDialog) secretDialog.returnValue = '';
+    copyStatus = '';
   }}
 >
-  <h1 id="secret-dialog-title" class="text-lg font-semibold text-slate-900">One-Time Client Secret</h1>
-  <p class="mt-2 text-sm text-slate-600">Copy this secret now. Identra stores only an Argon2id hash and will never display it again.</p>
+  <h1 id="secret-dialog-title" class="text-lg font-semibold text-slate-900">Segredo do cliente</h1>
+  <p class="mt-2 text-sm text-slate-600">Copie o segredo agora. O Identra armazena apenas o hash Argon2id e exibe o segredo uma única vez.</p>
   <pre class="mt-3 rounded-lg bg-slate-900 text-emerald-300 p-3 text-xs overflow-x-auto select-all">{revealedSecret}</pre>
   <div class="mt-4 flex justify-end">
+    <button type="button" class="rounded-lg border border-slate-300 px-4 py-2" onclick={copySecret}>Copiar segredo</button>
     <!-- svelte-ignore a11y_autofocus -->
     <button type="button" autofocus onclick={() => secretDialog?.close()} class="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white cursor-pointer">
-      Done
+      Concluir
     </button>
   </div>
+  <p role="status" class="text-sm">{copyStatus}</p>
 </dialog>

@@ -1,6 +1,5 @@
 {{define "content"}}
 <h1>{{.Msg.RegisterTitle}}</h1>
-<p class="subtitle">{{.RealmName}}</p>
 
 {{if .Error}}
 <div class="alert alert-error" role="alert">{{.Error}}</div>
@@ -13,12 +12,12 @@
   <div class="field">
     {{if eq .InputType "checkbox"}}
     <div class="checkbox-row">
-      <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="checkbox" value="true" {{if .BoolValue}}checked{{end}}>
+      <input id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}} type="checkbox" value="true" {{if .BoolValue}}checked{{end}}>
       <label for="attr_{{.Name}}" style="margin:0">{{.Label}}</label>
     </div>
     {{else if eq .InputType "select"}}
     <label for="attr_{{.Name}}">{{.Label}}{{if .Required}} *{{end}}</label>
-    <select id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Required}}required{{end}}>
+    <select id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}} {{if .Required}}required{{end}}>
       <option value="">--</option>
       {{$cur := .Value}}
       {{range .Options}}
@@ -27,9 +26,9 @@
     </select>
     {{else}}
     <label for="attr_{{.Name}}">{{.Label}}{{if .Required}} *{{end}}</label>
-    <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="{{.InputType}}" value="{{.Value}}" {{if .Required}}required{{end}} {{if .Autocomplete}}autocomplete="{{.Autocomplete}}"{{end}}>
+    <input id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}} type="{{.InputType}}" value="{{.Value}}" {{if .Required}}required{{end}} {{if .Autocomplete}}autocomplete="{{.Autocomplete}}"{{end}}>
     {{end}}
-    {{if .Description}}<span class="hint">{{.Description}}</span>{{end}}
+    {{if .Description}}<span class="hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
   </div>
   {{end}}
 

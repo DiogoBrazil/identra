@@ -31,7 +31,7 @@
     try {
       users = await listUsers(realmID);
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to load users';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os usuários.';
     } finally {
       loading = false;
     }
@@ -70,10 +70,10 @@
       const attrs = JSON.parse(attrJSON) as Record<string, unknown>;
       await createUser(realmID, attrs, password || undefined);
       createDialog?.close();
-      feedback = 'User created.';
+      feedback = 'Usuário criado.';
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to create user';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível criar o usuário.';
     } finally {
       busy = false;
     }
@@ -88,10 +88,10 @@
       const attrs = JSON.parse(editAttrJSON) as Record<string, unknown>;
       await updateUser(realmID, editing.id, editing.version, attrs);
       editDialog?.close();
-      feedback = 'User updated.';
+      feedback = 'Usuário atualizado.';
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to update user';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível atualizar o usuário.';
     } finally {
       busy = false;
     }
@@ -104,10 +104,10 @@
     try {
       await deleteUser(realmID, deleting.id, deleting.version);
       deleteDialog?.close();
-      feedback = 'User deleted.';
+      feedback = 'Usuário excluído.';
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Failed to delete user';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível excluir o usuário.';
     } finally {
       busy = false;
     }
@@ -117,15 +117,15 @@
 <div class="space-y-4">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
-      <h2 id="users-heading" class="text-xl font-semibold text-slate-900">Realm Users</h2>
-      <p class="text-sm text-slate-600">Validated against the realm's published dynamic JSON Schema.</p>
+      <h1 id="users-heading" class="text-xl font-semibold text-slate-900">Usuários do realm</h1>
+      <p class="text-sm text-slate-600">Os usuários são validados pelo JSON Schema publicado no realm.</p>
     </div>
     <button
       type="button"
       onclick={openCreate}
       class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white hover:bg-blue-800 cursor-pointer"
     >
-      New User
+      Novo usuário
     </button>
   </div>
 
@@ -139,35 +139,35 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div tabindex="0" role="region" aria-labelledby="users-heading" class="table-wrapper">
     <table class="responsive-table">
-      <caption class="visually-hidden">Users in selected realm</caption>
+      <caption class="visually-hidden">Usuários do realm selecionado</caption>
       <thead>
         <tr>
-          <th scope="col">User ID</th>
+          <th scope="col">ID do usuário</th>
           <th scope="col">Status</th>
-          <th scope="col">Schema</th>
-          <th scope="col">Attributes</th>
-          <th scope="col">Actions</th>
+          <th scope="col">Esquema</th>
+          <th scope="col">Atributos</th>
+          <th scope="col">Ações</th>
         </tr>
       </thead>
       <tbody>
         {#if loading}
-          <tr><td colspan="5" class="text-center py-8 text-slate-500">Loading users…</td></tr>
+          <tr><td colspan="5" class="text-center py-8 text-slate-500">Carregando usuários…</td></tr>
         {:else if users.length === 0}
-          <tr><td colspan="5" class="text-center py-8 text-slate-500">No users in this realm.</td></tr>
+          <tr><td colspan="5" class="text-center py-8 text-slate-500">Nenhum usuário neste realm.</td></tr>
         {:else}
           {#each users as u (u.id)}
             <tr>
               <th scope="row" class="font-mono text-xs">{u.id}</th>
               <td data-label="Status">
                 <span class={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${u.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>
-                  {u.enabled ? 'enabled' : 'disabled'}
+                  {u.enabled ? 'Ativo' : 'Desativado'}
                 </span>
               </td>
-              <td data-label="Schema">v{u.schema_version} (rev {u.version})</td>
-              <td data-label="Attributes" class="font-mono text-xs max-w-md break-all">{JSON.stringify(u.attributes)}</td>
-              <td data-label="Actions" class="space-x-2 whitespace-nowrap">
-                <button type="button" onclick={() => openEdit(u)} class="rounded border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-100 cursor-pointer">Edit</button>
-                <button type="button" onclick={() => openDelete(u)} class="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 cursor-pointer">Delete</button>
+              <td data-label="Esquema">v{u.schema_version} (revisão {u.version})</td>
+              <td data-label="Atributos" class="font-mono text-xs max-w-md break-all"><details><summary>Ver atributos</summary><pre>{JSON.stringify(u.attributes, null, 2)}</pre></details></td>
+              <td data-label="Ações" class="space-x-2 whitespace-nowrap">
+                <button type="button" onclick={() => openEdit(u)} class="rounded border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-100 cursor-pointer">Editar</button>
+                <button type="button" onclick={() => openDelete(u)} class="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 cursor-pointer">Excluir</button>
               </td>
             </tr>
           {/each}
@@ -178,48 +178,48 @@
 </div>
 
 <dialog bind:this={createDialog} aria-labelledby="create-user-title" onclose={() => { if (createDialog) createDialog.returnValue = ''; }}>
-  <h1 id="create-user-title" class="text-lg font-semibold text-slate-900">Create User</h1>
+  <h1 id="create-user-title" class="text-lg font-semibold text-slate-900">Criar usuário</h1>
   {#if errorMsg}<p role="alert" class="mt-2 text-sm text-red-700">{errorMsg}</p>{/if}
   <form onsubmit={submitCreate} class="mt-4 space-y-4">
     <div>
-      <label for="user-attrs" class="block text-sm font-medium">Attributes (JSON object)</label>
-      <span class="field-hint">Must satisfy the published user schema for this realm.</span>
+      <label for="user-attrs" class="block text-sm font-medium">Atributos (objeto JSON)</label>
+      <span class="field-hint">Os atributos devem seguir o esquema de usuários publicado neste realm.</span>
       <!-- svelte-ignore a11y_autofocus -->
       <textarea id="user-attrs" rows="6" required autofocus bind:value={attrJSON} class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"></textarea>
     </div>
     <div>
-      <label for="user-pw" class="block text-sm font-medium">Initial Password (optional)</label>
+      <label for="user-pw" class="block text-sm font-medium">Senha inicial (opcional)</label>
       <input id="user-pw" type="password" autocomplete="new-password" bind:value={password} class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
     </div>
     <div class="flex justify-end gap-2 pt-2">
-      <button type="button" onclick={() => createDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">Cancel</button>
-      <button type="submit" disabled={busy} class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Saving…' : 'Create User'}</button>
+      <button type="button" onclick={() => createDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">Cancelar</button>
+      <button type="submit" disabled={busy} class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Salvando…' : 'Criar usuário'}</button>
     </div>
   </form>
 </dialog>
 
 <dialog bind:this={editDialog} aria-labelledby="edit-user-title" onclose={() => { if (editDialog) editDialog.returnValue = ''; }}>
-  <h1 id="edit-user-title" class="text-lg font-semibold text-slate-900">Edit User</h1>
+  <h1 id="edit-user-title" class="text-lg font-semibold text-slate-900">Editar usuário</h1>
   {#if errorMsg}<p role="alert" class="mt-2 text-sm text-red-700">{errorMsg}</p>{/if}
   <form onsubmit={submitEdit} class="mt-4 space-y-4">
     <div>
-      <label for="edit-user-attrs" class="block text-sm font-medium">Attributes (JSON object)</label>
+      <label for="edit-user-attrs" class="block text-sm font-medium">Atributos (objeto JSON)</label>
       <!-- svelte-ignore a11y_autofocus -->
       <textarea id="edit-user-attrs" rows="7" required autofocus bind:value={editAttrJSON} class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"></textarea>
     </div>
     <div class="flex justify-end gap-2 pt-2">
-      <button type="button" onclick={() => editDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">Cancel</button>
-      <button type="submit" disabled={busy} class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Saving…' : 'Save'}</button>
+      <button type="button" onclick={() => editDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm cursor-pointer">Cancelar</button>
+      <button type="submit" disabled={busy} class="rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Salvando…' : 'Salvar'}</button>
     </div>
   </form>
 </dialog>
 
 <dialog bind:this={deleteDialog} aria-labelledby="delete-user-title" onclose={() => { if (deleteDialog) deleteDialog.returnValue = ''; }}>
-  <h1 id="delete-user-title" class="text-lg font-semibold text-slate-900">Delete User?</h1>
-  <p class="mt-2 text-sm text-slate-600">This permanently removes the user record <code class="font-mono text-xs">{deleting?.id}</code> and revokes active sessions.</p>
+  <h1 id="delete-user-title" class="text-lg font-semibold text-slate-900">Excluir usuário?</h1>
+  <p class="mt-2 text-sm text-slate-600">Esta ação exclui permanentemente o registro <code class="font-mono text-xs">{deleting?.id}</code> e encerra as sessões ativas.</p>
   <div class="mt-5 flex justify-end gap-2">
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => deleteDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-medium cursor-pointer">Cancel</button>
-    <button type="button" disabled={busy} onclick={confirmDelete} class="rounded-lg bg-red-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Deleting…' : 'Delete User'}</button>
+    <button type="button" autofocus onclick={() => deleteDialog?.close()} class="rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-medium cursor-pointer">Cancelar</button>
+    <button type="button" disabled={busy} onclick={confirmDelete} class="rounded-lg bg-red-700 px-3.5 py-2 text-sm font-semibold text-white cursor-pointer">{busy ? 'Excluindo…' : 'Excluir usuário'}</button>
   </div>
 </dialog>

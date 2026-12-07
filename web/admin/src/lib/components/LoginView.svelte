@@ -25,11 +25,11 @@
     } catch (err) {
       if (err instanceof ApiError && err.problem?.type.endsWith('/mfa_required')) {
         mfaRequired = true;
-        errorMsg = 'Enter your authenticator TOTP code to complete login.';
+        errorMsg = 'Digite o código TOTP do seu aplicativo autenticador para entrar.';
       } else if (err instanceof Error) {
         errorMsg = err.message;
       } else {
-        errorMsg = 'Authentication failed';
+        errorMsg = 'Falha na autenticação';
       }
     } finally {
       loading = false;
@@ -37,12 +37,11 @@
   }
 </script>
 
-<main class="min-h-screen flex items-center justify-center p-6 bg-slate-100">
-  <section class="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-sm p-8">
+<main class="admin-login">
+  <section class="admin-login-card">
     <div class="mb-6">
-      <p class="text-xs font-semibold uppercase tracking-wider text-blue-700">Identra Control Plane</p>
-      <h1 class="text-2xl font-bold text-slate-900 mt-1">Administrator Sign In</h1>
-      <p class="text-sm text-slate-600 mt-1">Isolated administrative domain with CSRF and HttpOnly cookie protection.</p>
+      <p class="text-xs font-semibold uppercase tracking-wider text-blue-700">Administração do Identra</p>
+      <h1 class="text-2xl font-bold text-slate-900 mt-1">Entrar no console</h1>
     </div>
 
     {#if errorMsg}
@@ -53,8 +52,8 @@
 
     <form onsubmit={handleSubmit} class="space-y-4">
       <div>
-        <label for="admin-email" class="block text-sm font-medium text-slate-800">Administrator Email</label>
-        <span id="admin-email-hint" class="field-hint">Format: admin@example.com</span>
+        <label for="admin-email" class="block text-sm font-medium text-slate-800">E-mail do administrador</label>
+        <span id="admin-email-hint" class="field-hint">Ex.: admin@example.com</span>
         <input
           id="admin-email"
           type="email"
@@ -64,29 +63,27 @@
           bind:value={email}
           class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
         />
-        <div class="error-msg">Enter a valid administrator email address.</div>
+        <div class="error-msg">Digite um e-mail de administrador válido.</div>
       </div>
 
       <div>
-        <label for="admin-password" class="block text-sm font-medium text-slate-800">Password</label>
-        <span id="admin-password-hint" class="field-hint">Minimum 15 characters recommended (NIST SP 800-63B).</span>
+        <label for="admin-password" class="block text-sm font-medium text-slate-800">Senha</label>
         <input
           id="admin-password"
           type="password"
           required
           minlength="1"
           autocomplete="current-password"
-          aria-describedby="admin-password-hint"
           bind:value={password}
           class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
         />
-        <div class="error-msg">Password is required.</div>
+        <div class="error-msg">Digite sua senha.</div>
       </div>
 
       {#if mfaRequired || totpCode !== ''}
         <div>
-          <label for="admin-totp" class="block text-sm font-medium text-slate-800">Authenticator TOTP Code</label>
-          <span id="admin-totp-hint" class="field-hint">Enter the 6-digit code from your authenticator app.</span>
+          <label for="admin-totp" class="block text-sm font-medium text-slate-800">Código do aplicativo autenticador (TOTP)</label>
+          <span id="admin-totp-hint" class="field-hint">Digite o código de 6 dígitos do seu aplicativo autenticador.</span>
           <input
             id="admin-totp"
             type="text"
@@ -97,7 +94,7 @@
             bind:value={totpCode}
             class="form-control w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-blue-600"
           />
-          <div class="error-msg">Enter a 6-digit numeric TOTP code.</div>
+          <div class="error-msg">Digite um código TOTP de 6 dígitos.</div>
         </div>
       {/if}
 
@@ -106,7 +103,7 @@
         disabled={loading}
         class="w-full rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
       >
-        {loading ? 'Signing in…' : 'Sign In'}
+        {loading ? 'Entrando…' : 'Entrar'}
       </button>
     </form>
   </section>

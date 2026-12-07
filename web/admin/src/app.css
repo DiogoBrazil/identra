@@ -140,3 +140,83 @@ dialog[open] {
   border: 0 !important;
   white-space: nowrap !important;
 }
+
+:root {
+  --canvas: #f3f6fb;
+  --surface: #fff;
+  --ink: #16243a;
+  --nav: #111d33;
+  --accent: #2454c6;
+  --line: #dce4f0;
+  --radius: 0.875rem;
+}
+
+body { color: var(--ink); background: var(--canvas); }
+.admin-shell { min-height: 100dvh; }
+.admin-sidebar { background: var(--nav); color: #e7eefb; padding: 1rem; }
+.admin-sidebar nav { display: none; margin-top: .75rem; }
+.admin-sidebar nav.menu-open { display: block; }
+.section-toggle {
+  color: white;
+  border: 1px solid #64748b;
+  border-radius: .625rem;
+  min-height: 44px;
+  padding: .5rem 1rem;
+}
+.admin-content {
+  min-width: 0;
+  width: 100%;
+  max-width: 90rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2.5rem);
+}
+.admin-content h1 { font-size: clamp(1.4rem, 3vw, 2rem); letter-spacing: -.025em; }
+.admin-content dialog h1 { font-size: 1.2rem; }
+.realm-context { font-size: .875rem; color: #405474; overflow-wrap: anywhere; }
+.realm-context span { font-family: monospace; margin-inline-start: .5rem; }
+.admin-login {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: radial-gradient(ellipse at top, #dce8ff, var(--canvas) 60%);
+}
+.admin-login-card {
+  width: min(100%, 28rem);
+  border: 1px solid var(--line);
+  border-radius: 1.25rem;
+  background: var(--surface);
+  box-shadow: 0 16px 52px rgb(22 36 58 / 10%);
+  padding: clamp(1.25rem, 5vw, 2.5rem);
+}
+.admin-shell :where(button, select, input:not([type=checkbox])),
+.admin-login :where(button, input) { min-height: 44px; }
+:where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.admin-sidebar :focus-visible { outline-color: #a8c4ff; }
+dialog:modal { max-height: calc(100dvh - 2rem); overflow: auto; }
+.table-wrapper { border-radius: var(--radius); }
+.responsive-table :is(th, td) { overflow-wrap: anywhere; }
+.responsive-table pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.responsive-table summary { cursor: pointer; color: #214eab; }
+.responsive-table tbody tr:hover > * { background-color: #f8faff; }
+@container (width < 600px) {
+  .responsive-table td.whitespace-nowrap { white-space: normal; }
+}
+@media (min-width: 1024px) {
+  .admin-shell { display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); }
+  .admin-sidebar {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 1.25rem;
+  }
+  .admin-sidebar nav { display: block; margin-top: 0; }
+  .section-toggle { display: none; }
+}

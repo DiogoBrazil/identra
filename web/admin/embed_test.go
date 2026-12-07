@@ -52,7 +52,7 @@ func TestAdminSPAHandlerAssetsAndFallback(t *testing.T) {
 	if _, err := fs.Stat(sub, "index.html"); err == nil {
 		recBuilt := httptest.NewRecorder()
 		Handler().ServeHTTP(recBuilt, httptest.NewRequest(http.MethodGet, "/admin/", nil))
-		if recBuilt.Code != http.StatusOK || !strings.Contains(recBuilt.Body.String(), "Identra Admin") {
+		if recBuilt.Code != http.StatusOK || !strings.Contains(recBuilt.Body.String(), "<html lang=\"pt-BR\">") {
 			t.Fatalf("expected built embedded index.html, got %d", recBuilt.Code)
 		}
 	}

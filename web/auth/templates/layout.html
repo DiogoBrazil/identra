@@ -8,7 +8,8 @@
   {{if or .PrimaryColor .BackgroundColor}}
   <style>
     :root {
-      {{if .PrimaryColor}}--primary: {{.PrimaryColor}};{{end}}
+      {{if .PrimaryColor}}--brand-accent: {{.PrimaryColor}};{{end}}
+      {{if .ActionColor}}--primary: {{.ActionColor}};{{end}}
       {{if .BackgroundColor}}--bg: {{.BackgroundColor}};{{end}}
     }
   </style>
@@ -17,7 +18,7 @@
 <body>
   <main class="card {{if .Wide}}card-wide{{end}}">
     <header class="brand">
-      {{if .LogoDataURI}}<img src="{{.LogoDataURI}}" alt="{{.RealmName}}">{{end}}
+      {{if .LogoDataURI}}<img src="{{.LogoDataURI}}" alt="">{{end}}
       <div class="brand-name">{{.RealmName}}</div>
     </header>
     {{template "content" .}}

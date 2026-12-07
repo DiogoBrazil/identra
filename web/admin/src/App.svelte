@@ -17,6 +17,8 @@
   let selectedRealmID = $state('');
   let activeSection: Section = $state('realms');
   let shellError = $state('');
+  let content = $state<HTMLElement>();
+  let menuOpen = $state(false);
 
   const selectedRealm = $derived(realms.find((r) => r.id === selectedRealmID) ?? null);
 
@@ -29,7 +31,7 @@
         selectedRealmID = list[0].id;
       }
     } catch (err) {
-      shellError = err instanceof Error ? err.message : 'Failed to load realms';
+      shellError = err instanceof Error ? err.message : 'Não foi possível carregar os realms.';
     }
   }
 
@@ -66,38 +68,38 @@
 
   const navItems: { id: Section; label: string; requiresRealm: boolean }[] = [
     { id: 'realms', label: 'Realms', requiresRealm: false },
-    { id: 'clients', label: 'OIDC Clients', requiresRealm: true },
-    { id: 'users', label: 'Users', requiresRealm: true },
-    { id: 'schema', label: 'User Schema', requiresRealm: true },
-    { id: 'keys', label: 'Signing Keys', requiresRealm: true },
-    { id: 'audit', label: 'Audit Log', requiresRealm: false }
+    { id: 'clients', label: 'Clientes OIDC', requiresRealm: true },
+    { id: 'users', label: 'Usuários', requiresRealm: true },
+    { id: 'schema', label: 'Esquema de usuários', requiresRealm: true },
+    { id: 'keys', label: 'Chaves de assinatura', requiresRealm: true },
+    { id: 'audit', label: 'Registro de auditoria', requiresRealm: false }
   ];
 </script>
 
 {#if initializing}
   <main class="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
-    Loading Identra Admin Console…
+    Carregando o console administrativo…
   </main>
 {:else if !actor}
   <LoginView onSuccess={handleAuthenticated} />
 {:else}
-  <div class="min-h-screen flex flex-col md:flex-row bg-slate-50">
-    <aside class="w-full md:w-64 bg-slate-900 text-slate-100 flex flex-col justify-between p-4 shrink-0">
+  <div class="admin-shell">
+    <aside class="admin-sidebar">
       <div class="space-y-6">
         <div>
           <p class="text-xs font-semibold uppercase tracking-wider text-blue-400">Identra IdP</p>
-          <h1 class="text-lg font-bold text-white">Admin Console</h1>
+          <p class="text-lg font-bold text-white">Console administrativo</p>
         </div>
 
         <div>
-          <label for="realm-switcher" class="block text-xs font-medium text-slate-400 mb-1">Active Realm</label>
+          <label for="realm-switcher" class="block text-xs font-medium text-slate-400 mb-1">Realm ativo</label>
           <select
             id="realm-switcher"
             bind:value={selectedRealmID}
             class="w-full rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-2 text-sm text-white"
           >
             {#if realms.length === 0}
-              <option value="">No realms yet</option>
+              <option value="">Nenhum realm cadastrado</option>
             {:else}
               {#each realms as r (r.id)}
                 <option value={r.id}>{r.display_name} ({r.slug})</option>
@@ -106,13 +108,18 @@
           </select>
         </div>
 
-        <nav aria-label="Administrative sections" class="space-y-1">
+        <button class="section-toggle" type="button" aria-expanded={menuOpen} aria-controls="admin-sections" onclick={() => menuOpen = !menuOpen}>
+          {menuOpen ? 'Fechar menu' : 'Seções'}
+        </button>
+        <nav id="admin-sections" aria-label="Seções administrativas" class="space-y-1" class:menu-open={menuOpen}>
           {#each navItems as item (item.id)}
             <button
               type="button"
               disabled={item.requiresRealm && !selectedRealmID}
               onclick={() => {
                 activeSection = item.id;
+                menuOpen = false;
+                content?.focus();
               }}
               aria-current={activeSection === item.id ? 'page' : undefined}
               class={`w-full text-left rounded-lg px-3 py-2 text-sm font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${activeSection === item.id ? 'bg-blue-700 text-white' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}`}
@@ -126,26 +133,32 @@
       <div class="pt-6 border-t border-slate-800 mt-6 space-y-2">
         <p class="text-xs text-slate-400 truncate" title={actor.email}>{actor.email}</p>
         <p class="text-[11px] uppercase tracking-wider text-slate-400">
-          {actor.is_global_admin ? 'Global Admin' : 'Realm Admin'}
+          {actor.is_global_admin ? 'Administrador global' : 'Administrador do realm'}
         </p>
         <button
           type="button"
           onclick={handleLogout}
           class="w-full rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
         >
-          Sign Out
+          Sair
         </button>
       </div>
     </aside>
 
-    <main class="flex-1 p-6 max-w-6xl w-full mx-auto space-y-4">
+    <main bind:this={content} tabindex="-1" class="admin-content space-y-5">
       {#if shellError}
         <div role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-sm text-red-800">
           {shellError}
         </div>
       {/if}
 
-      {#if activeSection === 'realms'}
+      {#if selectedRealm && navItems.some((item) => item.id === activeSection && item.requiresRealm)}
+        <p class="realm-context">{selectedRealm.display_name} <span>{selectedRealm.slug}</span></p>
+      {/if}
+
+      {#if activeSection === 'audit'}
+        <AuditView {actor} realmID={selectedRealmID} />
+      {:else if activeSection === 'realms'}
         <RealmsView
           {actor}
           {realms}
@@ -156,17 +169,23 @@
           onChanged={loadRealms}
         />
       {:else if activeSection === 'clients' && selectedRealm}
-        <ClientsView realmID={selectedRealm.id} />
+        {#key selectedRealm.id}
+          <ClientsView realmID={selectedRealm.id} />
+        {/key}
       {:else if activeSection === 'users' && selectedRealm}
-        <UsersView realmID={selectedRealm.id} />
+        {#key selectedRealm.id}
+          <UsersView realmID={selectedRealm.id} />
+        {/key}
       {:else if activeSection === 'schema' && selectedRealm}
-        <SchemaView realmID={selectedRealm.id} />
+        {#key selectedRealm.id}
+          <SchemaView realmID={selectedRealm.id} />
+        {/key}
       {:else if activeSection === 'keys' && selectedRealm}
-        <KeysView realmID={selectedRealm.id} />
-      {:else if activeSection === 'audit'}
-        <AuditView {actor} realmID={selectedRealmID} />
+        {#key selectedRealm.id}
+          <KeysView realmID={selectedRealm.id} realmName={selectedRealm.display_name} />
+        {/key}
       {:else}
-        <p class="text-sm text-slate-600">Select or create a realm to manage this section.</p>
+        <p class="text-sm text-slate-600">Selecione ou crie um realm para gerenciar esta seção.</p>
       {/if}
     </main>
   </div>

@@ -8,7 +8,8 @@
 <div class="alert alert-success" role="status">{{.Success}}</div>
 {{end}}
 
-<h2>{{.Msg.ProfileHeading}}</h2>
+<section class="account-section" aria-labelledby="account-profile">
+<h2 id="account-profile">{{.Msg.ProfileHeading}}</h2>
 <form method="post" action="/realms/{{.RealmSlug}}/account/profile">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   <input type="hidden" name="version" value="{{.UserVersion}}">
@@ -39,9 +40,10 @@
   <button class="btn" type="submit">{{.Msg.SaveProfileButton}}</button>
 </form>
 
-<hr class="divider">
+</section>
 
-<h2>{{.Msg.PasswordHeading}}</h2>
+<section class="account-section" aria-labelledby="account-password">
+<h2 id="account-password">{{.Msg.PasswordHeading}}</h2>
 <form method="post" action="/realms/{{.RealmSlug}}/account/password">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   <div class="field">
@@ -55,14 +57,15 @@
   <button class="btn" type="submit">{{.Msg.UpdatePasswordButton}}</button>
 </form>
 
-<hr class="divider">
+</section>
 
-<h2>{{.Msg.SessionsHeading}}</h2>
+<section class="account-section" aria-labelledby="account-sessions">
+<h2 id="account-sessions">{{.Msg.SessionsHeading}}</h2>
 <ul class="session-list">
   {{range .Sessions}}
   <li class="session-item">
     <div>
-      <div><strong>{{.IDShort}}</strong> {{if .Current}}(current){{end}}</div>
+      <div><strong>{{.IDShort}}</strong> {{if .Current}}({{$.Msg.CurrentSession}}){{end}}</div>
       <div class="hint">{{.AuthTime}}</div>
     </div>
     {{if not .Current}}
@@ -74,6 +77,7 @@
   </li>
   {{end}}
 </ul>
+</section>
 
 <form method="post" action="/realms/{{.RealmSlug}}/account/logout" style="margin-top: 1.5rem;">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">

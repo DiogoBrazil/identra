@@ -7,6 +7,14 @@ import (
 
 // Messages holds localized UI copy for SSR authentication pages.
 type Messages struct {
+	AuthRequestFailed    string
+	InvalidAuthRequest   string
+	MissingAuthRequest   string
+	OIDCUnavailable      string
+	SchemaUnavailable    string
+	InvalidForm          string
+	InvalidCSRF          string
+	FormUnavailable      string
 	Lang                 string
 	SignInTitle          string
 	SignInSubtitle       string
@@ -27,6 +35,7 @@ type Messages struct {
 	NewPasswordLabel     string
 	UpdatePasswordButton string
 	SessionsHeading      string
+	CurrentSession       string
 	RevokeSessionButton  string
 	LogoutButton         string
 	ErrorTitle           string
@@ -46,6 +55,14 @@ type Messages struct {
 
 var translations = map[string]Messages{
 	"pt-BR": {
+		AuthRequestFailed:    "Não foi possível concluir a autorização.",
+		InvalidAuthRequest:   "A solicitação de autorização é inválida ou expirou.",
+		MissingAuthRequest:   "Falta o identificador da solicitação de autorização.",
+		OIDCUnavailable:      "A autorização está temporariamente indisponível.",
+		SchemaUnavailable:    "O esquema de usuários está indisponível.",
+		InvalidForm:          "Verifique os dados do formulário e tente novamente.",
+		InvalidCSRF:          "A validação de segurança falhou. Recarregue a página e tente novamente.",
+		FormUnavailable:      "Não foi possível preparar o formulário.",
 		Lang:                 "pt-BR",
 		SignInTitle:          "Entrar",
 		SignInSubtitle:       "Acesse sua conta com segurança",
@@ -66,6 +83,7 @@ var translations = map[string]Messages{
 		NewPasswordLabel:     "Nova senha",
 		UpdatePasswordButton: "Atualizar senha",
 		SessionsHeading:      "Sessões ativas",
+		CurrentSession:       "sessão atual",
 		RevokeSessionButton:  "Encerrar",
 		LogoutButton:         "Sair desta sessão",
 		ErrorTitle:           "Não foi possível concluir a solicitação",
@@ -78,11 +96,19 @@ var translations = map[string]Messages{
 		WeakPassword:         "A senha informada não atende ao tamanho mínimo exigido pelo realm.",
 		ProtectedFieldHint:   "Campo gerenciado pelo administrador",
 		ConsentTitle:         "Autorizar acesso",
-		ConsentSubtitle:      "A aplicação abaixo solicita acesso às seguintes informações da sua conta:",
+		ConsentSubtitle:      "Solicita acesso às seguintes informações da sua conta:",
 		ConsentAllowButton:   "Autorizar",
 		ConsentDenyButton:    "Recusar",
 	},
 	"en": {
+		AuthRequestFailed:    "Unable to complete authorization request",
+		InvalidAuthRequest:   "Invalid or expired authorization request",
+		MissingAuthRequest:   "Missing authRequestID",
+		OIDCUnavailable:      "OIDC flow store unavailable",
+		SchemaUnavailable:    "Schema unavailable",
+		InvalidForm:          "Invalid form submission",
+		InvalidCSRF:          "Invalid CSRF token",
+		FormUnavailable:      "Failed to initialize form",
 		Lang:                 "en",
 		SignInTitle:          "Sign in",
 		SignInSubtitle:       "Access your account securely",
@@ -103,6 +129,7 @@ var translations = map[string]Messages{
 		NewPasswordLabel:     "New password",
 		UpdatePasswordButton: "Update password",
 		SessionsHeading:      "Active sessions",
+		CurrentSession:       "current session",
 		RevokeSessionButton:  "Revoke",
 		LogoutButton:         "Sign out",
 		ErrorTitle:           "Unable to complete request",
@@ -115,7 +142,7 @@ var translations = map[string]Messages{
 		WeakPassword:         "Password does not meet the realm's minimum length.",
 		ProtectedFieldHint:   "Managed by administrator",
 		ConsentTitle:         "Authorize access",
-		ConsentSubtitle:      "The application below is requesting access to the following account information:",
+		ConsentSubtitle:      "Requests access to the following account information:",
 		ConsentAllowButton:   "Allow",
 		ConsentDenyButton:    "Deny",
 	},

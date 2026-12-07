@@ -46,19 +46,19 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if h.flowStore == nil {
-		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, "OIDC flow store unavailable")
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.OIDCUnavailable)
 		return
 	}
 
 	authReqID := sanitizeAuthRequestID(r.URL.Query().Get("authRequestID"))
 	if authReqID == "" {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, "Missing authRequestID")
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.MissingAuthRequest)
 		return
 	}
 
 	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), rl.ID, authReqID)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, "Invalid or expired authorization request")
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidAuthRequest)
 		return
 	}
 
@@ -107,7 +107,7 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess, false); err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, "Unable to complete authorization request")
+		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.AuthRequestFailed)
 		return
 	}
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/authorize/callback?id="+url.QueryEscape(req.ID), http.StatusSeeOther)
@@ -120,14 +120,14 @@ func (h *Handler) handleConsentPage(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if h.flowStore == nil {
-		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, "OIDC flow store unavailable")
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.OIDCUnavailable)
 		return
 	}
 
 	authReqID := sanitizeAuthRequestID(r.URL.Query().Get("authRequestID"))
 	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), rl.ID, authReqID)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, "Invalid or expired authorization request")
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidAuthRequest)
 		return
 	}
 
@@ -154,18 +154,18 @@ func (h *Handler) handleConsentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, "Invalid CSRF token")
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, "Invalid form submission")
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidForm)
 		return
 	}
 
 	authReqID := sanitizeAuthRequestID(r.FormValue("auth_request_id"))
 	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), rl.ID, authReqID)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, "Invalid or expired authorization request")
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidAuthRequest)
 		return
 	}
 
@@ -176,7 +176,7 @@ func (h *Handler) handleConsentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess, true); err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, "Unable to complete authorization request")
+		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.AuthRequestFailed)
 		return
 	}
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/authorize/callback?id="+url.QueryEscape(req.ID), http.StatusSeeOther)

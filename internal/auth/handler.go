@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -143,7 +144,7 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, "Failed to initialize form")
+		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
 		return
 	}
 
@@ -166,12 +167,12 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, nil) {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, "Invalid CSRF token")
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
 
 	if err := r.ParseForm(); err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, "Invalid form submission")
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidForm)
 		return
 	}
 
@@ -227,7 +228,7 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 
 	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, "Failed to initialize form")
+		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
 		return
 	}
 
@@ -248,11 +249,11 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.verifyFormCSRF(r, nil) {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, "Invalid CSRF token")
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, "Invalid form submission")
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidForm)
 		return
 	}
 
@@ -315,17 +316,17 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, "Invalid CSRF token")
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		h.renderAccount(w, r, rl, sess, user, "Invalid form submission", "")
+		h.renderAccount(w, r, rl, sess, user, msg.InvalidForm, "")
 		return
 	}
 
 	sv, err := h.identitySvc.GetPublishedSchema(r.Context(), rl.ID)
 	if err != nil {
-		h.renderAccount(w, r, rl, sess, user, "Schema unavailable", "")
+		h.renderAccount(w, r, rl, sess, user, msg.SchemaUnavailable, "")
 		return
 	}
 
@@ -355,11 +356,11 @@ func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) 
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, "Invalid CSRF token")
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		h.renderAccount(w, r, rl, sess, user, "Invalid form submission", "")
+		h.renderAccount(w, r, rl, sess, user, msg.InvalidForm, "")
 		return
 	}
 
@@ -382,7 +383,7 @@ func (h *Handler) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, "Invalid CSRF token")
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
 	targetID, err := uuid.Parse(r.PathValue("session_id"))
@@ -401,7 +402,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, "Invalid CSRF token")
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
 	_ = h.authSvc.LogoutSession(r.Context(), sess)
@@ -555,6 +556,7 @@ type pageData struct {
 	RealmSlug               string
 	RealmName               string
 	PrimaryColor            template.CSS
+	ActionColor             template.CSS
 	BackgroundColor         template.CSS
 	LogoDataURI             template.URL
 	Wide                    bool
@@ -600,6 +602,7 @@ func (h *Handler) basePageData(rl realm.Realm, msg authweb.Messages, title strin
 		RealmSlug:       rl.Slug,
 		RealmName:       rl.DisplayName,
 		PrimaryColor:    safeHexCSS(rl.Theme.PrimaryColor),
+		ActionColor:     accessibleActionColor(rl.Theme.PrimaryColor),
 		BackgroundColor: safeHexCSS(rl.Theme.BackgroundColor),
 		LogoDataURI:     safeLogoDataURI(rl.Theme),
 		Wide:            wide,
@@ -753,6 +756,29 @@ func safeHexCSS(raw string) template.CSS {
 		return template.CSS(raw)
 	}
 	return ""
+}
+
+// accessibleActionColor keeps custom colors that meet AA against white text.
+func accessibleActionColor(raw string) template.CSS {
+	color := safeHexCSS(raw)
+	if color == "" {
+		return ""
+	}
+	var luminance float64
+	for i, weight := range []float64{0.2126, 0.7152, 0.0722} {
+		channel, _ := strconv.ParseUint(raw[1+2*i:3+2*i], 16, 8)
+		value := float64(channel) / 255
+		if value <= 0.04045 {
+			value /= 12.92
+		} else {
+			value = math.Pow((value+0.055)/1.055, 2.4)
+		}
+		luminance += weight * value
+	}
+	if 1.05/(luminance+0.05) < 4.5 {
+		return ""
+	}
+	return color
 }
 
 func safeLogoDataURI(t realm.Theme) template.URL {
