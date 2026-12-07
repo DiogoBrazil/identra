@@ -1,0 +1,252 @@
+package integration
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	zitadel "github.com/zitadel/oidc/v3/pkg/oidc"
+
+	"github.com/DiogoBrazil/identra/internal/audit"
+	"github.com/DiogoBrazil/identra/internal/auth"
+	"github.com/DiogoBrazil/identra/internal/client"
+	"github.com/DiogoBrazil/identra/internal/crypto"
+	"github.com/DiogoBrazil/identra/internal/oidc"
+	"github.com/DiogoBrazil/identra/internal/platform/database"
+	"github.com/DiogoBrazil/identra/internal/realm"
+)
+
+type codeTestRealms struct{ realm realm.Realm }
+
+func (r codeTestRealms) GetActiveBySlug(_ context.Context, slug string) (oidc.RealmInfo, error) {
+	if slug != r.realm.Slug {
+		return oidc.RealmInfo{}, realm.ErrRealmNotFound
+	}
+	return oidc.RealmInfo{ID: r.realm.ID, Slug: r.realm.Slug}, nil
+}
+
+func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, uuid.UUID, uuid.UUID, func(url.Values) *httptest.ResponseRecorder, url.Values) {
+	t.Helper()
+	appDSN := os.Getenv("IDENTRA_TEST_DATABASE_URL")
+	migratorDSN := os.Getenv("IDENTRA_TEST_MIGRATOR_DATABASE_URL")
+	if appDSN == "" || migratorDSN == "" {
+		t.Skip("both PostgreSQL integration DSNs are required")
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(stop)
+	if err := database.Migrate(ctx, migratorDSN); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := database.NewPool(ctx, appDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	cipher, err := crypto.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := audit.NewService(audit.NewPostgresRepository(pool))
+	realms := realm.NewService(realm.NewPostgresRepository(pool, events), cipher)
+	rl, err := realms.Create(ctx, nil, realm.CreateParams{Slug: "code-tx-" + uuid.NewString()[:8], DisplayName: "Code Transaction"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := client.NewService(client.NewPostgresRepository(pool, events))
+	const redirect = "https://app.example.test/callback"
+	registered, err := clients.Create(ctx, rl.ID, nil, client.CreateParams{
+		ClientID: "code-client", Name: "Code Client", ClientType: client.TypePublic, RedirectURIs: []string{redirect},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier-length-ok"
+	challenge := sha256.Sum256([]byte(verifier))
+	userID, sessionID, requestID := uuid.New(), uuid.New(), uuid.New()
+	if err := database.WithinRealmTx(ctx, pool, rl.ID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO users (id, realm_id) VALUES ($1, $2)`, userID, rl.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO user_sessions (id, realm_id, user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
+			VALUES ($1, $2, $3, $4, $5, NOW() + interval '10 minutes', NOW() + interval '5 minutes')`,
+			sessionID, rl.ID, userID, []byte(uuid.NewString()), []byte(uuid.NewString())); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO auth_requests (id, realm_id, client_ref_id, client_id, redirect_uri, code_challenge, code_challenge_method,
+			    scopes, response_type, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'S256', ARRAY['openid','offline_access'], 'code', NOW() + interval '5 minutes')`,
+			requestID, rl.ID, registered.Client.ID, registered.Client.ClientID, redirect, base64.RawURLEncoding.EncodeToString(challenge[:]))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo := oidc.NewPostgresRepository(pool, cipher, clients, events, nil)
+	session := auth.Session{ID: sessionID, RealmID: rl.ID, UserID: userID}
+	if err := repo.CompleteAuthRequest(ctx, rl.ID, requestID.String(), session, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CompleteAuthRequest(ctx, rl.ID, requestID.String(), session, true); err == nil {
+		t.Fatal("authorization request was completed twice")
+	}
+	if ok, err := repo.HasConsentedScopes(ctx, rl.ID, userID, registered.Client.ID, []string{"openid", "offline_access"}); err != nil || !ok {
+		t.Fatalf("completed request did not persist authorized consent: %v", err)
+	}
+	code := uuid.NewString()
+	if err := repo.SaveAuthCode(ctx, rl.ID, requestID.String(), code); err != nil {
+		t.Fatal(err)
+	}
+	server, err := oidc.NewMultiRealmHandler(oidc.ProviderConfig{
+		PublicBaseURL: "https://sso.example.test", Lookup: codeTestRealms{realm: rl}, Repository: repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestToken := func(form url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "https://sso.example.test/realms/"+rl.Slug+"/token", strings.NewReader(form.Encode())).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, req)
+		return response
+	}
+	form := url.Values{
+		"grant_type": {"authorization_code"}, "client_id": {registered.Client.ClientID},
+		"code": {code}, "code_verifier": {verifier}, "redirect_uri": {redirect},
+	}
+	observer, err := pgx.Connect(ctx, appDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = observer.Close(context.Background()) })
+	if _, err := observer.Exec(ctx, `SELECT set_config('identra.realm_id', $1, false)`, rl.ID.String()); err != nil {
+		t.Fatal(err)
+	}
+	return ctx, observer, registered.Client.ID, userID, sessionID, requestToken, form
+}
+
+func TestPostgreSQL19CodeExchangeCommitsWithSessionOrRollsBack(t *testing.T) {
+	ctx, observer, clientID, userID, sessionID, requestToken, form := newOAuthGrantFixture(t)
+	setKeyStatus := func(status string) {
+		t.Helper()
+		if _, err := observer.Exec(ctx, `UPDATE signing_keys SET status = $1`, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPersisted := func(wantTokens, wantPendingCodes int) {
+		t.Helper()
+		var access, refresh, pending, linked int
+		if err := observer.QueryRow(ctx, `
+				SELECT (SELECT count(*) FROM issued_access_tokens), (SELECT count(*) FROM refresh_tokens),
+				       (SELECT count(*) FROM authorization_codes WHERE consumed_at IS NULL),
+				       (SELECT count(*) FROM issued_access_tokens WHERE user_session_id = $1 AND client_ref_id = $2 AND user_id = $3) +
+				       (SELECT count(*) FROM refresh_tokens WHERE user_session_id = $1 AND client_ref_id = $2 AND user_id = $3)`,
+			sessionID, clientID, userID).Scan(&access, &refresh, &pending, &linked); err != nil {
+			t.Fatal(err)
+		}
+		if access != wantTokens || refresh != wantTokens || pending != wantPendingCodes || linked != 2*wantTokens {
+			t.Fatalf("unexpected committed grant state: access=%d refresh=%d pending=%d linked=%d", access, refresh, pending, linked)
+		}
+	}
+
+	setKeyStatus("revoked")
+	if status := requestToken(form).Code; status == http.StatusOK {
+		t.Fatal("token endpoint reported success without a signing key")
+	}
+	assertPersisted(0, 1)
+	setKeyStatus("active")
+	start, results := make(chan struct{}), make(chan int, 2)
+	for range 2 {
+		go func() {
+			<-start
+			results <- requestToken(form).Code
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if !(first == http.StatusOK && second == http.StatusBadRequest || second == http.StatusOK && first == http.StatusBadRequest) {
+		t.Fatalf("expected one successful grant and one rejected grant, got %d and %d", first, second)
+	}
+	assertPersisted(1, 0)
+}
+
+func TestPostgreSQL19RefreshReuseCommitsRevocationDespiteGrantError(t *testing.T) {
+	ctx, observer, _, _, _, requestToken, form := newOAuthGrantFixture(t)
+	parseRefresh := func(response *httptest.ResponseRecorder) string {
+		t.Helper()
+		var body zitadel.AccessTokenResponse
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.RefreshToken == "" {
+			t.Fatalf("expected a successful token exchange with a refresh token, got HTTP %d", response.Code)
+		}
+		return body.RefreshToken
+	}
+	firstRefresh := parseRefresh(requestToken(form))
+	refreshForm := url.Values{"grant_type": {"refresh_token"}, "client_id": {form.Get("client_id")}, "refresh_token": {firstRefresh}}
+	start, results := make(chan struct{}), make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() {
+			<-start
+			results <- requestToken(refreshForm)
+		}()
+	}
+	close(start)
+	var successor string
+	var denied int
+	for range 2 {
+		response := <-results
+		if response.Code == http.StatusOK {
+			successor = parseRefresh(response)
+			continue
+		}
+		var problem struct{ Error string }
+		if response.Code != http.StatusBadRequest || json.Unmarshal(response.Body.Bytes(), &problem) != nil || problem.Error != "invalid_grant" {
+			t.Fatalf("expected invalid_grant, got %d (%s)", response.Code, problem.Error)
+		}
+		denied++
+	}
+	if successor == "" || denied != 1 {
+		t.Fatalf("expected one rotation success and one rejection, got %d rejections", denied)
+	}
+	var refreshes, activeRefreshes, activeAccesses, events int
+	if err := observer.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM refresh_tokens),
+		       (SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL),
+		       (SELECT count(*) FROM issued_access_tokens WHERE revoked_at IS NULL),
+		       (SELECT count(*) FROM audit_events WHERE event_type = 'oidc.refresh_token.reuse_detected')`,
+	).Scan(&refreshes, &activeRefreshes, &activeAccesses, &events); err != nil {
+		t.Fatal(err)
+	}
+	if refreshes != 2 || activeRefreshes != 0 || activeAccesses != 0 || events != 1 {
+		t.Fatalf("unexpected state after reuse: refreshes=%d active refreshes=%d active accesses=%d events=%d", refreshes, activeRefreshes, activeAccesses, events)
+	}
+	refreshForm.Set("refresh_token", successor)
+	if res := requestToken(refreshForm); res.Code != http.StatusBadRequest {
+		t.Fatalf("revoked successor returned %d", res.Code)
+	}
+}
+
+func TestPostgreSQL19AuthorizationCodeRespectsCurrentMFAPolicy(t *testing.T) {
+	ctx, observer, _, _, _, requestToken, form := newOAuthGrantFixture(t)
+	if _, err := observer.Exec(ctx, `
+		UPDATE realms SET settings = jsonb_set(settings, '{mfa_policy}', '"required"')
+		WHERE id = current_setting('identra.realm_id')::uuid`); err != nil {
+		t.Fatal(err)
+	}
+	if status := requestToken(form).Code; status != http.StatusBadRequest {
+		t.Fatalf("token endpoint did not reject a code bound to a password-only session: HTTP %d", status)
+	}
+	var issued int
+	if err := observer.QueryRow(ctx, `SELECT count(*) FROM issued_access_tokens`).Scan(&issued); err != nil || issued != 0 {
+		t.Fatalf("password-only grant had persisted effects: tokens=%d err=%v", issued, err)
+	}
+}

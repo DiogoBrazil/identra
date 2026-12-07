@@ -1,0 +1,556 @@
+<script lang="ts">
+  import { createRealm, disableRealm, updateRealm } from '../api';
+  import { formatDateTime } from '../format';
+  import type { Realm, SessionActor } from '../types';
+  import Alert from './ui/Alert.svelte';
+  import Badge from './ui/Badge.svelte';
+  import CopyButton from './ui/CopyButton.svelte';
+  import EmptyState from './ui/EmptyState.svelte';
+  import Icon from './ui/Icon.svelte';
+  import Modal from './ui/Modal.svelte';
+  import PageHeader from './ui/PageHeader.svelte';
+  import StatStrip from './ui/StatStrip.svelte';
+
+  interface Props {
+    actor: SessionActor;
+    realms: Realm[];
+    selectedRealmID: string;
+    onSelectRealm: (id: string) => void;
+    onChanged: () => Promise<void>;
+  }
+
+  let { actor, realms, selectedRealmID, onSelectRealm, onChanged }: Props = $props();
+
+  let createModal: Modal | undefined = $state();
+  let editModal: Modal | undefined = $state();
+  let disableModal: Modal | undefined = $state();
+
+  let searchQuery = $state('');
+  let busy = $state(false);
+  let feedback = $state('');
+  let errorMsg = $state('');
+
+  // Create form state
+  let newSlug = $state('');
+  let newDisplayName = $state('');
+  let newSelfReg = $state(false);
+  let newMfaPolicy = $state<'optional' | 'required'>('optional');
+  let newMinPwLen = $state(15);
+
+  // Edit form state
+  let editing: Realm | null = $state(null);
+  let editDisplayName = $state('');
+  let editSelfReg = $state(false);
+  let editMfaPolicy = $state<'optional' | 'required'>('optional');
+  let editMinPwLen = $state(15);
+  let editPrimaryColor = $state('#0d5c63');
+  let editDefaultLocale = $state<'pt-BR' | 'en'>('pt-BR');
+
+  // Disable target
+  let disabling: Realm | null = $state(null);
+
+  const filteredRealms = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return realms;
+    return realms.filter(
+      (r) =>
+        r.slug.toLowerCase().includes(q) ||
+        r.display_name.toLowerCase().includes(q)
+    );
+  });
+
+  const stats = $derived([
+    {
+      label: 'Realms cadastrados',
+      value: realms.length,
+      meta: 'Ambientes isolados'
+    },
+    {
+      label: 'Realms ativos',
+      value: realms.filter((r) => r.status === 'active').length,
+      meta: `${realms.filter((r) => r.status !== 'active').length} desativado(s)`
+    },
+    {
+      label: 'MFA obrigatório',
+      value: realms.filter((r) => r.settings.mfa_policy === 'required').length,
+      meta: 'Política estrita ativa'
+    },
+    {
+      label: 'Autocadastro',
+      value: realms.filter((r) => r.settings.self_registration_enabled).length,
+      meta: 'Com registro público'
+    }
+  ]);
+
+  function openCreate() {
+    errorMsg = '';
+    newSlug = '';
+    newDisplayName = '';
+    newSelfReg = false;
+    newMfaPolicy = 'optional';
+    newMinPwLen = 15;
+    createModal?.open();
+  }
+
+  function openEdit(r: Realm) {
+    errorMsg = '';
+    editing = r;
+    editDisplayName = r.display_name;
+    editSelfReg = r.settings.self_registration_enabled;
+    editMfaPolicy = r.settings.mfa_policy || 'optional';
+    editMinPwLen = r.settings.password_min_length || 15;
+    editPrimaryColor = r.theme?.primary_color || '#0d5c63';
+    editDefaultLocale = (r.theme?.default_locale as 'pt-BR' | 'en') || 'pt-BR';
+    editModal?.open();
+  }
+
+  function openDisable(r: Realm) {
+    errorMsg = '';
+    disabling = r;
+    disableModal?.open();
+  }
+
+  async function submitCreate(e: SubmitEvent) {
+    e.preventDefault();
+    busy = true;
+    errorMsg = '';
+    try {
+      const created = await createRealm({
+        slug: newSlug.trim(),
+        display_name: newDisplayName.trim(),
+        settings: {
+          self_registration_enabled: newSelfReg,
+          mfa_policy: newMfaPolicy,
+          password_min_length: newMinPwLen,
+          session_ttl_seconds: 86400,
+          session_idle_seconds: 7200
+        }
+      });
+      createModal?.close();
+      feedback = `Realm "${created.slug}" criado e selecionado como ambiente ativo.`;
+      onSelectRealm(created.id);
+      await onChanged();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível criar o realm.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitEdit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    busy = true;
+    errorMsg = '';
+    try {
+      await updateRealm(editing.id, editing.version, {
+        display_name: editDisplayName.trim(),
+        settings: {
+          ...editing.settings,
+          self_registration_enabled: editSelfReg,
+          mfa_policy: editMfaPolicy,
+          password_min_length: editMinPwLen
+        },
+        theme: {
+          ...editing.theme,
+          primary_color: editPrimaryColor,
+          default_locale: editDefaultLocale
+        }
+      });
+      editModal?.close();
+      feedback = `Configurações do realm "${editing.slug}" atualizadas.`;
+      await onChanged();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível atualizar o realm.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function confirmDisable() {
+    if (!disabling) return;
+    busy = true;
+    errorMsg = '';
+    try {
+      await disableRealm(disabling.id, disabling.version);
+      disableModal?.close();
+      feedback = `Realm "${disabling.slug}" desativado.`;
+      await onChanged();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível desativar o realm.';
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="space-y-5">
+  <PageHeader
+    headingId="realms-heading"
+    title="Realms"
+    description="Ambientes isolados de identidade com emissores OIDC, chaves criptográficas, políticas de sessão e esquemas de usuários próprios."
+  >
+    {#snippet actions()}
+      {#if actor.is_global_admin}
+        <button type="button" onclick={openCreate} class="btn btn-primary">
+          <Icon name="plus" size={16} />
+          <span>Novo realm</span>
+        </button>
+      {/if}
+    {/snippet}
+  </PageHeader>
+
+  <StatStrip items={stats} />
+
+  {#if feedback}
+    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
+  {/if}
+
+  <!-- Toolbar -->
+  {#if realms.length > 0}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="relative w-full sm:max-w-xs">
+        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+          <Icon name="search" size={15} />
+        </span>
+        <input
+          type="search"
+          aria-label="Filtrar realms"
+          placeholder="Buscar por slug ou nome…"
+          bind:value={searchQuery}
+          class="input-field pl-9"
+        />
+      </div>
+      <p class="text-xs text-[#656b75] tabular-nums">
+        Exibindo <strong class="text-[#141619]">{filteredRealms.length}</strong> de {realms.length}
+      </p>
+    </div>
+  {/if}
+
+  <!-- Table / Empty State -->
+  {#if realms.length === 0}
+    <div class="surface-card">
+      <EmptyState
+        icon="layers"
+        title="Nenhum realm cadastrado"
+        description="Crie o primeiro realm para inicializar emissores OIDC, chaves ES256 e gerenciamento de identidades."
+      >
+        {#snippet action()}
+          {#if actor.is_global_admin}
+            <button type="button" onclick={openCreate} class="btn btn-primary btn-sm">
+              <Icon name="plus" size={15} />
+              <span>Criar primeiro realm</span>
+            </button>
+          {/if}
+        {/snippet}
+      </EmptyState>
+    </div>
+  {:else if filteredRealms.length === 0}
+    <div class="surface-card">
+      <EmptyState
+        icon="search"
+        title="Nenhum realm corresponde à busca"
+        description={`Não encontramos realms contendo "${searchQuery}".`}
+      >
+        {#snippet action()}
+          <button type="button" onclick={() => { searchQuery = ''; }} class="btn btn-secondary btn-sm">
+            Limpar busca
+          </button>
+        {/snippet}
+      </EmptyState>
+    </div>
+  {:else}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper">
+      <table class="responsive-table">
+        <caption class="visually-hidden">Realms configurados no Identra</caption>
+        <thead>
+          <tr>
+            <th scope="col">Realm / Slug</th>
+            <th scope="col">Status</th>
+            <th scope="col">MFA</th>
+            <th scope="col">Autocadastro</th>
+            <th scope="col">Atualizado</th>
+            <th scope="col" class="text-right">Ações</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each filteredRealms as realmItem (realmItem.id)}
+            <tr class:is-selected={realmItem.id === selectedRealmID}>
+              <th scope="row">
+                <div class="flex flex-col gap-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onclick={() => onSelectRealm(realmItem.id)}
+                      class="text-left font-semibold text-[#141619] hover:text-[#0d5c63] hover:underline underline-offset-2 cursor-pointer"
+                    >
+                      {realmItem.display_name}
+                    </button>
+                    {#if realmItem.id === selectedRealmID}
+                      <Badge tone="brand" label="Selecionado" />
+                    {/if}
+                  </div>
+                  <div class="flex items-center gap-1 text-xs text-[#656b75]">
+                    <span class="code-pill">{realmItem.slug}</span>
+                    <CopyButton value={realmItem.slug} label="Copiar slug do realm" />
+                    <span class="font-mono text-[11px] text-[#7c8491] ml-1 tabular-nums">v{realmItem.version}</span>
+                  </div>
+                </div>
+              </th>
+              <td data-label="Status">
+                <Badge
+                  tone={realmItem.status === 'active' ? 'success' : 'neutral'}
+                  dot
+                  label={realmItem.status === 'active' ? 'Ativo' : 'Desativado'}
+                />
+              </td>
+              <td data-label="MFA">
+                <Badge
+                  tone={realmItem.settings.mfa_policy === 'required' ? 'brand' : 'neutral'}
+                  icon={realmItem.settings.mfa_policy === 'required' ? 'shield' : undefined}
+                  label={realmItem.settings.mfa_policy === 'required' ? 'Obrigatória' : 'Opcional'}
+                />
+              </td>
+              <td data-label="Autocadastro">
+                <span class="text-xs font-medium text-[#4a4f57]">
+                  {realmItem.settings.self_registration_enabled ? 'Ativado' : 'Desativado'}
+                </span>
+              </td>
+              <td data-label="Atualizado" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={realmItem.updated_at}>
+                {formatDateTime(realmItem.updated_at)}
+              </td>
+              <td data-label="Ações" class="whitespace-nowrap">
+                <div class="flex flex-wrap sm:flex-nowrap items-center sm:justify-end gap-1.5">
+                  {#if realmItem.id !== selectedRealmID}
+                    <button
+                      type="button"
+                      onclick={() => onSelectRealm(realmItem.id)}
+                      class="btn btn-secondary btn-sm"
+                    >
+                      Selecionar
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    onclick={() => openEdit(realmItem)}
+                    class="btn btn-secondary btn-sm"
+                  >
+                    <Icon name="edit" size={13} />
+                    <span>Editar</span>
+                  </button>
+                  {#if actor.is_global_admin && realmItem.status === 'active'}
+                    <button
+                      type="button"
+                      onclick={() => openDisable(realmItem)}
+                      class="btn btn-danger-outline btn-sm"
+                    >
+                      <Icon name="ban" size={13} />
+                      <span>Desativar</span>
+                    </button>
+                  {/if}
+                </div>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
+</div>
+
+<!-- Create Realm Modal -->
+<Modal
+  bind:this={createModal}
+  title="Criar novo realm"
+  subtitle="O slug define a rota do emissor OIDC e não pode ser alterado após a criação."
+  titleId="create-realm-title"
+>
+  {#if errorMsg}
+    <div class="mb-4"><Alert tone="error" message={errorMsg} /></div>
+  {/if}
+  <form id="create-realm-form" onsubmit={submitCreate} class="space-y-4">
+    <div>
+      <label for="new-realm-slug" class="field-label">Slug do realm</label>
+      <span class="field-hint">De 3 a 63 caracteres: letras minúsculas, números e hífens. Ex.: acme-corp.</span>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        id="new-realm-slug"
+        type="text"
+        required
+        autofocus
+        placeholder="acme-corp"
+        pattern="^[a-z0-9][a-z0-9-]{'{1,61}'}[a-z0-9]$"
+        bind:value={newSlug}
+        class="form-control input-field font-mono"
+      />
+      <div class="error-msg">Use de 3 a 63 caracteres entre letras minúsculas, números e hífens.</div>
+    </div>
+
+    <div>
+      <label for="new-realm-name" class="field-label">Nome de exibição</label>
+      <input
+        id="new-realm-name"
+        type="text"
+        required
+        placeholder="Acme Corporation"
+        bind:value={newDisplayName}
+        class="form-control input-field"
+      />
+      <div class="error-msg">Informe o nome de exibição do realm.</div>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+      <div>
+        <label for="new-realm-mfa" class="field-label">Política de MFA</label>
+        <select id="new-realm-mfa" bind:value={newMfaPolicy} class="select-field">
+          <option value="optional">Opcional</option>
+          <option value="required">Obrigatória</option>
+        </select>
+      </div>
+      <div>
+        <label for="new-realm-pwlen" class="field-label">Tamanho mínimo da senha</label>
+        <input
+          id="new-realm-pwlen"
+          type="number"
+          min="8"
+          max="128"
+          bind:value={newMinPwLen}
+          class="input-field tabular-nums"
+        />
+      </div>
+    </div>
+
+    <label class="check-option">
+      <input type="checkbox" bind:checked={newSelfReg} />
+      <span>Permitir autocadastro de novos usuários</span>
+    </label>
+  </form>
+
+  {#snippet footer()}
+    <button type="button" onclick={() => createModal?.close()} class="btn btn-secondary">
+      Cancelar
+    </button>
+    <button type="submit" form="create-realm-form" disabled={busy} class="btn btn-primary">
+      {busy ? 'Criando…' : 'Criar realm'}
+    </button>
+  {/snippet}
+</Modal>
+
+<!-- Edit Realm Modal -->
+<Modal
+  bind:this={editModal}
+  title={`Editar realm ${editing?.slug ?? ''}`}
+  subtitle="Ajuste políticas de autenticação, idioma padrão e cor da página de login do realm."
+  titleId="edit-realm-title"
+>
+  {#if errorMsg}
+    <div class="mb-4"><Alert tone="error" message={errorMsg} /></div>
+  {/if}
+  <form id="edit-realm-form" onsubmit={submitEdit} class="space-y-4">
+    <div>
+      <label for="edit-realm-name" class="field-label">Nome de exibição</label>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        id="edit-realm-name"
+        type="text"
+        required
+        autofocus
+        bind:value={editDisplayName}
+        class="form-control input-field"
+      />
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+      <div>
+        <label for="edit-realm-mfa" class="field-label">Política de MFA</label>
+        <select id="edit-realm-mfa" bind:value={editMfaPolicy} class="select-field">
+          <option value="optional">Opcional</option>
+          <option value="required">Obrigatória</option>
+        </select>
+      </div>
+      <div>
+        <label for="edit-realm-pwlen" class="field-label">Tamanho mínimo da senha</label>
+        <input
+          id="edit-realm-pwlen"
+          type="number"
+          min="8"
+          max="128"
+          bind:value={editMinPwLen}
+          class="input-field tabular-nums"
+        />
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+      <div>
+        <label for="edit-realm-color" class="field-label">Cor principal da marca</label>
+        <div class="flex items-center gap-2">
+          <input
+            type="color"
+            aria-label="Selecionar cor principal"
+            bind:value={editPrimaryColor}
+            class="color-swatch-input"
+          />
+          <input
+            id="edit-realm-color"
+            type="text"
+            pattern="^#[0-9a-fA-F]{'{6}'}$"
+            bind:value={editPrimaryColor}
+            class="form-control input-field font-mono"
+          />
+        </div>
+        <div class="error-msg">Informe uma cor hexadecimal válida (ex.: #0d5c63).</div>
+      </div>
+
+      <div>
+        <label for="edit-realm-locale" class="field-label">Idioma padrão</label>
+        <select id="edit-realm-locale" bind:value={editDefaultLocale} class="select-field">
+          <option value="pt-BR">Português (Brasil)</option>
+          <option value="en">Inglês (EN)</option>
+        </select>
+      </div>
+    </div>
+
+    <label class="check-option">
+      <input type="checkbox" bind:checked={editSelfReg} />
+      <span>Permitir autocadastro de novos usuários</span>
+    </label>
+  </form>
+
+  {#snippet footer()}
+    <button type="button" onclick={() => editModal?.close()} class="btn btn-secondary">
+      Cancelar
+    </button>
+    <button type="submit" form="edit-realm-form" disabled={busy} class="btn btn-primary">
+      {busy ? 'Salvando…' : 'Salvar alterações'}
+    </button>
+  {/snippet}
+</Modal>
+
+<!-- Disable Realm Confirmation Modal -->
+<Modal
+  bind:this={disableModal}
+  title={`Desativar realm "${disabling?.slug ?? ''}"?`}
+  titleId="disable-realm-title"
+>
+  {#if errorMsg}
+    <div class="mb-4"><Alert tone="error" message={errorMsg} /></div>
+  {/if}
+  <Alert
+    tone="warning"
+    title="Impacto imediato no ambiente"
+    message="Desativar este realm bloqueia imediatamente a descoberta OIDC, o login de usuários finais e a emissão de novos tokens."
+  />
+
+  {#snippet footer()}
+    <!-- svelte-ignore a11y_autofocus -->
+    <button type="button" autofocus onclick={() => disableModal?.close()} class="btn btn-secondary">
+      Cancelar
+    </button>
+    <button type="button" disabled={busy} onclick={confirmDisable} class="btn btn-danger">
+      <Icon name="ban" size={15} />
+      <span>{busy ? 'Desativando…' : 'Confirmar desativação'}</span>
+    </button>
+  {/snippet}
+</Modal>

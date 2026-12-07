@@ -1,0 +1,262 @@
+package config
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// Environment names recognized by Identra.
+const (
+	EnvDevelopment = "development"
+	EnvTest        = "test"
+	EnvProduction  = "production"
+)
+
+// Config holds the runtime configuration for Identra.
+type Config struct {
+	Env                 string
+	HTTPAddr            string
+	MetricsAddr         string
+	PublicBaseURL       string
+	PublicBaseParsedURL *url.URL
+	AdminBaseURL        string
+	AdminBaseParsedURL  *url.URL
+	DatabaseURL         string
+	MigratorDatabaseURL string
+	MasterKey           []byte
+	CookieSecure        bool
+	TrustedProxies      []netip.Prefix
+	LogFormat           string
+	LogLevel            string
+}
+
+// LoadFromEnv loads configuration from environment variables and *_FILE secret paths,
+// applying safe defaults and fail-fast validation.
+func LoadFromEnv() (*Config, error) {
+	return Load(os.LookupEnv, os.ReadFile)
+}
+
+// Load allows deterministic testing of configuration loading and secret file reading.
+func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, error)) (*Config, error) {
+	getEnvOrFile := func(key string) (string, error) {
+		if filePath, ok := lookupEnv(key + "_FILE"); ok && strings.TrimSpace(filePath) != "" {
+			data, err := readFile(strings.TrimSpace(filePath))
+			if err != nil {
+				return "", fmt.Errorf("read %s_FILE: %w", key, err)
+			}
+			return strings.TrimSpace(string(data)), nil
+		}
+		val, _ := lookupEnv(key)
+		return strings.TrimSpace(val), nil
+	}
+
+	envName, ok := lookupEnv("ENV")
+	if !ok || strings.TrimSpace(envName) == "" {
+		envName = EnvDevelopment
+	} else {
+		envName = strings.ToLower(strings.TrimSpace(envName))
+	}
+
+	httpAddr, _ := lookupEnv("HTTP_ADDR")
+	httpAddr = strings.TrimSpace(httpAddr)
+	if httpAddr == "" {
+		httpAddr = ":8080"
+	}
+
+	metricsAddr, _ := lookupEnv("METRICS_ADDR")
+	metricsAddr = strings.TrimSpace(metricsAddr)
+
+	publicBaseURL, _ := lookupEnv("PUBLIC_BASE_URL")
+	publicBaseURL = strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
+	adminBaseURL, _ := lookupEnv("ADMIN_BASE_URL")
+	adminBaseURL = strings.TrimRight(strings.TrimSpace(adminBaseURL), "/")
+
+	dbURL, err := getEnvOrFile("DATABASE_URL")
+	if err != nil {
+		return nil, err
+	}
+	migratorURL, err := getEnvOrFile("MIGRATOR_DATABASE_URL")
+	if err != nil {
+		return nil, err
+	}
+	masterKeyRaw, err := getEnvOrFile("MASTER_KEY")
+	if err != nil {
+		return nil, err
+	}
+
+	cookieSecure := envName == EnvProduction
+	if rawCookieSecure, ok := lookupEnv("COOKIE_SECURE"); ok && strings.TrimSpace(rawCookieSecure) != "" {
+		parsed, err := strconv.ParseBool(strings.TrimSpace(rawCookieSecure))
+		if err != nil {
+			return nil, fmt.Errorf("invalid COOKIE_SECURE value %q: %w", rawCookieSecure, err)
+		}
+		cookieSecure = parsed
+	}
+
+	rawProxies, _ := lookupEnv("TRUSTED_PROXIES")
+	trustedProxies, err := parseTrustedProxies(rawProxies)
+	if err != nil {
+		return nil, err
+	}
+
+	logFormat, _ := lookupEnv("LOG_FORMAT")
+	logFormat = strings.ToLower(strings.TrimSpace(logFormat))
+	if logFormat == "" {
+		if envName == EnvProduction {
+			logFormat = "json"
+		} else {
+			logFormat = "text"
+		}
+	}
+
+	logLevel, _ := lookupEnv("LOG_LEVEL")
+	logLevel = strings.ToLower(strings.TrimSpace(logLevel))
+	if logLevel == "" {
+		logLevel = "info"
+	}
+
+	var masterKey []byte
+	if masterKeyRaw != "" {
+		masterKey, err = DecodeMasterKey(masterKeyRaw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MASTER_KEY: %w", err)
+		}
+	}
+
+	cfg := &Config{
+		Env:                 envName,
+		HTTPAddr:            httpAddr,
+		MetricsAddr:         metricsAddr,
+		PublicBaseURL:       publicBaseURL,
+		AdminBaseURL:        adminBaseURL,
+		DatabaseURL:         dbURL,
+		MigratorDatabaseURL: migratorURL,
+		MasterKey:           masterKey,
+		CookieSecure:        cookieSecure,
+		TrustedProxies:      trustedProxies,
+		LogFormat:           logFormat,
+		LogLevel:            logLevel,
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// Validate enforces fail-fast invariants on loaded configuration.
+func (c *Config) Validate() error {
+	switch c.Env {
+	case EnvDevelopment, EnvTest, EnvProduction:
+	default:
+		return fmt.Errorf("invalid ENV %q: must be development, test, or production", c.Env)
+	}
+
+	if c.PublicBaseURL == "" {
+		return errors.New("PUBLIC_BASE_URL is required")
+	}
+	parsedURL, err := url.Parse(c.PublicBaseURL)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Hostname() == "" || parsedURL.User != nil {
+		return fmt.Errorf("invalid PUBLIC_BASE_URL %q", c.PublicBaseURL)
+	}
+	if parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
+		return errors.New("PUBLIC_BASE_URL must not contain query parameters or fragments")
+	}
+	c.PublicBaseParsedURL = parsedURL
+	if c.AdminBaseURL != "" {
+		adminURL, err := url.Parse(c.AdminBaseURL)
+		if err != nil || (adminURL.Scheme != "http" && adminURL.Scheme != "https") || adminURL.Hostname() == "" || adminURL.User != nil ||
+			adminURL.Path != "" || adminURL.RawQuery != "" || adminURL.ForceQuery || adminURL.Fragment != "" {
+			return errors.New("ADMIN_BASE_URL must be an HTTP origin")
+		}
+		if strings.EqualFold(strings.TrimSuffix(adminURL.Hostname(), "."), strings.TrimSuffix(parsedURL.Hostname(), ".")) {
+			return errors.New("ADMIN_BASE_URL must use a hostname distinct from PUBLIC_BASE_URL")
+		}
+		c.AdminBaseParsedURL = adminURL
+	}
+
+	if c.DatabaseURL == "" {
+		return errors.New("DATABASE_URL is required")
+	}
+
+	if len(c.MasterKey) < 32 {
+		return fmt.Errorf("MASTER_KEY must decode to at least 32 bytes (got %d)", len(c.MasterKey))
+	}
+
+	switch c.LogFormat {
+	case "text", "json":
+	default:
+		return fmt.Errorf("invalid LOG_FORMAT %q: must be text or json", c.LogFormat)
+	}
+
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("invalid LOG_LEVEL %q: must be debug, info, warn, or error", c.LogLevel)
+	}
+
+	if c.Env == EnvProduction {
+		if parsedURL.Scheme != "https" {
+			return errors.New("PUBLIC_BASE_URL must use https:// in production")
+		}
+		if !c.CookieSecure {
+			return errors.New("COOKIE_SECURE must be true in production")
+		}
+		if c.AdminBaseParsedURL == nil || c.AdminBaseParsedURL.Scheme != "https" {
+			return errors.New("ADMIN_BASE_URL must be an HTTPS origin in production")
+		}
+	}
+
+	return nil
+}
+
+// DecodeMasterKey parses a >= 32-byte Master Key from base64 or hex encoding.
+func DecodeMasterKey(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if b, err := base64.StdEncoding.DecodeString(raw); err == nil && len(b) >= 32 {
+		return b, nil
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(raw); err == nil && len(b) >= 32 {
+		return b, nil
+	}
+	if b, err := hex.DecodeString(raw); err == nil && len(b) >= 32 {
+		return b, nil
+	}
+	return nil, errors.New("must be base64 or hex encoding at least 32 bytes")
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if strings.Contains(p, "/") {
+			prefix, err := netip.ParsePrefix(p)
+			if err != nil {
+				return nil, fmt.Errorf("invalid TRUSTED_PROXIES CIDR %q: %w", p, err)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+		} else {
+			addr, err := netip.ParseAddr(p)
+			if err != nil {
+				return nil, fmt.Errorf("invalid TRUSTED_PROXIES IP %q: %w", p, err)
+			}
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return prefixes, nil
+}

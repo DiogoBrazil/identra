@@ -1,0 +1,54 @@
+{{define "content"}}
+<h1>{{.Msg.RegisterTitle}}</h1>
+<p class="subtitle">{{.Msg.SignInSubtitle}}</p>
+
+{{if .Error}}
+<div class="alert alert-error" role="alert">
+  <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
+    <path d="M12 9.5v4"/>
+    <circle cx="12" cy="16.8" r="0.6" fill="currentColor"/>
+  </svg>
+  <span>{{.Error}}</span>
+</div>
+{{end}}
+
+<form method="post" action="/realms/{{.RealmSlug}}/register">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+
+  {{range .Fields}}
+  <div class="field">
+    {{if eq .InputType "checkbox"}}
+    <div class="checkbox-row">
+      <input id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}} type="checkbox" value="true" {{if .BoolValue}}checked{{end}}>
+      <label for="attr_{{.Name}}">{{.Label}}</label>
+    </div>
+    {{else if eq .InputType "select"}}
+    <label for="attr_{{.Name}}">{{.Label}}{{if .Required}}<span class="required-mark" aria-hidden="true">*</span>{{end}}</label>
+    <select id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}} {{if .Required}}required{{end}}>
+      <option value="">--</option>
+      {{$cur := .Value}}
+      {{range .Options}}
+      <option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+    {{else}}
+    <label for="attr_{{.Name}}">{{.Label}}{{if .Required}}<span class="required-mark" aria-hidden="true">*</span>{{end}}</label>
+    <input id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}} type="{{.InputType}}" value="{{.Value}}" {{if .Required}}required{{end}} {{if .Autocomplete}}autocomplete="{{.Autocomplete}}"{{end}}>
+    {{end}}
+    {{if .Description}}<span class="hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
+  </div>
+  {{end}}
+
+  <div class="field">
+    <label for="password">{{.Msg.PasswordLabel}}<span class="required-mark" aria-hidden="true">*</span></label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" required>
+  </div>
+
+  <button class="btn" type="submit">{{.Msg.RegisterButton}}</button>
+</form>
+
+<div class="footer-link">
+  {{.Msg.HaveAccountPrompt}} <a href="/realms/{{.RealmSlug}}/login">{{.Msg.SignInLink}}</a>
+</div>
+{{end}}

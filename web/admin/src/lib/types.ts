@@ -1,0 +1,177 @@
+export interface ProblemDetail {
+  type: string;
+  title: string;
+  status: number;
+  detail?: string;
+  instance?: string;
+}
+
+export interface SessionActor {
+  session_id: string;
+  admin_id: string;
+  email: string;
+  is_global_admin: boolean;
+  realm_ids?: string[];
+  mfa_verified: boolean;
+}
+
+export interface LoginResponse {
+  actor: SessionActor;
+  csrf_token: string;
+}
+
+export interface RealmSettings {
+  self_registration_enabled: boolean;
+  mfa_policy: 'optional' | 'required';
+  password_min_length: number;
+  session_ttl_seconds: number;
+  session_idle_seconds: number;
+}
+
+export interface RealmTheme {
+  primary_color?: string;
+  background_color?: string;
+  default_locale?: 'pt-BR' | 'en' | '';
+  logo_mime?: 'image/png' | 'image/webp' | '';
+  logo_base64?: string;
+}
+
+export interface Realm {
+  id: string;
+  slug: string;
+  display_name: string;
+  status: 'active' | 'disabled';
+  settings: RealmSettings;
+  theme: RealmTheme;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AttributeValidation {
+  min_length?: number;
+  max_length?: number;
+  min?: number;
+  max?: number;
+  pattern?: string;
+  enum_options?: string[];
+  array_item_type?: string;
+  max_items?: number;
+  case_sensitive?: boolean;
+}
+
+export interface AttributeDefinition {
+  id?: string;
+  name: string;
+  label: string;
+  description?: string;
+  type: 'string' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime' | 'email' | 'phone' | 'cpf' | 'enum' | 'array';
+  required: boolean;
+  unique: boolean;
+  searchable: boolean;
+  login_identifier: boolean;
+  editable_by_user: boolean;
+  visible_to_user: boolean;
+  sensitive: boolean;
+  verification_required: boolean;
+  validation?: AttributeValidation;
+  default_value?: unknown;
+  display_order: number;
+}
+
+export interface SchemaDefinition {
+  attributes: AttributeDefinition[];
+}
+
+export interface SchemaVersion {
+  id: string;
+  realm_id: string;
+  version_number: number;
+  status: 'draft' | 'published' | 'archived';
+  definition: SchemaDefinition;
+  json_schema: Record<string, unknown>;
+  created_at: string;
+  published_at?: string;
+}
+
+export interface SchemaImpactReport {
+  added_attributes?: string[];
+  removed_attribute_ids?: string[];
+  newly_required_ids?: string[];
+  newly_unique_ids?: string[];
+  newly_login_identifier_ids?: string[];
+  affected_users_count: number;
+}
+
+export interface User {
+  id: string;
+  realm_id: string;
+  enabled: boolean;
+  locked_until?: string;
+  attributes: Record<string, unknown>;
+  schema_version: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClaimMapping {
+  source_attribute: string;
+  target_claim: string;
+  required_scope: string;
+}
+
+export interface ClientSettings {
+  access_token_ttl_seconds: number;
+  id_token_ttl_seconds: number;
+  refresh_token_ttl_seconds: number;
+  require_consent: boolean;
+  claim_mappings?: ClaimMapping[];
+}
+
+export interface Client {
+  id: string;
+  realm_id: string;
+  client_id: string;
+  name: string;
+  description?: string;
+  client_type: 'public' | 'confidential';
+  status: 'active' | 'disabled';
+  redirect_uris: string[];
+  post_logout_redirect_uris: string[];
+  allowed_origins: string[];
+  audiences: string[];
+  allowed_scopes: string[];
+  default_scopes: string[];
+  backchannel_logout_uri?: string;
+  settings: ClientSettings;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RealmKeyMetadata {
+  id: string;
+  realm_id: string;
+  kid: string;
+  algorithm: 'ES256' | 'RS256';
+  status: 'active' | 'verify_only' | 'revoked';
+  public_jwk: Record<string, unknown>;
+  key_version: number;
+  expires_at?: string;
+  created_at: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  realm_id?: string;
+  event_type: string;
+  actor_type: string;
+  actor_id?: string;
+  resource_type: string;
+  resource_id?: string;
+  outcome: 'success' | 'failure' | 'denied';
+  correlation_id?: string;
+  metadata?: Record<string, unknown>;
+  occurred_at: string;
+}

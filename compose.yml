@@ -1,0 +1,70 @@
+services:
+  postgres:
+    image: postgres:19-alpine
+    container_name: identra-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-identra}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_dev_password}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./deploy/postgres/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-identra}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: identra-migrate
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ENV: development
+      MIGRATOR_DATABASE_URL: ${MIGRATOR_DATABASE_URL_DOCKER:-postgres://identra_migrator:identra_migrator_dev_password@postgres:5432/identra?sslmode=disable}
+    restart: "no"
+
+  identra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: identra-app
+    command: ["serve"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:18080:18080"
+      - "127.0.0.1:9090:9090"
+    environment:
+      ENV: ${ENV:-development}
+      HTTP_ADDR: ":18080"
+      METRICS_ADDR: ":9090"
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:18080}
+      DATABASE_URL: ${DATABASE_URL_DOCKER:-postgres://identra_app:identra_app_dev_password@postgres:5432/identra?sslmode=disable}
+      MASTER_KEY: ${MASTER_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32,::1/128}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    healthcheck:
+      test: ["CMD", "/identra", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  pgdata:

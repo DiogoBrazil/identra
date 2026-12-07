@@ -1,0 +1,103 @@
+services:
+  postgres:
+    image: postgres:19-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-identra}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_superuser_password
+    secrets:
+      - pg_superuser_password
+      - identra_app_password
+      - identra_migrator_password
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./deploy/postgres/init-production-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-identra}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  migrate:
+    image: ghcr.io/diogobrazil/identra:${IDENTRA_VERSION:-1.0.0}
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ENV: production
+      DATABASE_URL_FILE: /run/secrets/identra_migrator_dsn
+    secrets:
+      - identra_migrator_dsn
+    networks:
+      - internal
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  identra:
+    image: ghcr.io/diogobrazil/identra:${IDENTRA_VERSION:-1.0.0}
+    command: ["serve"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      ENV: production
+      HTTP_ADDR: ":8080"
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:?ADMIN_BASE_URL is required}
+      COOKIE_SECURE: "true"
+      LOG_FORMAT: json
+      DATABASE_URL_FILE: /run/secrets/identra_app_dsn
+      MASTER_KEY_FILE: /run/secrets/identra_master_key
+    secrets:
+      - identra_app_dsn
+      - identra_master_key
+    networks:
+      - internal
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/identra", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  pgdata:
+
+secrets:
+  pg_superuser_password:
+    file: ./secrets/pg_superuser_password.txt
+  identra_app_password:
+    file: ./secrets/identra_app_password.txt
+  identra_migrator_password:
+    file: ./secrets/identra_migrator_password.txt
+  identra_migrator_dsn:
+    file: ./secrets/identra_migrator_dsn.txt
+  identra_app_dsn:
+    file: ./secrets/identra_app_dsn.txt
+  identra_master_key:
+    file: ./secrets/identra_master_key.txt

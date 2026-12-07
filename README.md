@@ -1,1 +1,85 @@
-# identra
+# Identra
+
+> Minimalist, security-first, self-hosted Identity Provider (SSO, OAuth 2.0, OpenID Connect) in a single Go binary backed by PostgreSQL 19.
+
+Identra handles centralized authentication, Single Sign-On, dynamic realm user directories, and token issuance using open standards—leaving application authorization and business logic where they belong: inside your applications.
+
+## Core Capabilities (v1.0)
+
+- **Single Binary + Embedded Frontends**: Compiles Go backend, SSR authentication pages (`html/template`), and the Svelte 5 Admin SPA into a single static binary (`CGO_ENABLED=0`) running on `gcr.io/distroless/static-debian12:nonroot`.
+- **Multi-Tenant Realms with Fail-Closed RLS**: Each realm isolates OIDC issuers (`/realms/{slug}`), signing keys, user schemas, users, clients, and audit logs, enforced in PostgreSQL 19 via `ENABLE` + `FORCE ROW LEVEL SECURITY` (`identra_app` runs with `NOBYPASSRLS`).
+- **OAuth 2.0 & OpenID Connect Provider (`zitadel/oidc/v3`)**:
+  - Authorization Code Flow with mandatory PKCE (`S256`)
+  - Short-lived `ES256` JWT access tokens + ID tokens + UserInfo + JWKS + Discovery (`/.well-known/openid-configuration`)
+  - Refresh Token Rotation with atomic `SELECT ... FOR UPDATE` and reuse family revocation
+  - Token Introspection (RFC 7662) and Revocation (RFC 7009)
+  - RP-Initiated Logout and SSRF-safe Back-Channel Logout
+- **Adaptive Identity & MFA**:
+  - Dynamic per-realm user profiles validated with compiled JSON Schema Draft 2020-12 (`additionalProperties: false`), NFKC normalization, RE2 patterns, and atomic uniqueness enforcement
+  - Argon2id password hashing + constant-time dummy verification
+  - TOTP MFA (`last_timestep` anti-replay protection) and single-use SHA-256 recovery codes
+  - Encrypted transactional outbox (`notification_outbox`) with SMTP TLS delivery and exponential backoff
+- **Isolated Control Plane**:
+  - Separate `administrators` domain completely isolated from realm `users`
+  - Versioned REST Admin API (`/api/v1/admin/*`, documented in [api/openapi.yaml](api/openapi.yaml))
+  - Svelte 5 + TypeScript + Tailwind CSS v4 Admin SPA served at `/admin/` with strict CSP and CSRF token enforcement
+- **Observability & Key Management**:
+  - Structured JSON/text logs via `log/slog` with secret redaction and correlation IDs
+  - Optional isolated internal Prometheus `/metrics` endpoint (`METRICS_ADDR`) with low-cardinality route labels
+  - Realm signing key rotation (`periodic` & `emergency`) and offline Master Key rotation CLI (`rotate-master-key`)
+
+## Quickstart (Development)
+
+1. Copy environment defaults:
+   ```bash
+   cp .env.example .env
+   ```
+2. Start PostgreSQL 19 (exposed on `127.0.0.1:5434` with isolated `identra_migrator` and `identra_app` roles):
+   ```bash
+   docker compose up -d postgres
+   ```
+3. Build the embedded Admin SPA (only needed at build time, never at runtime):
+   ```bash
+   cd web/admin && npm ci && npm run build && cd ../..
+   ```
+4. Apply migrations, bootstrap the initial global administrator, and run the server:
+   ```bash
+   set -a && source .env && set +a
+   go run ./cmd/identra migrate
+   IDENTRA_BOOTSTRAP_PASSWORD='your-strong-admin-password-15+' go run ./cmd/identra bootstrap-admin --email admin@example.com
+   go run ./cmd/identra serve
+   ```
+5. Open `http://localhost:8080/admin/` to access the Admin Console.
+
+## Production Deployment
+
+Use [compose.prod.yml](compose.prod.yml) and [Dockerfile](Dockerfile) with Docker Secrets for database DSNs (`identra_migrator` for `migrate`, `identra_app` for `serve`) and the 32-byte `MASTER_KEY` (`MASTER_KEY_FILE=/run/secrets/identra_master_key`). See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the complete operational runbook and [SECURITY.md](SECURITY.md) for hardening guidelines.
+
+## CLI Subcommands
+
+- `identra serve` — Run the HTTP/OIDC/Admin server (and optional internal metrics listener if `METRICS_ADDR` is set)
+- `identra migrate` — Execute embedded Goose PostgreSQL migrations using `MIGRATOR_DATABASE_URL` (or `DATABASE_URL`)
+- `identra bootstrap-admin --email <email> [--password-file <path>]` — Create the first global administrator once when none exists
+- `identra rotate-master-key --old-key-file <path> --new-key-file <path>` — Re-encrypt envelope-encrypted signing keys and TOTP secrets under a new 32-byte Master Key
+- `identra healthcheck` — Probe `/healthz` for container readiness/liveness checks
+
+## Testing & Verification
+
+```bash
+cd web/admin && npm run check && npm run build
+cd ../..
+go vet ./...
+go test -count=1 -race ./...
+```
+
+To run the PostgreSQL 19 RLS integration suite locally against the `compose.yml` database:
+
+```bash
+IDENTRA_TEST_MIGRATOR_DATABASE_URL="postgres://identra_migrator:identra_migrator_dev_password@127.0.0.1:5434/identra?sslmode=disable" \
+IDENTRA_TEST_DATABASE_URL="postgres://identra_app:identra_app_dev_password@127.0.0.1:5434/identra?sslmode=disable" \
+go test -race -v ./tests/integration/...
+```
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).

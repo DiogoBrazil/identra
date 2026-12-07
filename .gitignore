@@ -1,0 +1,32 @@
+# Binaries and build artifacts
+/bin/
+/dist/
+/identra
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Node / Frontend
+node_modules/
+web/admin/dist/*
+!web/admin/dist/.gitkeep
+web/admin/.svelte-kit/
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

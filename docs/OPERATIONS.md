@@ -1,0 +1,87 @@
+# Identra Operations Runbook
+
+## 1. PostgreSQL 19 Roles & Permissions
+
+Identra uses two non-superuser PostgreSQL roles. Development uses [init-roles.sql](../deploy/postgres/init-roles.sql). A fresh production database uses [init-production-roles.sql](../deploy/postgres/init-production-roles.sql) with credentials supplied by Docker secrets.
+
+- `identra_migrator`: Owns schema objects and runs `identra migrate`. Do **not** grant this role to the serving runtime container.
+- `identra_app`: Runtime role with `NOBYPASSRLS`. Has `SELECT, INSERT, UPDATE, DELETE` on operational tables and strictly `SELECT, INSERT` (append-only) on `audit_events`.
+
+For a fresh Compose installation, generate independent random credentials and prepare these files in `./secrets/` before starting the stack:
+
+| File | Content |
+|---|---|
+| `pg_superuser_password.txt` | Bootstrap password for the PostgreSQL administrator. |
+| `identra_migrator_password.txt` | Password for `identra_migrator`, 43–128 URL-safe characters. |
+| `identra_app_password.txt` | Distinct password for `identra_app`, 43–128 URL-safe characters. |
+| `identra_migrator_dsn.txt` | `postgres://identra_migrator:<password>@postgres:5432/identra`, using the migrator password. |
+| `identra_app_dsn.txt` | `postgres://identra_app:<password>@postgres:5432/identra`, using the app password. |
+| `identra_master_key.txt` | An independently generated Master Key. |
+
+`openssl rand -hex 32` produces a URL-safe password in the accepted range. Protect each file on the host and ensure it is readable by the user of the specific container that mounts it. Set `PUBLIC_BASE_URL` to the external HTTPS issuer base. If you set `POSTGRES_DB`, use the same database name in both DSNs. The sample Compose uses an internal database network. For a database reached over an untrusted network, configure TLS verification in the DSNs and configure a trusted CA in the services.
+
+Set `ADMIN_BASE_URL` to an HTTPS origin on a different hostname from `PUBLIC_BASE_URL`. Terminate TLS for each hostname at the ingress and forward the original `Host`, including an explicitly configured port. Route administrative API and SPA traffic to the administrative hostname. Realm issuers continue to use the public hostname. Restrict direct access to the HTTP listener to the ingress and health probes.
+
+For an existing volume, stop Identra and the migration service before rotating the two database role passwords using an authenticated PostgreSQL administrator session. Update the corresponding password and DSN files together. PostgreSQL init scripts run only on a fresh data directory. Restart migrations first, then start the serving process after migrations succeed. Verify that the application can read its operational tables while access to the Goose history remains denied.
+
+## 2. Database Migrations
+
+Always run migrations before rolling out a new binary version:
+
+```bash
+MIGRATOR_DATABASE_URL_FILE=/run/secrets/identra_migrator_dsn identra migrate
+```
+
+In production, [compose.prod.yml](../compose.prod.yml) executes a one-shot `migrate` service (`restart: "no"`) that must complete cleanly before `identra serve` starts.
+
+The security migrations change runtime grants, introduce persistent refresh families and enforce at most one active signing key per realm. Before upgrading an existing database, inventory realms with more than one active signing key and resolve their intended signing and verification states before applying the uniqueness migration. The new token endpoint refuses refresh tokens issued before persistent families were introduced. Plan a reauthentication window for existing clients. JWTs validated locally continue to follow the consumer's expiry, skew and cached-key policy.
+
+## 3. Initial Global Administrator Bootstrap
+
+Once migrations have succeeded on a fresh database, create the initial global administrator from a password file or `IDENTRA_BOOTSTRAP_PASSWORD`:
+
+```bash
+identra bootstrap-admin --email security-admin@example.com --password-file /run/secrets/bootstrap_pw
+```
+
+The command refuses to run once any global administrator already exists.
+
+## 4. Realm Signing Key Rotation
+
+Each realm signs ID tokens, access tokens, and back-channel logout tokens using its own `ES256` keys stored envelope-encrypted in `signing_keys`:
+
+- **Periodic Rotation**:
+  `POST /api/v1/admin/realms/{id}/keys/rotate` with `{"mode": "periodic", "grace_period_seconds": 3600}`
+  - Promotes a newly generated active key and transitions the previous active key to `verify_only` for existing token verification during the grace window.
+- **Emergency Rotation**:
+  `POST /api/v1/admin/realms/{id}/keys/rotate` with `{"mode": "emergency"}`
+  - Immediately revokes all prior `active` and `verify_only` keys and switches signing to a fresh active key.
+
+## 5. Master Key Rotation (`rotate-master-key`)
+
+When rotating the instance `MASTER_KEY` (32+ bytes encoded in base64 or hex):
+
+1. Generate a new 32-byte key:
+   ```bash
+   openssl rand -base64 32 > /run/secrets/new_master_key
+   ```
+2. Stop or quiesce write traffic if doing an offline cutover, take a PostgreSQL snapshot, and run:
+   ```bash
+   DATABASE_URL_FILE=/run/secrets/identra_app_dsn \
+   identra rotate-master-key \
+     --old-key-file /run/secrets/current_master_key \
+     --new-key-file /run/secrets/new_master_key
+   ```
+3. Atomically re-encrypts `signing_keys`, `user_credentials` (`type='totp'`), and `administrators.totp_secret_enc` inside a transaction.
+4. Update `MASTER_KEY_FILE` to point to the new key and restart `identra serve`.
+
+## 6. Observability & Health Checks
+
+- **Liveness**: `GET /healthz` returns `200 {"status":"ok"}`.
+- **Readiness**: `GET /readyz` executes `pool.Ping()` with a 2s timeout and returns `503` if PostgreSQL is unreachable.
+- **Prometheus Metrics**: Disabled unless `METRICS_ADDR` is configured (e.g., `METRICS_ADDR=127.0.0.1:9090`). Serves `/metrics` on that separate listener with low-cardinality labels (`method`, bounded `route` class, `status` class `2xx`/`4xx`/`5xx`)—never exposing tenant slugs or user IDs.
+
+## 7. Backup & Recovery
+
+- Back up the PostgreSQL volume (`pgdata`) with `pg_dump` or physical WAL snapshots (`pg_basebackup`).
+- Store `MASTER_KEY` in an external KMS/vault separately from database backups; database dumps alone cannot decrypt `signing_keys`, TOTP secrets, or encrypted `notification_outbox` payloads without the matching `MASTER_KEY`.

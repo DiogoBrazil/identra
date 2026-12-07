@@ -1,0 +1,30 @@
+package authweb
+
+import (
+	"embed"
+	"html/template"
+	"io/fs"
+)
+
+//go:embed templates/*.html static/*.css
+var rawFS embed.FS
+
+// StaticFS returns the embedded static stylesheet filesystem.
+func StaticFS() fs.FS {
+	sub, _ := fs.Sub(rawFS, "static")
+	return sub
+}
+
+// ParseTemplates parses all SSR authentication templates paired with layout.html.
+func ParseTemplates() (map[string]*template.Template, error) {
+	pages := []string{"login.html", "register.html", "account.html", "consent.html", "error.html"}
+	out := make(map[string]*template.Template, len(pages))
+	for _, p := range pages {
+		tmpl, err := template.ParseFS(rawFS, "templates/layout.html", "templates/"+p)
+		if err != nil {
+			return nil, err
+		}
+		out[p] = tmpl
+	}
+	return out, nil
+}

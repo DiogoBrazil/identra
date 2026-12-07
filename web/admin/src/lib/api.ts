@@ -1,0 +1,325 @@
+import type {
+  AuditEvent,
+  Client,
+  ClientSettings,
+  LoginResponse,
+  ProblemDetail,
+  Realm,
+  RealmKeyMetadata,
+  RealmSettings,
+  RealmTheme,
+  SchemaDefinition,
+  SchemaImpactReport,
+  SchemaVersion,
+  SessionActor,
+  User
+} from './types';
+
+const CSRF_STORAGE_KEY = 'identra_csrf_token';
+const BASE = '/api/v1/admin';
+const MUTATING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
+
+export class ApiError extends Error {
+  status: number;
+  problem?: ProblemDetail;
+
+  constructor(message: string, status: number, problem?: ProblemDetail) {
+    super(message);
+    this.status = status;
+    this.problem = problem;
+  }
+}
+
+export function getStoredCSRFToken(): string {
+  return sessionStorage.getItem(CSRF_STORAGE_KEY) ?? '';
+}
+
+export function clearStoredCSRFToken(): void {
+  sessionStorage.removeItem(CSRF_STORAGE_KEY);
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit & { expectedVersion?: number } = {}
+): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const headers = new Headers(init.headers);
+
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (init.expectedVersion !== undefined) {
+    headers.set('If-Match', `"${init.expectedVersion}"`);
+  }
+  if (MUTATING_METHODS.has(method)) {
+    const csrf = getStoredCSRFToken();
+    if (csrf) {
+      headers.set('X-CSRF-Token', csrf);
+    }
+  }
+
+  const res = await fetch(`${BASE}${path}`, {
+    ...init,
+    method,
+    headers,
+    credentials: 'same-origin'
+  });
+
+  if (res.status === 401 && path !== '/auth/login') {
+    clearStoredCSRFToken();
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!res.ok) {
+    const prob = (parsed && typeof parsed === 'object' ? parsed : undefined) as ProblemDetail | undefined;
+    const msg = prob?.detail || prob?.title || `HTTP ${res.status}`;
+    throw new ApiError(msg, res.status, prob);
+  }
+
+  return parsed as T;
+}
+
+export async function login(email: string, password: string, totp_code?: string): Promise<SessionActor> {
+  const payload: Record<string, string> = { email, password };
+  if (totp_code && totp_code.trim() !== '') {
+    payload.totp_code = totp_code.trim();
+  }
+  const data = await request<LoginResponse>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  sessionStorage.setItem(CSRF_STORAGE_KEY, data.csrf_token);
+  return data.actor;
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await request<void>('/auth/logout', { method: 'POST' });
+  } finally {
+    clearStoredCSRFToken();
+  }
+}
+
+export async function getMe(): Promise<SessionActor> {
+  return request<SessionActor>('/auth/me');
+}
+
+export async function listRealms(limit = 50, offset = 0): Promise<Realm[]> {
+  const res = await request<{ items: Realm[] }>(`/realms?limit=${limit}&offset=${offset}`);
+  return res.items ?? [];
+}
+
+export async function createRealm(input: {
+  slug: string;
+  display_name: string;
+  settings?: Partial<RealmSettings>;
+  theme?: RealmTheme;
+}): Promise<Realm> {
+  return request<Realm>('/realms', {
+    method: 'POST',
+    body: JSON.stringify(input)
+  });
+}
+
+export async function updateRealm(
+  realmID: string,
+  expectedVersion: number,
+  patch: {
+    display_name?: string;
+    status?: 'active' | 'disabled';
+    settings?: RealmSettings;
+    theme?: RealmTheme;
+  }
+): Promise<Realm> {
+  return request<Realm>(`/realms/${realmID}`, {
+    method: 'PATCH',
+    expectedVersion,
+    body: JSON.stringify({ ...patch, version: expectedVersion })
+  });
+}
+
+export async function disableRealm(realmID: string, expectedVersion: number): Promise<Realm> {
+  return request<Realm>(`/realms/${realmID}`, {
+    method: 'DELETE',
+    expectedVersion
+  });
+}
+
+export async function listClients(realmID: string, limit = 50, offset = 0): Promise<Client[]> {
+  const res = await request<{ items: Client[] }>(`/realms/${realmID}/clients?limit=${limit}&offset=${offset}`);
+  return res.items ?? [];
+}
+
+export async function createClient(
+  realmID: string,
+  input: {
+    client_id: string;
+    name: string;
+    description?: string;
+    client_type: 'public' | 'confidential';
+    redirect_uris: string[];
+    post_logout_redirect_uris?: string[];
+    allowed_origins?: string[];
+    audiences?: string[];
+    allowed_scopes?: string[];
+    default_scopes?: string[];
+    backchannel_logout_uri?: string;
+    settings?: Partial<ClientSettings>;
+  }
+): Promise<{ client: Client; client_secret?: string }> {
+  return request<{ client: Client; client_secret?: string }>(`/realms/${realmID}/clients`, {
+    method: 'POST',
+    body: JSON.stringify(input)
+  });
+}
+
+export async function updateClient(
+  realmID: string,
+  clientUUID: string,
+  expectedVersion: number,
+  patch: Record<string, unknown>
+): Promise<Client> {
+  return request<Client>(`/realms/${realmID}/clients/${clientUUID}`, {
+    method: 'PATCH',
+    expectedVersion,
+    body: JSON.stringify({ ...patch, version: expectedVersion })
+  });
+}
+
+export async function rotateClientSecret(
+  realmID: string,
+  clientUUID: string,
+  gracePeriodSeconds: number
+): Promise<string> {
+  const res = await request<{ client_secret: string }>(
+    `/realms/${realmID}/clients/${clientUUID}/secrets/rotate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ grace_period_seconds: gracePeriodSeconds })
+    }
+  );
+  return res.client_secret;
+}
+
+export async function disableClient(
+  realmID: string,
+  clientUUID: string,
+  expectedVersion: number
+): Promise<Client> {
+  return request<Client>(`/realms/${realmID}/clients/${clientUUID}`, {
+    method: 'DELETE',
+    expectedVersion
+  });
+}
+
+export async function getPublishedSchema(realmID: string): Promise<SchemaVersion> {
+  return request<SchemaVersion>(`/realms/${realmID}/user-schema`);
+}
+
+export async function createSchemaDraft(realmID: string, def: SchemaDefinition): Promise<SchemaVersion> {
+  return request<SchemaVersion>(`/realms/${realmID}/user-schema/drafts`, {
+    method: 'POST',
+    body: JSON.stringify(def)
+  });
+}
+
+export async function publishSchemaDraft(
+  realmID: string,
+  version: number
+): Promise<{ schema: SchemaVersion; impact: SchemaImpactReport }> {
+  return request<{ schema: SchemaVersion; impact: SchemaImpactReport }>(
+    `/realms/${realmID}/user-schema/drafts/${version}/publish`,
+    { method: 'POST' }
+  );
+}
+
+export async function listUsers(realmID: string, limit = 50, offset = 0): Promise<User[]> {
+  const res = await request<{ items: User[] }>(`/realms/${realmID}/users?limit=${limit}&offset=${offset}`);
+  return res.items ?? [];
+}
+
+export async function createUser(
+  realmID: string,
+  attributes: Record<string, unknown>,
+  password?: string
+): Promise<User> {
+  return request<User>(`/realms/${realmID}/users`, {
+    method: 'POST',
+    body: JSON.stringify({ attributes, password: password || undefined })
+  });
+}
+
+export async function updateUser(
+  realmID: string,
+  userID: string,
+  expectedVersion: number,
+  attributes: Record<string, unknown>
+): Promise<User> {
+  return request<User>(`/realms/${realmID}/users/${userID}`, {
+    method: 'PATCH',
+    expectedVersion,
+    body: JSON.stringify({ version: expectedVersion, attributes })
+  });
+}
+
+export async function deleteUser(
+  realmID: string,
+  userID: string,
+  expectedVersion: number
+): Promise<void> {
+  await request<void>(`/realms/${realmID}/users/${userID}`, {
+    method: 'DELETE',
+    expectedVersion
+  });
+}
+
+export async function listRealmKeys(realmID: string): Promise<RealmKeyMetadata[]> {
+  const res = await request<{ items: RealmKeyMetadata[] }>(`/realms/${realmID}/keys`);
+  return res.items ?? [];
+}
+
+export async function rotateRealmKey(
+  realmID: string,
+  mode: 'periodic' | 'emergency',
+  gracePeriodSeconds: number
+): Promise<RealmKeyMetadata> {
+  return request<RealmKeyMetadata>(`/realms/${realmID}/keys/rotate`, {
+    method: 'POST',
+    body: JSON.stringify({ mode, grace_period_seconds: gracePeriodSeconds })
+  });
+}
+
+export async function listAuditEvents(params: {
+  realmID?: string;
+  eventType?: string;
+  outcome?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AuditEvent[]> {
+  const qs = new URLSearchParams();
+  if (params.eventType) qs.set('event_type', params.eventType);
+  if (params.outcome) qs.set('outcome', params.outcome);
+  if (params.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params.offset !== undefined) qs.set('offset', String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+
+  if (params.realmID) {
+    const res = await request<{ items: AuditEvent[] }>(`/realms/${params.realmID}/audit-events${suffix}`);
+    return res.items ?? [];
+  }
+  const res = await request<{ items: AuditEvent[] }>(`/audit-events${suffix}`);
+  return res.items ?? [];
+}

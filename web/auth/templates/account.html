@@ -1,0 +1,129 @@
+{{define "content"}}
+<div class="account-header">
+  <div>
+    <h1>{{.Msg.AccountTitle}}</h1>
+  </div>
+  <form method="post" action="/realms/{{.RealmSlug}}/account/logout">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <button class="btn btn-secondary btn-small" type="submit">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+        <path d="m16 17 5-5-5-5"/>
+        <path d="M21 12H9"/>
+      </svg>
+      <span>{{.Msg.LogoutButton}}</span>
+    </button>
+  </form>
+</div>
+
+{{if .Error}}
+<div class="alert alert-error" role="alert">
+  <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
+    <path d="M12 9.5v4"/>
+    <circle cx="12" cy="16.8" r="0.6" fill="currentColor"/>
+  </svg>
+  <span>{{.Error}}</span>
+</div>
+{{end}}
+{{if .Success}}
+<div class="alert alert-success" role="status">
+  <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9"/>
+    <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
+  </svg>
+  <span>{{.Success}}</span>
+</div>
+{{end}}
+
+<div class="account-grid">
+  <section class="account-section" aria-labelledby="account-profile">
+    <div class="section-header">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M19 20v-1.5a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4V20"/>
+        <circle cx="12" cy="8" r="3.5"/>
+      </svg>
+      <h2 id="account-profile">{{.Msg.ProfileHeading}}</h2>
+    </div>
+    <form method="post" action="/realms/{{.RealmSlug}}/account/profile">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="version" value="{{.UserVersion}}">
+
+      {{range .Fields}}
+      <div class="field">
+        {{if eq .InputType "checkbox"}}
+        <div class="checkbox-row">
+          <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="checkbox" value="true" {{if .BoolValue}}checked{{end}} {{if not .Editable}}disabled{{end}}>
+          <label for="attr_{{.Name}}">{{.Label}}</label>
+        </div>
+        {{else if eq .InputType "select"}}
+        <label for="attr_{{.Name}}">{{.Label}}</label>
+        <select id="attr_{{.Name}}" name="attr_{{.Name}}" {{if not .Editable}}disabled{{end}}>
+          {{$cur := .Value}}
+          {{range .Options}}
+          <option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>
+          {{end}}
+        </select>
+        {{else}}
+        <label for="attr_{{.Name}}">{{.Label}}</label>
+        <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="{{.InputType}}" value="{{.Value}}" {{if not .Editable}}readonly{{end}}>
+        {{end}}
+        {{if not .Editable}}<span class="hint">{{$.Msg.ProtectedFieldHint}}</span>{{end}}
+      </div>
+      {{end}}
+
+      <button class="btn" type="submit">{{.Msg.SaveProfileButton}}</button>
+    </form>
+  </section>
+
+  <section class="account-section" aria-labelledby="account-password">
+    <div class="section-header">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="11" width="16" height="10" rx="2"/>
+        <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+      </svg>
+      <h2 id="account-password">{{.Msg.PasswordHeading}}</h2>
+    </div>
+    <form method="post" action="/realms/{{.RealmSlug}}/account/password">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <div class="field">
+        <label for="current_password">{{.Msg.CurrentPasswordLabel}}</label>
+        <input id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+      </div>
+      <div class="field">
+        <label for="new_password">{{.Msg.NewPasswordLabel}}</label>
+        <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" required>
+      </div>
+      <button class="btn" type="submit">{{.Msg.UpdatePasswordButton}}</button>
+    </form>
+  </section>
+
+  <section class="account-section account-section-full" aria-labelledby="account-sessions">
+    <div class="section-header">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12h4l2.5-6.5L14 18.5l2.5-6.5H21"/>
+      </svg>
+      <h2 id="account-sessions">{{.Msg.SessionsHeading}}</h2>
+    </div>
+    <ul class="session-list">
+      {{range .Sessions}}
+      <li class="session-item">
+        <div>
+          <div>
+            <span class="session-id">{{.IDShort}}</span>
+            {{if .Current}}<span class="session-current-pill">{{$.Msg.CurrentSession}}</span>{{end}}
+          </div>
+          <div class="session-time">{{.AuthTime}}</div>
+        </div>
+        {{if not .Current}}
+        <form method="post" action="/realms/{{$.RealmSlug}}/account/sessions/{{.ID}}/revoke">
+          <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+          <button class="btn btn-danger-outline btn-small" type="submit">{{$.Msg.RevokeSessionButton}}</button>
+        </form>
+        {{end}}
+      </li>
+      {{end}}
+    </ul>
+  </section>
+</div>
+{{end}}

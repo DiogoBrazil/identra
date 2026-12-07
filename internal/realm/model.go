@@ -1,0 +1,165 @@
+package realm
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Status represents whether a realm is active or disabled.
+type Status string
+
+const (
+	StatusActive   Status = "active"
+	StatusDisabled Status = "disabled"
+)
+
+const (
+	// MaxLogoBytes enforces a 256 KiB cap on realm logos.
+	MaxLogoBytes = 256 * 1024
+)
+
+var (
+	slugRegexp     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+	hexColorRegexp = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	reservedSlugs  = []string{"admin", "api", "healthz", "readyz", ".well-known", "static", "assets"}
+
+	ErrInvalidSlug     = errors.New("invalid realm slug")
+	ErrSlugReserved    = errors.New("realm slug is reserved")
+	ErrInvalidTheme    = errors.New("invalid realm theme")
+	ErrInvalidLogo     = errors.New("invalid realm logo: must be PNG or WebP <= 256 KiB")
+	ErrInvalidSettings = errors.New("invalid realm settings")
+	ErrRealmNotFound   = errors.New("realm not found")
+	ErrRealmConflict   = errors.New("realm version conflict or duplicate slug")
+)
+
+// Settings holds validated per-realm authentication and security defaults.
+type Settings struct {
+	SelfRegistrationEnabled bool   `json:"self_registration_enabled"`
+	MFAPolicy               string `json:"mfa_policy"` // "optional" | "required"
+	PasswordMinLength       int    `json:"password_min_length"`
+	SessionTTLSeconds       int    `json:"session_ttl_seconds"`
+	SessionIdleSeconds      int    `json:"session_idle_seconds"`
+}
+
+// DefaultSettings returns Secure-by-Default settings aligned with NIST SP 800-63B Rev 4.
+func DefaultSettings() Settings {
+	return Settings{
+		SelfRegistrationEnabled: false,
+		MFAPolicy:               "optional",
+		PasswordMinLength:       15,
+		SessionTTLSeconds:       86400, // 24h
+		SessionIdleSeconds:      7200,  // 2h
+	}
+}
+
+// Validate checks bounds on realm security settings.
+func (s Settings) Validate() error {
+	switch s.MFAPolicy {
+	case "", "optional", "required":
+	default:
+		return fmtError(ErrInvalidSettings, "mfa_policy must be optional or required")
+	}
+	if s.PasswordMinLength != 0 {
+		minAllowed := 8
+		if s.MFAPolicy != "required" {
+			minAllowed = 15
+		}
+		if s.PasswordMinLength < minAllowed || s.PasswordMinLength > 128 {
+			return fmtError(ErrInvalidSettings, "password_min_length violates NIST SP 800-63B Rev 4 minimum")
+		}
+	}
+	if s.SessionTTLSeconds != 0 && (s.SessionTTLSeconds < 300 || s.SessionTTLSeconds > 30*86400) {
+		return fmtError(ErrInvalidSettings, "session_ttl_seconds must be between 300 and 2592000")
+	}
+	if s.SessionIdleSeconds != 0 && (s.SessionIdleSeconds < 60 || s.SessionIdleSeconds > 7*86400) {
+		return fmtError(ErrInvalidSettings, "session_idle_seconds must be between 60 and 604800")
+	}
+	return nil
+}
+
+// Theme holds declarative, XSS-safe UI customization options for a realm.
+type Theme struct {
+	PrimaryColor    string `json:"primary_color,omitempty"`
+	BackgroundColor string `json:"background_color,omitempty"`
+	DefaultLocale   string `json:"default_locale,omitempty"` // "pt-BR" | "en"
+	LogoMIME        string `json:"logo_mime,omitempty"`      // "image/png" | "image/webp"
+	LogoBase64      string `json:"logo_base64,omitempty"`
+}
+
+// Validate ensures theme colors, locale, and logo format/size are safe (never SVG/HTML/JS).
+func (t Theme) Validate() error {
+	if t.PrimaryColor != "" && !hexColorRegexp.MatchString(t.PrimaryColor) {
+		return fmtError(ErrInvalidTheme, "primary_color must be a 6-digit hex color")
+	}
+	if t.BackgroundColor != "" && !hexColorRegexp.MatchString(t.BackgroundColor) {
+		return fmtError(ErrInvalidTheme, "background_color must be a 6-digit hex color")
+	}
+	switch t.DefaultLocale {
+	case "", "pt-BR", "en":
+	default:
+		return fmtError(ErrInvalidTheme, "default_locale must be pt-BR or en")
+	}
+	if t.LogoBase64 != "" || t.LogoMIME != "" {
+		if t.LogoBase64 == "" || t.LogoMIME == "" {
+			return ErrInvalidLogo
+		}
+		if t.LogoMIME != "image/png" && t.LogoMIME != "image/webp" {
+			return ErrInvalidLogo
+		}
+		raw, err := base64.StdEncoding.DecodeString(t.LogoBase64)
+		if err != nil || len(raw) == 0 || len(raw) > MaxLogoBytes {
+			return ErrInvalidLogo
+		}
+		if !matchesMagicBytes(t.LogoMIME, raw) {
+			return ErrInvalidLogo
+		}
+	}
+	return nil
+}
+
+func matchesMagicBytes(mime string, data []byte) bool {
+	switch mime {
+	case "image/png":
+		pngSig := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
+		return len(data) >= len(pngSig) && bytes.Equal(data[:len(pngSig)], pngSig)
+	case "image/webp":
+		return len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP"))
+	default:
+		return false
+	}
+}
+
+func fmtError(sentinel error, msg string) error {
+	return errors.Join(sentinel, errors.New(msg))
+}
+
+// ValidateSlug checks that slug conforms to the immutable OIDC issuer path rules.
+func ValidateSlug(slug string) error {
+	if !slugRegexp.MatchString(slug) || strings.Contains(slug, "--") {
+		return ErrInvalidSlug
+	}
+	if slices.Contains(reservedSlugs, slug) {
+		return ErrSlugReserved
+	}
+	return nil
+}
+
+// Realm represents an isolated identity tenant.
+type Realm struct {
+	ID          uuid.UUID `json:"id"`
+	Slug        string    `json:"slug"`
+	DisplayName string    `json:"display_name"`
+	Status      Status    `json:"status"`
+	Settings    Settings  `json:"settings"`
+	Theme       Theme     `json:"theme"`
+	Version     int       `json:"version"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
