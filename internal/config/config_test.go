@@ -128,3 +128,53 @@ func cloneMap(in map[string]string) map[string]string {
 	}
 	return out
 }
+
+func TestLoadSMTPConfig(t *testing.T) {
+	base := map[string]string{
+		"ENV":             "production",
+		"PUBLIC_BASE_URL": "https://sso.example.com",
+		"ADMIN_BASE_URL":  "https://admin.example.com",
+		"DATABASE_URL":    "postgres://identra_app:pw@db:5432/identra",
+		"MASTER_KEY":      validBase64Key(),
+		"COOKIE_SECURE":   "true",
+	}
+
+	cfg, err := Load(mapEnv(base), noFiles)
+	if err != nil || cfg.SMTP.Enabled() {
+		t.Fatalf("SMTP must stay disabled without SMTP_HOST: enabled=%v err=%v", cfg != nil && cfg.SMTP.Enabled(), err)
+	}
+
+	env := cloneMap(base)
+	env["SMTP_HOST"] = "smtp.example.com"
+	env["SMTP_FROM"] = "Identra <no-reply@example.com>"
+	env["SMTP_PASSWORD_FILE"] = "/run/secrets/smtp"
+	cfg, err = Load(mapEnv(env), func(path string) ([]byte, error) {
+		if path != "/run/secrets/smtp" {
+			return nil, errors.New("unexpected file")
+		}
+		return []byte("s3cret\n"), nil
+	})
+	if err != nil {
+		t.Fatalf("expected valid SMTP config, got %v", err)
+	}
+	if cfg.SMTP.Port != "587" || cfg.SMTP.TLSMode != "starttls" || cfg.SMTP.Password != "s3cret" {
+		t.Fatalf("unexpected SMTP defaults: %+v", cfg.SMTP)
+	}
+
+	for name, mutate := range map[string]func(map[string]string){
+		"missing from":         func(e map[string]string) { delete(e, "SMTP_FROM") },
+		"plaintext in prod":    func(e map[string]string) { e["SMTP_TLS"] = "none" },
+		"private host in prod": func(e map[string]string) { e["SMTP_ALLOW_PRIVATE_HOST"] = "true" },
+		"invalid tls mode":     func(e map[string]string) { e["SMTP_TLS"] = "ssl" },
+		"invalid port":         func(e map[string]string) { e["SMTP_PORT"] = "70000" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := cloneMap(env)
+			delete(e, "SMTP_PASSWORD_FILE")
+			mutate(e)
+			if _, err := Load(mapEnv(e), noFiles); err == nil {
+				t.Fatal("expected SMTP configuration error")
+			}
+		})
+	}
+}

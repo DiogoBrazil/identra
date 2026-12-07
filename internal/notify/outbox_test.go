@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func TestOutboxEncryptionRetriesAndBackoff(t *testing.T) {
 	svc.now = func() time.Time { return now }
 
 	realmID := uuid.New()
-	if err := svc.EnqueuePasswordReset(ctx, realmID, "user@example.com", "secret-reset-tok"); err != nil {
+	if err := svc.EnqueuePasswordReset(ctx, realmID, "user@example.com", "https://id.example.test/realms/acme/reset-password?token=secret-reset-tok", "Acme", "pt-BR"); err != nil {
 		t.Fatalf("EnqueuePasswordReset: %v", err)
 	}
 
@@ -117,7 +118,7 @@ func TestOutboxEncryptionRetriesAndBackoff(t *testing.T) {
 
 	// Enqueue a second message with working sender -> sent
 	sender.failNext = 0
-	if err := svc.EnqueuePasswordReset(ctx, realmID, "ok@example.com", "tok-2"); err != nil {
+	if err := svc.EnqueuePasswordReset(ctx, realmID, "ok@example.com", "https://id.example.test/realms/acme/reset-password?token=tok-2", "Acme", "en"); err != nil {
 		t.Fatalf("EnqueuePasswordReset 2: %v", err)
 	}
 	sent, err := svc.ProcessBatch(ctx, 10)
@@ -125,8 +126,27 @@ func TestOutboxEncryptionRetriesAndBackoff(t *testing.T) {
 		t.Fatalf("expected 1 sent message, got sent=%d err=%v", sent, err)
 	}
 
+	if len(sender.sent) != 1 || !strings.Contains(sender.sent[0], "reset-password?token=tok-2") || !strings.Contains(sender.sent[0], "15 minutes") {
+		t.Fatalf("expected localized reset link in delivered body, got %q", sender.sent)
+	}
+
 	// Verify anti-SSRF on SMTPSender
 	if _, err := NewSMTPSender(SMTPConfig{Host: "169.254.169.254", Port: "25", From: "no-reply@example.com"}); err == nil {
 		t.Fatal("expected anti-SSRF error for link-local SMTP host")
+	}
+}
+
+func TestRenderPasswordResetTemplateLocalizesAndHeaderSafe(t *testing.T) {
+	subject, body := renderTemplate("password_reset", map[string]any{
+		"link": "https://id.example.test/realms/acme/reset-password?token=abc", "realm": "Acme", "locale": "pt-BR",
+	})
+	if !strings.Contains(subject, "Redefinição de senha") || !strings.Contains(body, "token=abc") {
+		t.Fatalf("unexpected pt-BR template: %q / %q", subject, body)
+	}
+	if got := headerSafe("Evil\r\nBcc: victim@example.test"); strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("header injection not neutralized: %q", got)
+	}
+	if _, err := NewSMTPSender(SMTPConfig{Host: "smtp.example.test", Port: "587", From: "no-reply@example.test", TLSMode: "ssl3"}); err == nil {
+		t.Fatal("expected invalid TLS mode to be rejected")
 	}
 }
