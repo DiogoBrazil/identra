@@ -2,10 +2,27 @@
 
 ## 1. PostgreSQL 19 Roles & Permissions
 
-Identra enforces defense-in-depth at the database layer using two non-superuser PostgreSQL roles initialized by [deploy/postgres/init-roles.sql](../deploy/postgres/init-roles.sql):
+Identra uses two non-superuser PostgreSQL roles. Development uses [init-roles.sql](../deploy/postgres/init-roles.sql). A fresh production database uses [init-production-roles.sql](../deploy/postgres/init-production-roles.sql) with credentials supplied by Docker secrets.
 
 - `identra_migrator`: Owns schema objects and runs `identra migrate`. Do **not** grant this role to the serving runtime container.
 - `identra_app`: Runtime role with `NOBYPASSRLS`. Has `SELECT, INSERT, UPDATE, DELETE` on operational tables and strictly `SELECT, INSERT` (append-only) on `audit_events`.
+
+For a fresh Compose installation, generate independent random credentials and prepare these files in `./secrets/` before starting the stack:
+
+| File | Content |
+|---|---|
+| `pg_superuser_password.txt` | Bootstrap password for the PostgreSQL administrator. |
+| `identra_migrator_password.txt` | Password for `identra_migrator`, 43–128 URL-safe characters. |
+| `identra_app_password.txt` | Distinct password for `identra_app`, 43–128 URL-safe characters. |
+| `identra_migrator_dsn.txt` | `postgres://identra_migrator:<password>@postgres:5432/identra`, using the migrator password. |
+| `identra_app_dsn.txt` | `postgres://identra_app:<password>@postgres:5432/identra`, using the app password. |
+| `identra_master_key.txt` | An independently generated Master Key. |
+
+`openssl rand -hex 32` produces a URL-safe password in the accepted range. Protect each file on the host and ensure it is readable by the user of the specific container that mounts it. Set `PUBLIC_BASE_URL` to the external HTTPS issuer base. If you set `POSTGRES_DB`, use the same database name in both DSNs. The sample Compose uses an internal database network. For a database reached over an untrusted network, configure TLS verification in the DSNs and configure a trusted CA in the services.
+
+Set `ADMIN_BASE_URL` to an HTTPS origin on a different hostname from `PUBLIC_BASE_URL`. Terminate TLS for each hostname at the ingress and forward the original `Host`, including an explicitly configured port. Route administrative API and SPA traffic to the administrative hostname. Realm issuers continue to use the public hostname. Restrict direct access to the HTTP listener to the ingress and health probes.
+
+For an existing volume, stop Identra and the migration service before rotating the two database role passwords using an authenticated PostgreSQL administrator session. Update the corresponding password and DSN files together. PostgreSQL init scripts run only on a fresh data directory. Restart migrations first, then start the serving process after migrations succeed. Verify that the application can read its operational tables while access to the Goose history remains denied.
 
 ## 2. Database Migrations
 
@@ -16,6 +33,8 @@ MIGRATOR_DATABASE_URL_FILE=/run/secrets/identra_migrator_dsn identra migrate
 ```
 
 In production, [compose.prod.yml](../compose.prod.yml) executes a one-shot `migrate` service (`restart: "no"`) that must complete cleanly before `identra serve` starts.
+
+The security migrations change runtime grants, introduce persistent refresh families and enforce at most one active signing key per realm. Before upgrading an existing database, inventory realms with more than one active signing key and resolve their intended signing and verification states before applying the uniqueness migration. The new token endpoint refuses refresh tokens issued before persistent families were introduced. Plan a reauthentication window for existing clients. JWTs validated locally continue to follow the consumer's expiry, skew and cached-key policy.
 
 ## 3. Initial Global Administrator Bootstrap
 
