@@ -340,6 +340,8 @@ type SMTPConfig struct {
 // SMTPSender sends emails over SMTP with DNS/IP SSRF filtering and TLS.
 type SMTPSender struct {
 	cfg SMTPConfig
+	// envelopeFrom is the bare address used in MAIL FROM; cfg.From may carry a display name.
+	envelopeFrom string
 }
 
 // NewSMTPSender validates host configuration and returns an SMTPSender.
@@ -347,7 +349,8 @@ func NewSMTPSender(cfg SMTPConfig) (*SMTPSender, error) {
 	if cfg.Host == "" || cfg.Port == "" || cfg.From == "" {
 		return nil, errors.New("SMTP host, port, and from address are required")
 	}
-	if _, err := mail.ParseAddress(cfg.From); err != nil {
+	from, err := mail.ParseAddress(cfg.From)
+	if err != nil {
 		return nil, fmt.Errorf("invalid SMTP from address: %w", err)
 	}
 	switch cfg.TLSMode {
@@ -365,7 +368,7 @@ func NewSMTPSender(cfg SMTPConfig) (*SMTPSender, error) {
 			return nil, fmt.Errorf("private/local SMTP IP %s blocked by anti-SSRF policy", addr)
 		}
 	}
-	return &SMTPSender{cfg: cfg}, nil
+	return &SMTPSender{cfg: cfg, envelopeFrom: from.Address}, nil
 }
 
 func (s *SMTPSender) SendSMTP(ctx context.Context, recipient, subject, body string) error {
@@ -420,7 +423,7 @@ func (s *SMTPSender) SendSMTP(ctx context.Context, recipient, subject, body stri
 			return err
 		}
 	}
-	if err := c.Mail(s.cfg.From); err != nil {
+	if err := c.Mail(s.envelopeFrom); err != nil {
 		return err
 	}
 	if err := c.Rcpt(recipient); err != nil {

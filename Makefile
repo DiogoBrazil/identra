@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-POSTGRES_PORT ?= 5434
+POSTGRES_PORT ?= 5435
 export POSTGRES_PORT
 
 ADMIN_EMAIL ?= admin@example.com
@@ -26,6 +26,7 @@ up: ## Build and start full stack (PostgreSQL 19 + migrations + Identra)
 	@echo "  Admin UI: http://localhost:18080/admin/"
 	@echo "  Health:   http://localhost:18080/healthz"
 	@echo "  Metrics:  http://127.0.0.1:9090/metrics"
+	@echo "  E-mails:  http://127.0.0.1:8027 (Mailpit)"
 	@echo ""
 	@echo "First-time setup? Run: make bootstrap-admin"
 
@@ -50,7 +51,7 @@ logs-app: ## Follow logs from the identra container only
 docker-build: ## Rebuild Docker images without starting containers
 	docker compose build
 
-db-up: ## Start only PostgreSQL 19 (host port POSTGRES_PORT, default 5434)
+db-up: ## Start only PostgreSQL 19 (host port POSTGRES_PORT, default 5435)
 	docker compose up -d postgres
 
 migrate: ## Run Goose database migrations via Docker

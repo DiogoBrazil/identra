@@ -35,7 +35,7 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
    ```bash
    cp .env.example .env
    ```
-2. Start PostgreSQL 19 (exposed on `127.0.0.1:5434` with isolated `identra_migrator` and `identra_app` roles):
+2. Start PostgreSQL 19 (exposed on `127.0.0.1:5435` with isolated `identra_migrator` and `identra_app` roles):
    ```bash
    docker compose up -d postgres
    ```
@@ -50,7 +50,9 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
    IDENTRA_BOOTSTRAP_PASSWORD='your-strong-admin-password-15+' go run ./cmd/identra bootstrap-admin --email admin@example.com
    go run ./cmd/identra serve
    ```
-5. Open `http://localhost:8080/admin/` to access the Admin Console.
+5. Open `http://localhost:18080/admin/` to access the Admin Console.
+
+With `docker compose up`, a Mailpit container catches outgoing e-mail (password reset): `.env.example` points Identra at it, and messages are visible at `http://localhost:8027`. Enable password reset per realm in the Admin Console.
 
 ## Production Deployment
 
@@ -76,8 +78,8 @@ go test -count=1 -race ./...
 To run the PostgreSQL 19 RLS integration suite locally against the `compose.yml` database:
 
 ```bash
-IDENTRA_TEST_MIGRATOR_DATABASE_URL="postgres://identra_migrator:identra_migrator_dev_password@127.0.0.1:5434/identra?sslmode=disable" \
-IDENTRA_TEST_DATABASE_URL="postgres://identra_app:identra_app_dev_password@127.0.0.1:5434/identra?sslmode=disable" \
+IDENTRA_TEST_MIGRATOR_DATABASE_URL="postgres://identra_migrator:identra_migrator_dev_password@127.0.0.1:5435/identra?sslmode=disable" \
+IDENTRA_TEST_DATABASE_URL="postgres://identra_app:identra_app_dev_password@127.0.0.1:5435/identra?sslmode=disable" \
 go test -race -v ./tests/integration/...
 ```
 
