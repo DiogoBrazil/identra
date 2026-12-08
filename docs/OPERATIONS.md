@@ -75,13 +75,33 @@ When rotating the instance `MASTER_KEY` (32+ bytes encoded in base64 or hex):
 3. Atomically re-encrypts `signing_keys`, `user_credentials` (`type='totp'`), and `administrators.totp_secret_enc` inside a transaction.
 4. Update `MASTER_KEY_FILE` to point to the new key and restart `identra serve`.
 
-## 6. Observability & Health Checks
+## 6. Outbound E-mail (Password Reset)
+
+Self-service password reset is delivered by e-mail through one SMTP relay configured for the whole instance. With `SMTP_HOST` unset, delivery is disabled and every realm's reset pages answer `404`.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `SMTP_HOST` | — | Enables delivery. Hosts resolving to private/loopback addresses are refused unless `SMTP_ALLOW_PRIVATE_HOST=true` (not allowed in production). |
+| `SMTP_PORT` | `587` | |
+| `SMTP_TLS` | `starttls` | `starttls` (required, not opportunistic), `tls` (implicit, usually port 465) or `none` (development only; refused in production). |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | — | `SMTP_PASSWORD_FILE` reads the password from a mounted secret. |
+| `SMTP_FROM` | — | Required when `SMTP_HOST` is set, e.g. `Identra <no-reply@example.com>`. |
+
+Messages are queued in the encrypted `notification_outbox` and delivered by an in-process worker every 5 seconds. Each job is leased for 2 minutes (several replicas can run safely) and retried with backoff. Administrators then enable recovery per realm in the Admin Console (realm settings → *Recuperação de senha*), choosing the e-mail attribute. Reset links point at `PUBLIC_BASE_URL`, are single use and expire after 15 minutes.
+
+## 7. Sessions, Logout and Token Revocation
+
+- `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
+- Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same.
+- JWT access tokens validated locally by resource servers remain valid until they expire (60–900 s, per client). Use introspection or `access_token_format: "opaque"` for immediate revocation.
+
+## 8. Observability & Health Checks
 
 - **Liveness**: `GET /healthz` returns `200 {"status":"ok"}`.
 - **Readiness**: `GET /readyz` executes `pool.Ping()` with a 2s timeout and returns `503` if PostgreSQL is unreachable.
 - **Prometheus Metrics**: Disabled unless `METRICS_ADDR` is configured (e.g., `METRICS_ADDR=127.0.0.1:9090`). Serves `/metrics` on that separate listener with low-cardinality labels (`method`, bounded `route` class, `status` class `2xx`/`4xx`/`5xx`)—never exposing tenant slugs or user IDs.
 
-## 7. Backup & Recovery
+## 9. Backup & Recovery
 
 - Back up the PostgreSQL volume (`pgdata`) with `pg_dump` or physical WAL snapshots (`pg_basebackup`).
 - Store `MASTER_KEY` in an external KMS/vault separately from database backups; database dumps alone cannot decrypt `signing_keys`, TOTP secrets, or encrypted `notification_outbox` payloads without the matching `MASTER_KEY`.

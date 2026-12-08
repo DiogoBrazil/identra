@@ -11,8 +11,10 @@ import type {
   SchemaDefinition,
   SchemaImpactReport,
   SchemaVersion,
+  ServerInfo,
   SessionActor,
-  User
+  User,
+  UserSession
 } from './types';
 
 const CSRF_STORAGE_KEY = 'identra_csrf_token';
@@ -322,4 +324,24 @@ export async function listAuditEvents(params: {
   }
   const res = await request<{ items: AuditEvent[] }>(`/audit-events${suffix}`);
   return res.items ?? [];
+}
+
+let serverInfoCache: Promise<ServerInfo> | null = null;
+
+/** Instance capabilities; cached for the page lifetime because they only change on restart. */
+export function getServerInfo(): Promise<ServerInfo> {
+  serverInfoCache ??= request<ServerInfo>('/server-info').catch((err) => {
+    serverInfoCache = null;
+    throw err;
+  });
+  return serverInfoCache;
+}
+
+export async function listUserSessions(realmID: string, userID: string): Promise<UserSession[]> {
+  const res = await request<{ items: UserSession[] }>(`/realms/${realmID}/users/${userID}/sessions`);
+  return res.items ?? [];
+}
+
+export async function revokeUserSessions(realmID: string, userID: string): Promise<void> {
+  await request<void>(`/realms/${realmID}/users/${userID}/sessions/revoke`, { method: 'POST' });
 }

@@ -35,7 +35,22 @@ type Config struct {
 	TrustedProxies      []netip.Prefix
 	LogFormat           string
 	LogLevel            string
+	SMTP                SMTPConfig
 }
+
+// SMTPConfig configures outbound e-mail (password reset). Delivery is disabled when Host is empty.
+type SMTPConfig struct {
+	Host             string
+	Port             string
+	Username         string
+	Password         string
+	From             string
+	TLSMode          string // starttls (default) | tls | none
+	AllowPrivateHost bool
+}
+
+// Enabled reports whether SMTP delivery is configured.
+func (s SMTPConfig) Enabled() bool { return s.Host != "" }
 
 // LoadFromEnv loads configuration from environment variables and *_FILE secret paths,
 // applying safe defaults and fail-fast validation.
@@ -122,6 +137,35 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		logLevel = "info"
 	}
 
+	smtpPassword, err := getEnvOrFile("SMTP_PASSWORD")
+	if err != nil {
+		return nil, err
+	}
+	envTrim := func(key string) string {
+		v, _ := lookupEnv(key)
+		return strings.TrimSpace(v)
+	}
+	smtpCfg := SMTPConfig{
+		Host:     envTrim("SMTP_HOST"),
+		Port:     envTrim("SMTP_PORT"),
+		Username: envTrim("SMTP_USERNAME"),
+		Password: smtpPassword,
+		From:     envTrim("SMTP_FROM"),
+		TLSMode:  strings.ToLower(envTrim("SMTP_TLS")),
+	}
+	if smtpCfg.Port == "" {
+		smtpCfg.Port = "587"
+	}
+	if smtpCfg.TLSMode == "" {
+		smtpCfg.TLSMode = "starttls"
+	}
+	if raw := envTrim("SMTP_ALLOW_PRIVATE_HOST"); raw != "" {
+		smtpCfg.AllowPrivateHost, err = strconv.ParseBool(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid SMTP_ALLOW_PRIVATE_HOST value %q: %w", raw, err)
+		}
+	}
+
 	var masterKey []byte
 	if masterKeyRaw != "" {
 		masterKey, err = DecodeMasterKey(masterKeyRaw)
@@ -143,6 +187,7 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		TrustedProxies:      trustedProxies,
 		LogFormat:           logFormat,
 		LogLevel:            logLevel,
+		SMTP:                smtpCfg,
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -202,7 +247,26 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("invalid LOG_LEVEL %q: must be debug, info, warn, or error", c.LogLevel)
 	}
 
+	if c.SMTP.Enabled() {
+		if c.SMTP.From == "" {
+			return errors.New("SMTP_FROM is required when SMTP_HOST is set")
+		}
+		switch c.SMTP.TLSMode {
+		case "starttls", "tls", "none":
+		default:
+			return fmt.Errorf("invalid SMTP_TLS %q: must be starttls, tls, or none", c.SMTP.TLSMode)
+		}
+		if c.SMTP.Port != "" {
+			if p, err := strconv.Atoi(c.SMTP.Port); err != nil || p < 1 || p > 65535 {
+				return fmt.Errorf("invalid SMTP_PORT %q", c.SMTP.Port)
+			}
+		}
+	}
+
 	if c.Env == EnvProduction {
+		if c.SMTP.Enabled() && (c.SMTP.TLSMode == "none" || c.SMTP.AllowPrivateHost) {
+			return errors.New("SMTP_TLS=none and SMTP_ALLOW_PRIVATE_HOST are not allowed in production")
+		}
 		if parsedURL.Scheme != "https" {
 			return errors.New("PUBLIC_BASE_URL must use https:// in production")
 		}

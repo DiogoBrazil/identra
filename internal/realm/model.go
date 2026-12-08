@@ -46,6 +46,13 @@ type Settings struct {
 	PasswordMinLength       int    `json:"password_min_length"`
 	SessionTTLSeconds       int    `json:"session_ttl_seconds"`
 	SessionIdleSeconds      int    `json:"session_idle_seconds"`
+	// StandardClaims maps OIDC standard claims (name, email, ...) to realm attribute names.
+	// nil keeps the legacy same-name mapping; an empty object disables standard claims.
+	StandardClaims map[string]string `json:"standard_claims"`
+	// PasswordResetEnabled exposes self-service password reset by e-mail (requires SMTP).
+	PasswordResetEnabled bool `json:"password_reset_enabled"`
+	// RecoveryEmailAttribute names the e-mail attribute that receives password reset links.
+	RecoveryEmailAttribute string `json:"recovery_email_attribute,omitempty"`
 }
 
 // DefaultSettings returns Secure-by-Default settings aligned with NIST SP 800-63B Rev 4.
@@ -80,6 +87,15 @@ func (s Settings) Validate() error {
 	}
 	if s.SessionIdleSeconds != 0 && (s.SessionIdleSeconds < 60 || s.SessionIdleSeconds > 7*86400) {
 		return fmtError(ErrInvalidSettings, "session_idle_seconds must be between 60 and 604800")
+	}
+	if err := validateStandardClaims(s.StandardClaims); err != nil {
+		return err
+	}
+	if s.RecoveryEmailAttribute != "" && !attributeNameRegexp.MatchString(s.RecoveryEmailAttribute) {
+		return fmtError(ErrInvalidSettings, "recovery_email_attribute must be a valid attribute name")
+	}
+	if s.PasswordResetEnabled && s.RecoveryEmailAttribute == "" {
+		return fmtError(ErrInvalidSettings, "password_reset_enabled requires recovery_email_attribute")
 	}
 	return nil
 }

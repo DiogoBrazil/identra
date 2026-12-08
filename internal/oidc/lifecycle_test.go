@@ -284,6 +284,9 @@ func (r *lifecycleRepo) SetUserinfoFromToken(_ context.Context, _ uuid.UUID, u *
 	u.Subject = sub
 	return nil
 }
+func (r *lifecycleRepo) PrivateClaims(context.Context, uuid.UUID, string, string, []string) (map[string]any, error) {
+	return nil, nil
+}
 func (r *lifecycleRepo) SetUserinfoFromRequest(_ context.Context, _ uuid.UUID, u *zoidc.UserInfo, sub, _ string, _ []string) error {
 	u.Subject = sub
 	return nil

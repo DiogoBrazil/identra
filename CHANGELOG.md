@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- Configurable token claims (ADR-0008):
+  - Realm mapping of OIDC standard claims to schema attributes.
+  - Per-client delivery of standard claims to the ID and access tokens.
+  - Custom claim mappings with token destinations (`access_token`, `id_token`, `userinfo`).
+- Per-client token options: opaque access tokens (`access_token_format: "opaque"`) and turning refresh tokens off (`refresh_token_enabled: false`).
+- Self-service password reset by e-mail, with forgot-password and reset-password pages. The OIDC authorization context is preserved.
+- SMTP configuration through `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD[_FILE]`, `SMTP_FROM` and `SMTP_ALLOW_PRIVATE_HOST`, plus an outbox worker with job leases.
+- "End all sessions" on the account page and in the Admin API: `GET|POST /api/v1/admin/realms/{id}/users/{user_id}/sessions[/revoke]`.
+- `GET /api/v1/admin/server-info`.
+- Admin Console:
+  - Visual attribute editor, replacing JSON editing (a read-only JSON view remains).
+  - Client editing: TTLs, refresh, token format, claims and URLs.
+  - Integration panel with endpoints and an example PKCE authorization URL.
+  - Realm settings for sessions, standard claims and recovery.
+  - User sessions view.
+- `show_on_registration` attribute flag. Required attributes are always shown on registration.
+
+### Changed
+- RP-Initiated Logout ends only the SSO session identified by the `id_token_hint` `sid` or the browser cookie. It revokes that session's tokens across all clients and clears the cookie.
+- ID tokens include `sid`.
+- Refresh token use extends the session idle timeout, up to its absolute lifetime. Refresh tokens never outlive their session.
+- Password reset is atomic and revokes sessions, refresh tokens and access tokens.
+- Registration keeps the pending OIDC authorization request and returns the user to the application.
+- Publishing a user schema is refused when it would rename an attribute, remove its last login identifier, or remove, make sensitive or retype an attribute referenced by claims or recovery settings.
+
 ## [1.0.0] - 2026-12-06
 
 ### Added

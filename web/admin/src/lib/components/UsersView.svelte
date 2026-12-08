@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { createUser, deleteUser, listUsers, updateUser } from '../api';
+  import { createUser, deleteUser, getPublishedSchema, listUserSessions, listUsers, revokeUserSessions, updateUser } from '../api';
   import { extractUserPrimaryLabel, formatDateTime, shortID } from '../format';
-  import type { User } from '../types';
+  import type { AttributeDefinition, User, UserSession } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
@@ -17,29 +17,52 @@
 
   let { realmID }: Props = $props();
 
+  const PAGE_SIZE = 25;
+
   let users: User[] = $state([]);
+  let schemaAttrs: AttributeDefinition[] = $state([]);
+  let offset = $state(0);
+  let hasMore = $state(false);
+  let statusFilter = $state<'all' | 'enabled' | 'disabled' | 'locked'>('all');
+  let searchQuery = $state('');
+
   let loading = $state(false);
   let busy = $state(false);
   let errorMsg = $state('');
   let modalError = $state('');
   let feedback = $state('');
-  let searchQuery = $state('');
 
   let createModal: Modal | undefined = $state();
   let editModal: Modal | undefined = $state();
   let deleteModal: Modal | undefined = $state();
+  let sessionsModal: Modal | undefined = $state();
+  let sessionsUser = $state<User | null>(null);
+  let sessions = $state<UserSession[]>([]);
+  let sessionsLoading = $state(false);
 
+  // Create modal state (supports both schema-driven form & JSON mode)
+  let createMode = $state<'form' | 'json'>('form');
+  let createFormVals = $state<Record<string, unknown>>({});
   let attrJSON = $state('{\n  "email": ""\n}');
   let password = $state('');
   let showPassword = $state(false);
+
+  // Edit modal state
+  let editMode = $state<'form' | 'json'>('form');
   let editing: User | null = $state(null);
+  let editFormVals = $state<Record<string, unknown>>({});
   let editAttrJSON = $state('{}');
   let deleting: User | null = $state(null);
 
+  const sensitiveSet = $derived(new Set(schemaAttrs.filter((a) => a.sensitive).map((a) => a.name)));
+
   const filteredUsers = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return users;
     return users.filter((u) => {
+      if (statusFilter === 'enabled' && !u.enabled) return false;
+      if (statusFilter === 'disabled' && u.enabled) return false;
+      if (statusFilter === 'locked' && !u.locked_until) return false;
+      if (!q) return true;
       if (u.id.toLowerCase().includes(q)) return true;
       return JSON.stringify(u.attributes ?? {}).toLowerCase().includes(q);
     });
@@ -47,9 +70,9 @@
 
   const stats = $derived([
     {
-      label: 'Usuários listados',
+      label: 'Nesta página',
       value: users.length,
-      meta: 'Limite por página: 50'
+      meta: `Página ${Math.floor(offset / PAGE_SIZE) + 1} · máx. ${PAGE_SIZE}`
     },
     {
       label: 'Contas ativas',
@@ -83,7 +106,15 @@
     loading = true;
     errorMsg = '';
     try {
-      users = await listUsers(realmID);
+      const [userList, schema] = await Promise.all([
+        listUsers(realmID, PAGE_SIZE + 1, offset),
+        getPublishedSchema(realmID).catch(() => null)
+      ]);
+      hasMore = userList.length > PAGE_SIZE;
+      users = hasMore ? userList.slice(0, PAGE_SIZE) : userList;
+      schemaAttrs = schema
+        ? [...schema.definition.attributes].sort((a, b) => a.display_order - b.display_order)
+        : [];
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os usuários.';
     } finally {
@@ -93,22 +124,145 @@
 
   $effect(() => {
     void realmID;
+    void offset;
     refresh();
   });
 
+  function defaultsFromSchema(): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const a of schemaAttrs) {
+      if (a.default_value !== undefined) {
+        out[a.name] = a.default_value;
+      } else if (a.type === 'boolean') {
+        out[a.name] = false;
+      }
+    }
+    return out;
+  }
+
+  function formToAttributes(vals: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const a of schemaAttrs) {
+      const raw = vals[a.name];
+      if (a.type === 'boolean') {
+        out[a.name] = Boolean(raw);
+        continue;
+      }
+      if (raw === undefined || raw === null) continue;
+      if (a.type === 'array') {
+        const lines = Array.isArray(raw)
+          ? raw.map((x) => String(x).trim()).filter(Boolean)
+          : String(raw).split('\n').map((s) => s.trim()).filter(Boolean);
+        if (lines.length === 0) continue;
+        const itemType = a.validation?.array_item_type || 'string';
+        out[a.name] = lines.map((line) => {
+          if (itemType === 'integer') return parseInt(line, 10);
+          if (itemType === 'decimal') return parseFloat(line);
+          if (itemType === 'boolean') return line === 'true';
+          return line;
+        });
+        continue;
+      }
+      const str = String(raw).trim();
+      if (str === '') continue;
+      if (a.type === 'integer') {
+        const parsed = parseInt(str, 10);
+        if (!Number.isNaN(parsed)) out[a.name] = parsed;
+      } else if (a.type === 'decimal') {
+        const parsed = parseFloat(str);
+        if (!Number.isNaN(parsed)) out[a.name] = parsed;
+      } else {
+        out[a.name] = str;
+      }
+    }
+    return out;
+  }
+
+  function attributesToForm(attrs: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...attrs };
+    for (const a of schemaAttrs) {
+      const raw = attrs[a.name];
+      if (a.type === 'boolean') {
+        out[a.name] = Boolean(raw);
+      } else if (a.type === 'array' && Array.isArray(raw)) {
+        out[a.name] = raw.map((x) => String(x)).join('\n');
+      } else if (raw !== undefined && raw !== null) {
+        out[a.name] = String(raw);
+      } else {
+        out[a.name] = '';
+      }
+    }
+    return out;
+  }
+
   function openCreate() {
     modalError = '';
-    attrJSON = '{\n  "email": ""\n}';
+    const defs = defaultsFromSchema();
+    createFormVals = attributesToForm(defs);
+    attrJSON = JSON.stringify(schemaAttrs.length ? defs : { email: '' }, null, 2);
+    createMode = schemaAttrs.length > 0 ? 'form' : 'json';
     password = '';
     showPassword = false;
     createModal?.open();
   }
 
+  function switchCreateMode(next: 'form' | 'json') {
+    if (next === createMode) return;
+    if (next === 'json') {
+      attrJSON = JSON.stringify(formToAttributes(createFormVals), null, 2);
+    } else if (createJSONState.valid) {
+      createFormVals = attributesToForm(JSON.parse(attrJSON) as Record<string, unknown>);
+    }
+    createMode = next;
+  }
+
   function openEdit(u: User) {
     modalError = '';
     editing = u;
-    editAttrJSON = JSON.stringify(u.attributes, null, 2);
+    editFormVals = attributesToForm(u.attributes ?? {});
+    editAttrJSON = JSON.stringify(u.attributes ?? {}, null, 2);
+    editMode = schemaAttrs.length > 0 ? 'form' : 'json';
     editModal?.open();
+  }
+
+  function switchEditMode(next: 'form' | 'json') {
+    if (next === editMode) return;
+    if (next === 'json') {
+      editAttrJSON = JSON.stringify(formToAttributes(editFormVals), null, 2);
+    } else if (editJSONState.valid) {
+      editFormVals = attributesToForm(JSON.parse(editAttrJSON) as Record<string, unknown>);
+    }
+    editMode = next;
+  }
+
+  async function openSessions(u: User) {
+    modalError = '';
+    sessionsUser = u;
+    sessions = [];
+    sessionsLoading = true;
+    sessionsModal?.open();
+    try {
+      sessions = await listUserSessions(realmID, u.id);
+    } catch (err) {
+      modalError = err instanceof Error ? err.message : 'Não foi possível carregar as sessões.';
+    } finally {
+      sessionsLoading = false;
+    }
+  }
+
+  async function confirmRevokeSessions() {
+    if (!sessionsUser) return;
+    busy = true;
+    modalError = '';
+    try {
+      await revokeUserSessions(realmID, sessionsUser.id);
+      sessionsModal?.close();
+      feedback = `Sessões de ${extractUserPrimaryLabel(sessionsUser).primary} encerradas. Tokens e refresh tokens foram revogados.`;
+    } catch (err) {
+      modalError = err instanceof Error ? err.message : 'Não foi possível encerrar as sessões.';
+    } finally {
+      busy = false;
+    }
   }
 
   function openDelete(u: User) {
@@ -138,7 +292,10 @@
     busy = true;
     modalError = '';
     try {
-      const attrs = JSON.parse(attrJSON) as Record<string, unknown>;
+      const attrs =
+        createMode === 'form' && schemaAttrs.length > 0
+          ? formToAttributes(createFormVals)
+          : (JSON.parse(attrJSON) as Record<string, unknown>);
       await createUser(realmID, attrs, password || undefined);
       createModal?.close();
       feedback = 'Usuário criado com sucesso.';
@@ -156,7 +313,10 @@
     busy = true;
     modalError = '';
     try {
-      const attrs = JSON.parse(editAttrJSON) as Record<string, unknown>;
+      const attrs =
+        editMode === 'form' && schemaAttrs.length > 0
+          ? formToAttributes(editFormVals)
+          : (JSON.parse(editAttrJSON) as Record<string, unknown>);
       await updateUser(realmID, editing.id, editing.version, attrs);
       editModal?.close();
       feedback = 'Atributos do usuário atualizados.';
@@ -183,14 +343,40 @@
       busy = false;
     }
   }
+
+  function inputTypeForAttr(t: AttributeDefinition['type']): string {
+    switch (t) {
+      case 'email': return 'email';
+      case 'phone': return 'tel';
+      case 'date': return 'date';
+      case 'datetime': return 'datetime-local';
+      case 'integer':
+      case 'decimal': return 'number';
+      default: return 'text';
+    }
+  }
+
+  function previewAttributeEntries(attrs: Record<string, unknown>): [string, string][] {
+    return Object.entries(attrs ?? {}).slice(0, 3).map(([k, v]) => [
+      k,
+      sensitiveSet.has(k) ? '••••••' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+    ]);
+  }
 </script>
 
 <div class="space-y-5">
   <PageHeader
     headingId="users-heading"
     title="Usuários do realm"
-    description="Identidades gerenciadas e validadas rigorosamente contra a versão publicada do JSON Schema do realm."
+    description="Identidades gerenciadas e validadas rigorosamente contra a versão publicada do esquema do realm."
   >
+    {#snippet meta()}
+      {#if schemaAttrs.length > 0}
+        <Badge tone="brand" label={`Formulário ativo (${schemaAttrs.length} campos)`} />
+      {:else}
+        <Badge tone="warning" label="Sem esquema publicado" />
+      {/if}
+    {/snippet}
     {#snippet actions()}
       <button type="button" onclick={openCreate} class="btn btn-primary">
         <Icon name="plus" size={16} />
@@ -208,22 +394,30 @@
     <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
 
-  {#if users.length > 0}
+  {#if users.length > 0 || offset > 0}
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="relative w-full sm:max-w-xs">
-        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
-          <Icon name="search" size={15} />
-        </span>
-        <input
-          type="search"
-          aria-label="Filtrar usuários"
-          placeholder="Buscar por e-mail, atributo ou UUID…"
-          bind:value={searchQuery}
-          class="input-field pl-9"
-        />
+      <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+        <div class="relative w-full sm:max-w-xs">
+          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+            <Icon name="search" size={15} />
+          </span>
+          <input
+            type="search"
+            aria-label="Filtrar usuários"
+            placeholder="Buscar por e-mail, atributo ou UUID…"
+            bind:value={searchQuery}
+            class="input-field pl-9"
+          />
+        </div>
+        <select aria-label="Filtrar por status" bind:value={statusFilter} class="select-field w-auto min-w-40">
+          <option value="all">Todos os status</option>
+          <option value="enabled">Somente ativos</option>
+          <option value="disabled">Desativados</option>
+          <option value="locked">Bloqueados</option>
+        </select>
       </div>
       <p class="text-xs text-[#656b75] tabular-nums">
-        Exibindo <strong class="text-[#141619]">{filteredUsers.length}</strong> de {users.length}
+        Exibindo <strong class="text-[#141619]">{filteredUsers.length}</strong> nesta página
       </p>
     </div>
   {/if}
@@ -232,7 +426,7 @@
     <div class="surface-card p-10 text-center text-sm text-[#656b75]">
       Carregando usuários do realm…
     </div>
-  {:else if users.length === 0}
+  {:else if users.length === 0 && offset === 0}
     <div class="surface-card">
       <EmptyState
         icon="users"
@@ -251,19 +445,19 @@
     <div class="surface-card">
       <EmptyState
         icon="search"
-        title="Nenhum usuário corresponde à busca"
-        description={`Nenhum registro contém "${searchQuery}".`}
+        title="Nenhum usuário corresponde aos filtros"
+        description="Ajuste o texto de busca ou o filtro de status."
       >
         {#snippet action()}
-          <button type="button" onclick={() => { searchQuery = ''; }} class="btn btn-secondary btn-sm">
-            Limpar busca
+          <button type="button" onclick={() => { searchQuery = ''; statusFilter = 'all'; }} class="btn btn-secondary btn-sm">
+            Limpar filtros
           </button>
         {/snippet}
       </EmptyState>
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="users-heading" class="table-wrapper">
+    <div tabindex="0" role="region" aria-labelledby="users-heading" class="table-wrapper table-wrapper-dense">
       <table class="responsive-table">
         <caption class="visually-hidden">Usuários cadastrados no realm selecionado</caption>
         <thead>
@@ -279,13 +473,13 @@
         <tbody>
           {#each filteredUsers as u (u.id)}
             {@const identityLabel = extractUserPrimaryLabel(u)}
-            {@const attrKeys = Object.keys(u.attributes ?? {})}
+            {@const attrEntries = Object.entries(u.attributes ?? {})}
             <tr>
               <th scope="row">
-                <div class="flex flex-col gap-0.5">
-                  <span class="font-semibold text-[#141619]">{identityLabel.primary}</span>
+                <div class="flex flex-col gap-0.5 min-w-0">
+                  <span class="font-semibold text-[#141619] cell-truncate">{identityLabel.primary}</span>
                   {#if identityLabel.secondary}
-                    <span class="text-xs font-normal text-[#4a4f57]">{identityLabel.secondary}</span>
+                    <span class="text-xs font-normal text-[#4a4f57] cell-truncate">{identityLabel.secondary}</span>
                   {/if}
                   <div class="flex items-center gap-1 mt-0.5">
                     <span class="font-mono text-[11px] font-normal text-[#656b75]" title={u.id}>
@@ -307,15 +501,32 @@
                   {/if}
                 </div>
               </td>
-              <td data-label="Esquema" class="tabular-nums">
+              <td data-label="Esquema" class="tabular-nums whitespace-nowrap">
                 <span class="code-pill">v{u.schema_version}</span>
                 <span class="text-xs text-[#656b75] ml-1">rev. {u.version}</span>
               </td>
               <td data-label="Atributos" class="max-w-sm">
-                <details>
-                  <summary>{attrKeys.length} {attrKeys.length === 1 ? 'atributo' : 'atributos'}</summary>
-                  <pre class="font-mono">{JSON.stringify(u.attributes, null, 2)}</pre>
-                </details>
+                <div class="flex flex-wrap gap-1 mb-1">
+                  {#each previewAttributeEntries(u.attributes ?? {}) as [k, v]}
+                    <span class="inline-flex items-center gap-1 rounded bg-[#f1f0eb] border border-[#e3e2db] px-1.5 py-0.5 text-[11px] max-w-44">
+                      <span class="font-mono text-[#656b75]">{k}:</span>
+                      <span class="font-medium text-[#141619] cell-truncate">{v}</span>
+                    </span>
+                  {/each}
+                </div>
+                {#if attrEntries.length > 0}
+                  <details>
+                    <summary>{attrEntries.length} {attrEntries.length === 1 ? 'campo completo' : 'campos completos'}</summary>
+                    <dl class="kv-list">
+                      {#each attrEntries as [k, v]}
+                        <div class="kv-row">
+                          <dt class="kv-key">{k}:</dt>
+                          <dd class="kv-val">{sensitiveSet.has(k) ? '••••••' : typeof v === 'object' ? JSON.stringify(v) : String(v)}</dd>
+                        </div>
+                      {/each}
+                    </dl>
+                  </details>
+                {/if}
               </td>
               <td data-label="Criado em" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={u.created_at}>
                 {formatDateTime(u.created_at)}
@@ -325,6 +536,10 @@
                   <button type="button" onclick={() => openEdit(u)} class="btn btn-secondary btn-sm">
                     <Icon name="edit" size={13} />
                     <span>Editar</span>
+                  </button>
+                  <button type="button" onclick={() => openSessions(u)} class="btn btn-secondary btn-sm">
+                    <Icon name="logout" size={13} />
+                    <span>Sessões</span>
                   </button>
                   <button type="button" onclick={() => openDelete(u)} class="btn btn-danger-outline btn-sm">
                     <Icon name="trash" size={13} />
@@ -337,48 +552,133 @@
         </tbody>
       </table>
     </div>
+
+    {#if offset > 0 || hasMore}
+      <div class="flex items-center justify-between gap-3 pt-1">
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          disabled={offset === 0 || loading}
+          onclick={() => { offset = Math.max(0, offset - PAGE_SIZE); }}
+        >
+          <Icon name="chevron-left" size={14} />
+          <span>Anterior</span>
+        </button>
+        <span class="text-xs text-[#656b75] tabular-nums">
+          Página {Math.floor(offset / PAGE_SIZE) + 1}
+        </span>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          disabled={!hasMore || loading}
+          onclick={() => { offset += PAGE_SIZE; }}
+        >
+          <span>Próxima</span>
+          <Icon name="chevron-right" size={14} />
+        </button>
+      </div>
+    {/if}
   {/if}
 </div>
 
 <!-- Create User Modal -->
 <Modal
   bind:this={createModal}
+  wide
   title="Criar usuário"
-  subtitle="Os atributos informados serão validados pelo esquema publicado neste realm."
+  subtitle="Preencha os atributos definidos no esquema publicado deste realm."
   titleId="create-user-title"
 >
   {#if modalError}
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
-  <form id="create-user-form" onsubmit={submitCreate} class="space-y-4">
-    <div>
-      <div class="flex items-center justify-between gap-2 mb-1">
-        <label for="user-attrs" class="field-label mb-0">Atributos (objeto JSON)</label>
-        <div class="flex items-center gap-2">
-          <Badge
-            tone={createJSONState.valid ? 'success' : 'danger'}
-            label={createJSONState.valid ? 'JSON válido' : 'JSON inválido'}
-          />
-          <button type="button" onclick={formatCreateJSON} class="btn btn-ghost btn-sm py-1 px-2 min-h-7 text-xs">
-            Formatar
-          </button>
-        </div>
-      </div>
-      <!-- svelte-ignore a11y_autofocus -->
-      <textarea
-        id="user-attrs"
-        rows="7"
-        required
-        autofocus
-        bind:value={attrJSON}
-        class="form-control textarea-field font-mono text-xs"
-      ></textarea>
-      {#if !createJSONState.valid}
-        <p class="mt-1 text-xs text-[#991b1b]">{createJSONState.error}</p>
-      {/if}
-    </div>
 
-    <div>
+  {#if schemaAttrs.length > 0}
+    <div class="flex items-center gap-1.5 mb-4" role="group" aria-label="Modo de edição">
+      <button type="button" aria-pressed={createMode === 'form'} onclick={() => switchCreateMode('form')} class={`btn btn-sm ${createMode === 'form' ? 'btn-primary' : 'btn-secondary'}`}>
+        Formulário guiado
+      </button>
+      <button type="button" aria-pressed={createMode === 'json'} onclick={() => switchCreateMode('json')} class={`btn btn-sm ${createMode === 'json' ? 'btn-primary' : 'btn-secondary'}`}>
+        JSON avançado
+      </button>
+    </div>
+  {/if}
+
+  <form id="create-user-form" onsubmit={submitCreate} class="space-y-4">
+    {#if createMode === 'form' && schemaAttrs.length > 0}
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        {#each schemaAttrs as attr (attr.name)}
+          <div class={attr.type === 'boolean' || attr.type === 'array' ? 'sm:col-span-2' : ''}>
+            {#if attr.type === 'boolean'}
+              <label class="check-option">
+                <input
+                  type="checkbox"
+                  checked={Boolean(createFormVals[attr.name])}
+                  onchange={(e) => { createFormVals[attr.name] = (e.currentTarget as HTMLInputElement).checked; }}
+                />
+                <span>{attr.label}</span>
+              </label>
+            {:else if attr.type === 'enum'}
+              <label for={`cf_${attr.name}`} class="field-label">
+                {attr.label}{#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+              </label>
+              {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              <select
+                id={`cf_${attr.name}`}
+                required={attr.required}
+                class="select-field"
+                value={String(createFormVals[attr.name] ?? '')}
+                onchange={(e) => { createFormVals[attr.name] = (e.currentTarget as HTMLSelectElement).value; }}
+              >
+                <option value="">--</option>
+                {#each attr.validation?.enum_options ?? [] as opt}<option value={opt}>{opt}</option>{/each}
+              </select>
+            {:else if attr.type === 'array'}
+              <label for={`cf_${attr.name}`} class="field-label">
+                {attr.label} (um item por linha){#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+              </label>
+              {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              <textarea
+                id={`cf_${attr.name}`}
+                rows="3"
+                required={attr.required}
+                class="textarea-field font-mono text-xs"
+                value={String(createFormVals[attr.name] ?? '')}
+                oninput={(e) => { createFormVals[attr.name] = (e.currentTarget as HTMLTextAreaElement).value; }}
+              ></textarea>
+            {:else}
+              <label for={`cf_${attr.name}`} class="field-label">
+                {attr.label}{#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+              </label>
+              {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              <input
+                id={`cf_${attr.name}`}
+                type={inputTypeForAttr(attr.type)}
+                step={attr.type === 'decimal' ? 'any' : attr.type === 'integer' ? '1' : undefined}
+                required={attr.required}
+                class="form-control input-field"
+                value={String(createFormVals[attr.name] ?? '')}
+                oninput={(e) => { createFormVals[attr.name] = (e.currentTarget as HTMLInputElement).value; }}
+              />
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {:else}
+      <div>
+        <div class="flex items-center justify-between gap-2 mb-1">
+          <label for="user-attrs" class="field-label mb-0">Atributos (objeto JSON)</label>
+          <div class="flex items-center gap-2">
+            <Badge tone={createJSONState.valid ? 'success' : 'danger'} label={createJSONState.valid ? 'JSON válido' : 'JSON inválido'} />
+            <button type="button" onclick={formatCreateJSON} class="btn btn-ghost btn-sm py-1 px-2 min-h-7 text-xs">Formatar</button>
+          </div>
+        </div>
+        <textarea id="user-attrs" rows="7" required bind:value={attrJSON} class="form-control textarea-field font-mono text-xs"></textarea>
+        {#if !createJSONState.valid}<p class="mt-1 text-xs text-[#991b1b]">{createJSONState.error}</p>{/if}
+      </div>
+    {/if}
+
+    <div class="pt-3 border-t border-[#e3e2db]">
       <label for="user-pw" class="field-label">Senha inicial (opcional)</label>
       <span class="field-hint">Respeita o comprimento mínimo configurado nas políticas do realm.</span>
       <div class="relative">
@@ -403,10 +703,8 @@
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => createModal?.close()} class="btn btn-secondary">
-      Cancelar
-    </button>
-    <button type="submit" form="create-user-form" disabled={busy || !createJSONState.valid} class="btn btn-primary">
+    <button type="button" onclick={() => createModal?.close()} class="btn btn-secondary">Cancelar</button>
+    <button type="submit" form="create-user-form" disabled={busy || (createMode === 'json' && !createJSONState.valid)} class="btn btn-primary">
       {busy ? 'Salvando…' : 'Criar usuário'}
     </button>
   {/snippet}
@@ -415,6 +713,7 @@
 <!-- Edit User Modal -->
 <Modal
   bind:this={editModal}
+  wide
   title="Editar atributos do usuário"
   subtitle={editing ? `UUID: ${editing.id} · revisão ${editing.version}` : undefined}
   titleId="edit-user-title"
@@ -422,41 +721,134 @@
   {#if modalError}
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
-  <form id="edit-user-form" onsubmit={submitEdit} class="space-y-4">
-    <div>
-      <div class="flex items-center justify-between gap-2 mb-1">
-        <label for="edit-user-attrs" class="field-label mb-0">Atributos (objeto JSON)</label>
-        <div class="flex items-center gap-2">
-          <Badge
-            tone={editJSONState.valid ? 'success' : 'danger'}
-            label={editJSONState.valid ? 'JSON válido' : 'JSON inválido'}
-          />
-          <button type="button" onclick={formatEditJSON} class="btn btn-ghost btn-sm py-1 px-2 min-h-7 text-xs">
-            Formatar
-          </button>
-        </div>
-      </div>
-      <!-- svelte-ignore a11y_autofocus -->
-      <textarea
-        id="edit-user-attrs"
-        rows="9"
-        required
-        autofocus
-        bind:value={editAttrJSON}
-        class="form-control textarea-field font-mono text-xs"
-      ></textarea>
-      {#if !editJSONState.valid}
-        <p class="mt-1 text-xs text-[#991b1b]">{editJSONState.error}</p>
-      {/if}
+
+  {#if schemaAttrs.length > 0}
+    <div class="flex items-center gap-1.5 mb-4" role="group" aria-label="Modo de edição">
+      <button type="button" aria-pressed={editMode === 'form'} onclick={() => switchEditMode('form')} class={`btn btn-sm ${editMode === 'form' ? 'btn-primary' : 'btn-secondary'}`}>
+        Formulário guiado
+      </button>
+      <button type="button" aria-pressed={editMode === 'json'} onclick={() => switchEditMode('json')} class={`btn btn-sm ${editMode === 'json' ? 'btn-primary' : 'btn-secondary'}`}>
+        JSON avançado
+      </button>
     </div>
+  {/if}
+
+  <form id="edit-user-form" onsubmit={submitEdit} class="space-y-4">
+    {#if editMode === 'form' && schemaAttrs.length > 0}
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        {#each schemaAttrs as attr (attr.name)}
+          <div class={attr.type === 'boolean' || attr.type === 'array' ? 'sm:col-span-2' : ''}>
+            {#if attr.type === 'boolean'}
+              <label class="check-option">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editFormVals[attr.name])}
+                  onchange={(e) => { editFormVals[attr.name] = (e.currentTarget as HTMLInputElement).checked; }}
+                />
+                <span>{attr.label}</span>
+              </label>
+            {:else if attr.type === 'enum'}
+              <label for={`ef_${attr.name}`} class="field-label">
+                {attr.label}{#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+              </label>
+              {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              <select
+                id={`ef_${attr.name}`}
+                required={attr.required}
+                class="select-field"
+                value={String(editFormVals[attr.name] ?? '')}
+                onchange={(e) => { editFormVals[attr.name] = (e.currentTarget as HTMLSelectElement).value; }}
+              >
+                <option value="">--</option>
+                {#each attr.validation?.enum_options ?? [] as opt}<option value={opt}>{opt}</option>{/each}
+              </select>
+            {:else if attr.type === 'array'}
+              <label for={`ef_${attr.name}`} class="field-label">
+                {attr.label} (um item por linha){#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+              </label>
+              {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              <textarea
+                id={`ef_${attr.name}`}
+                rows="3"
+                required={attr.required}
+                class="textarea-field font-mono text-xs"
+                value={String(editFormVals[attr.name] ?? '')}
+                oninput={(e) => { editFormVals[attr.name] = (e.currentTarget as HTMLTextAreaElement).value; }}
+              ></textarea>
+            {:else}
+              <label for={`ef_${attr.name}`} class="field-label">
+                {attr.label}{#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+              </label>
+              {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              <input
+                id={`ef_${attr.name}`}
+                type={inputTypeForAttr(attr.type)}
+                step={attr.type === 'decimal' ? 'any' : attr.type === 'integer' ? '1' : undefined}
+                required={attr.required}
+                class="form-control input-field"
+                value={String(editFormVals[attr.name] ?? '')}
+                oninput={(e) => { editFormVals[attr.name] = (e.currentTarget as HTMLInputElement).value; }}
+              />
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {:else}
+      <div>
+        <div class="flex items-center justify-between gap-2 mb-1">
+          <label for="edit-user-attrs" class="field-label mb-0">Atributos (objeto JSON)</label>
+          <div class="flex items-center gap-2">
+            <Badge tone={editJSONState.valid ? 'success' : 'danger'} label={editJSONState.valid ? 'JSON válido' : 'JSON inválido'} />
+            <button type="button" onclick={formatEditJSON} class="btn btn-ghost btn-sm py-1 px-2 min-h-7 text-xs">Formatar</button>
+          </div>
+        </div>
+        <textarea id="edit-user-attrs" rows="9" required bind:value={editAttrJSON} class="form-control textarea-field font-mono text-xs"></textarea>
+        {#if !editJSONState.valid}<p class="mt-1 text-xs text-[#991b1b]">{editJSONState.error}</p>{/if}
+      </div>
+    {/if}
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => editModal?.close()} class="btn btn-secondary">
-      Cancelar
-    </button>
-    <button type="submit" form="edit-user-form" disabled={busy || !editJSONState.valid} class="btn btn-primary">
+    <button type="button" onclick={() => editModal?.close()} class="btn btn-secondary">Cancelar</button>
+    <button type="submit" form="edit-user-form" disabled={busy || (editMode === 'json' && !editJSONState.valid)} class="btn btn-primary">
       {busy ? 'Salvando…' : 'Salvar alterações'}
+    </button>
+  {/snippet}
+</Modal>
+
+<!-- User Sessions Modal -->
+<Modal
+  bind:this={sessionsModal}
+  title="Sessões ativas"
+  subtitle={sessionsUser ? extractUserPrimaryLabel(sessionsUser).primary : undefined}
+  titleId="user-sessions-title"
+>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
+  {/if}
+  {#if sessionsLoading}
+    <p class="text-sm text-[#656b75]">Carregando sessões…</p>
+  {:else if sessions.length === 0}
+    <p class="text-sm text-[#656b75]">Nenhuma sessão ativa.</p>
+  {:else}
+    <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db] text-xs">
+      {#each sessions as s (s.id)}
+        <li class="px-3 py-2 flex flex-wrap justify-between gap-2">
+          <span>Login em <strong class="tabular-nums">{formatDateTime(s.auth_time)}</strong> · {s.amr.join(', ') || 'pwd'}</span>
+          <span class="text-[#656b75] tabular-nums">expira {formatDateTime(s.expires_at)}</span>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  <p class="mt-4 text-xs text-[#656b75]">
+    Encerrar revoga as sessões SSO, os refresh tokens e os access tokens do usuário em todas as aplicações, e notifica os clientes com back-channel logout.
+  </p>
+
+  {#snippet footer()}
+    <button type="button" onclick={() => sessionsModal?.close()} class="btn btn-secondary">Fechar</button>
+    <button type="button" disabled={busy || sessionsLoading || sessions.length === 0} onclick={confirmRevokeSessions} class="btn btn-danger">
+      <Icon name="logout" size={15} />
+      <span>{busy ? 'Encerrando…' : 'Encerrar todas as sessões'}</span>
     </button>
   {/snippet}
 </Modal>
@@ -478,9 +870,7 @@
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => deleteModal?.close()} class="btn btn-secondary">
-      Cancelar
-    </button>
+    <button type="button" autofocus onclick={() => deleteModal?.close()} class="btn btn-secondary">Cancelar</button>
     <button type="button" disabled={busy} onclick={confirmDelete} class="btn btn-danger">
       <Icon name="trash" size={15} />
       <span>{busy ? 'Excluindo…' : 'Excluir usuário'}</span>

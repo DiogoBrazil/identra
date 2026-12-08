@@ -19,6 +19,31 @@ services:
       retries: 10
       start_period: 10s
 
+  # Development e-mail catcher: Identra delivers to mailpit:1025 and messages are read at
+  # http://127.0.0.1:${MAILPIT_UI_PORT:-8027}. SMTP is reachable only on the Compose network.
+  mailpit:
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    container_name: identra-mailpit
+    restart: unless-stopped
+    environment:
+      MP_MAX_MESSAGES: 500
+    ports:
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8027}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
   migrate:
     build:
       context: .
@@ -44,6 +69,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      mailpit:
+        condition: service_healthy
     ports:
       - "127.0.0.1:18080:18080"
       - "127.0.0.1:9090:9090"
@@ -58,6 +85,14 @@ services:
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32,::1/128}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Password reset e-mail. Delivery stays disabled while SMTP_HOST is empty.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_ALLOW_PRIVATE_HOST: ${SMTP_ALLOW_PRIVATE_HOST:-false}
     healthcheck:
       test: ["CMD", "/identra", "healthcheck"]
       interval: 10s

@@ -26,7 +26,25 @@ type Service struct {
 	hasher      *crypto.PasswordHasher
 	auditSvc    *audit.Service
 	rateLimiter *MultiDimRateLimiter
+	notifier    LogoutNotifier
+	mfaSvc      *MFAService
 	now         func() time.Time
+}
+
+// SetMFAService attaches TOTP MFA verification and enrollment checks during login.
+func (s *Service) SetMFAService(svc *MFAService) {
+	s.mfaSvc = svc
+}
+
+// SetLogoutNotifier attaches the back-channel logout dispatcher used after sessions end.
+func (s *Service) SetLogoutNotifier(n LogoutNotifier) {
+	s.notifier = n
+}
+
+func (s *Service) notifyLogout(ctx context.Context, rl realm.Realm, targets []LogoutTarget) {
+	if s.notifier != nil && len(targets) > 0 {
+		s.notifier.NotifyLogout(ctx, rl.ID, rl.Slug, targets)
+	}
 }
 
 // NewService constructs an auth Service.
@@ -80,25 +98,43 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realm.Realm, rawI
 		s.recordFailure(ctx, rl.ID, &user.ID, "account_disabled_or_locked")
 		return AuthResult{}, ErrInvalidCredentials
 	}
-	if rl.Settings.MFAPolicy == "required" {
-		return AuthResult{}, ErrMFARequired
-	}
 
 	var newHash string
 	if s.hasher.NeedsRehash(storedHash) {
 		newHash, _ = s.hasher.Hash(ctx, password)
 	}
 
-	return s.issueSession(ctx, rl, user, userAgent, storedHash, newHash)
+	if s.mfaSvc != nil {
+		st, err := s.mfaSvc.Status(ctx, rl.ID, user.ID)
+		if err != nil {
+			return AuthResult{}, err
+		}
+		if st.Enabled {
+			if newHash != "" {
+				_ = s.repo.UpdatePasswordCredential(ctx, rl.ID, user.ID, newHash)
+			}
+			return AuthResult{User: user}, ErrMFARequired
+		}
+		if rl.Settings.MFAPolicy == "required" {
+			if newHash != "" {
+				_ = s.repo.UpdatePasswordCredential(ctx, rl.ID, user.ID, newHash)
+			}
+			return AuthResult{User: user}, ErrMFASetupRequired
+		}
+	} else if rl.Settings.MFAPolicy == "required" {
+		return AuthResult{}, ErrMFARequired
+	}
+
+	return s.issueSessionWithAMR(ctx, rl, user, userAgent, storedHash, newHash, []string{"pwd"}, "1")
 }
 
 // RegisterSelf registers a new user when self_registration_enabled is true for rl,
-// enforces password policy, and opens an initial SSO session.
+// enforces password policy, and opens an initial SSO session (or requires MFA setup when mandatory).
 func (s *Service) RegisterSelf(ctx context.Context, rl realm.Realm, attrs map[string]any, password, clientIP, userAgent string) (AuthResult, error) {
 	if !rl.Settings.SelfRegistrationEnabled {
 		return AuthResult{}, ErrRegistrationDisabled
 	}
-	if rl.Settings.MFAPolicy == "required" {
+	if rl.Settings.MFAPolicy == "required" && s.mfaSvc == nil {
 		return AuthResult{}, ErrMFARequired
 	}
 	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "") {
@@ -114,7 +150,36 @@ func (s *Service) RegisterSelf(ctx context.Context, rl realm.Realm, attrs map[st
 	if err != nil {
 		return AuthResult{}, err
 	}
-	return s.issueSession(ctx, rl, user, userAgent, "", "")
+	if rl.Settings.MFAPolicy == "required" {
+		return AuthResult{User: user}, ErrMFASetupRequired
+	}
+	return s.issueSessionWithAMR(ctx, rl, user, userAgent, "", "", []string{"pwd"}, "1")
+}
+
+// CompleteMFALogin mints an SSO session after successful MFA verification or setup.
+func (s *Service) CompleteMFALogin(ctx context.Context, rl realm.Realm, userID uuid.UUID, userAgent string) (AuthResult, error) {
+	user, err := s.identitySvc.GetUser(ctx, rl.ID, userID)
+	if err != nil {
+		return AuthResult{}, ErrInvalidCredentials
+	}
+	now := s.now()
+	if !user.Enabled || (user.LockedUntil != nil && now.Before(*user.LockedUntil)) {
+		return AuthResult{}, ErrInvalidCredentials
+	}
+	return s.issueSessionWithAMR(ctx, rl, user, userAgent, "", "", []string{"pwd", "otp"}, "urn:identra:acr:mfa")
+}
+
+// VerifyCurrentPassword confirms password matches userID's current password credential without mutating state.
+func (s *Service) VerifyCurrentPassword(ctx context.Context, rl realm.Realm, userID uuid.UUID, password string) error {
+	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, userID)
+	if err != nil {
+		return ErrInvalidCredentials
+	}
+	ok, err := s.hasher.Verify(ctx, password, storedHash)
+	if err != nil || !ok {
+		return ErrInvalidCredentials
+	}
+	return nil
 }
 
 // ValidateSession verifies rawSessionToken within realmID, checks expiration/revocation/user status,
@@ -176,7 +241,12 @@ func (s *Service) ChangePassword(ctx context.Context, rl realm.Realm, sess Sessi
 		ResourceType: "user",
 		Outcome:      audit.OutcomeSuccess,
 	}
-	return s.repo.ChangePassword(ctx, rl.ID, sess.UserID, sess.ID, storedHash, newHash, ev)
+	targets, err := s.repo.ChangePassword(ctx, rl.ID, sess.UserID, sess.ID, storedHash, newHash, ev)
+	if err != nil {
+		return err
+	}
+	s.notifyLogout(ctx, rl, targets)
+	return nil
 }
 
 // ListUserSessions lists active sessions for userID in realmID.
@@ -184,8 +254,8 @@ func (s *Service) ListUserSessions(ctx context.Context, realmID, userID uuid.UUI
 	return s.repo.ListUserSessions(ctx, realmID, userID)
 }
 
-// RevokeUserSession revokes a single session owned by userID in realmID.
-func (s *Service) RevokeUserSession(ctx context.Context, realmID, userID, sessionID uuid.UUID) error {
+// RevokeUserSession revokes a single session owned by userID, with every token bound to it.
+func (s *Service) RevokeUserSession(ctx context.Context, rl realm.Realm, userID, sessionID uuid.UUID) error {
 	ev := audit.Event{
 		EventType:    "auth.session.revoked",
 		ActorType:    "user",
@@ -193,11 +263,16 @@ func (s *Service) RevokeUserSession(ctx context.Context, realmID, userID, sessio
 		ResourceType: "user_session",
 		Outcome:      audit.OutcomeSuccess,
 	}
-	return s.repo.RevokeSession(ctx, realmID, sessionID, userID, ev)
+	targets, err := s.repo.RevokeSession(ctx, rl.ID, sessionID, userID, ev)
+	if err != nil {
+		return err
+	}
+	s.notifyLogout(ctx, rl, targets)
+	return nil
 }
 
-// LogoutSession revokes the active session.
-func (s *Service) LogoutSession(ctx context.Context, sess Session) error {
+// LogoutSession ends the caller's own session, with every token bound to it.
+func (s *Service) LogoutSession(ctx context.Context, rl realm.Realm, sess Session) error {
 	ev := audit.Event{
 		EventType:    "auth.logout",
 		ActorType:    "user",
@@ -205,10 +280,33 @@ func (s *Service) LogoutSession(ctx context.Context, sess Session) error {
 		ResourceType: "user_session",
 		Outcome:      audit.OutcomeSuccess,
 	}
-	return s.repo.RevokeSession(ctx, sess.RealmID, sess.ID, sess.UserID, ev)
+	targets, err := s.repo.RevokeSession(ctx, rl.ID, sess.ID, sess.UserID, ev)
+	if err != nil {
+		return err
+	}
+	s.notifyLogout(ctx, rl, targets)
+	return nil
 }
 
-func (s *Service) issueSession(ctx context.Context, rl realm.Realm, user identity.User, userAgent, verifiedHash, rehash string) (AuthResult, error) {
+// RevokeAllSessions ends every session of userID in the realm ("sair de todos os dispositivos").
+// actorType is "user" for self-service or "administrator" for the admin API.
+func (s *Service) RevokeAllSessions(ctx context.Context, rl realm.Realm, userID uuid.UUID, actorType string, actorID *uuid.UUID) error {
+	ev := audit.Event{
+		EventType:    "auth.sessions.revoked_all",
+		ActorType:    actorType,
+		ActorID:      actorID,
+		ResourceType: "user",
+		Outcome:      audit.OutcomeSuccess,
+	}
+	targets, err := s.repo.RevokeAllUserSessions(ctx, rl.ID, userID, ev)
+	if err != nil {
+		return err
+	}
+	s.notifyLogout(ctx, rl, targets)
+	return nil
+}
+
+func (s *Service) issueSessionWithAMR(ctx context.Context, rl realm.Realm, user identity.User, userAgent, verifiedHash, rehash string, amr []string, acr string) (AuthResult, error) {
 	rawSess, sessHash, err := generateTokenPair()
 	if err != nil {
 		return AuthResult{}, err
@@ -236,8 +334,8 @@ func (s *Service) issueSession(ctx context.Context, rl realm.Realm, user identit
 		SessionTokenHash: sessHash,
 		CSRFTokenHash:    csrfHash,
 		AuthTime:         now,
-		AMR:              []string{"pwd"},
-		ACR:              "1",
+		AMR:              amr,
+		ACR:              acr,
 		UserAgentHash:    hashHex(userAgent),
 		ExpiresAt:        now.Add(absTTL),
 		IdleExpiresAt:    now.Add(idleTTL),

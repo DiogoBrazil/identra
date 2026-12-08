@@ -1,0 +1,148 @@
+<script lang="ts">
+  import type { Client } from '../types';
+  import Alert from './ui/Alert.svelte';
+  import CopyButton from './ui/CopyButton.svelte';
+  import Icon from './ui/Icon.svelte';
+  import Modal from './ui/Modal.svelte';
+
+  interface Props {
+    realmSlug: string;
+    publicBaseURL: string;
+  }
+
+  let { realmSlug, publicBaseURL }: Props = $props();
+
+  let modal: Modal | undefined = $state();
+  let client = $state<Client | null>(null);
+  let redirectURI = $state('');
+  let verifier = $state('');
+  let exampleURL = $state('');
+
+  const issuer = $derived(`${publicBaseURL.replace(/\/+$/, '')}/realms/${realmSlug}`);
+  const endpoints = $derived([
+    { label: 'Issuer', value: issuer },
+    { label: 'Discovery', value: `${issuer}/.well-known/openid-configuration` },
+    { label: 'Autorização', value: `${issuer}/authorize` },
+    { label: 'Token', value: `${issuer}/token` },
+    { label: 'UserInfo', value: `${issuer}/userinfo` },
+    { label: 'Logout (end session)', value: `${issuer}/logout` },
+    { label: 'Revogação', value: `${issuer}/revoke` },
+    { label: 'Introspecção', value: `${issuer}/introspect` },
+    { label: 'JWKS', value: `${issuer}/jwks` }
+  ]);
+  const pages = $derived([
+    { label: 'Login', value: `${issuer}/login` },
+    { label: 'Cadastro', value: `${issuer}/register` },
+    { label: 'Esqueci minha senha', value: `${issuer}/forgot-password` },
+    { label: 'Conta do usuário', value: `${issuer}/account` }
+  ]);
+
+  function base64url(bytes: Uint8Array): string {
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  /** Builds an example authorization request with fresh PKCE S256, state and nonce. */
+  async function generate() {
+    if (!client) return;
+    const random = (n: number) => base64url(crypto.getRandomValues(new Uint8Array(n)));
+    verifier = random(32);
+    const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+    const scopes = client.default_scopes.length ? client.default_scopes : ['openid'];
+    const params = new URLSearchParams({
+      response_type: 'code',
+      client_id: client.client_id,
+      redirect_uri: redirectURI,
+      scope: scopes.join(' '),
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: random(16),
+      nonce: random(16)
+    });
+    exampleURL = `${issuer}/authorize?${params.toString()}`;
+  }
+
+  export function open(c: Client) {
+    client = c;
+    redirectURI = c.redirect_uris[0] ?? '';
+    void generate();
+    modal?.open();
+  }
+</script>
+
+<Modal bind:this={modal} wide title={`Integração · ${client?.client_id ?? ''}`} subtitle="Endereços para configurar a aplicação com OpenID Connect." titleId="integration-title">
+  <div class="space-y-6">
+    <section aria-labelledby="int-endpoints">
+      <h2 id="int-endpoints" class="text-sm font-semibold text-[#141619] mb-2">Endpoints OIDC</h2>
+      <p class="text-xs text-[#656b75] mb-3">
+        Bibliotecas OIDC precisam apenas do issuer ou da URL de discovery; os demais endereços são descobertos automaticamente.
+      </p>
+      <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+        {#each endpoints as e}
+          <div class="flex flex-wrap items-center gap-2 px-3 py-2">
+            <dt class="w-44 shrink-0 text-xs font-medium text-[#4b515b]">{e.label}</dt>
+            <dd class="flex-1 min-w-0 flex items-center gap-1">
+              <span class="font-mono text-[11px] break-all text-[#141619]">{e.value}</span>
+              <CopyButton value={e.value} label={`Copiar ${e.label}`} />
+            </dd>
+          </div>
+        {/each}
+      </dl>
+    </section>
+
+    <section aria-labelledby="int-pages">
+      <h2 id="int-pages" class="text-sm font-semibold text-[#141619] mb-2">Páginas de autenticação</h2>
+      <p class="text-xs text-[#656b75] mb-3">
+        Para o fluxo OIDC, envie o usuário à URL de autorização: o Identra abre o login, o cadastro ou a recuperação de senha
+        mantendo o contexto e devolve o usuário à aplicação ao final.
+      </p>
+      <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+        {#each pages as e}
+          <div class="flex flex-wrap items-center gap-2 px-3 py-2">
+            <dt class="w-44 shrink-0 text-xs font-medium text-[#4b515b]">{e.label}</dt>
+            <dd class="flex-1 min-w-0 flex items-center gap-1">
+              <span class="font-mono text-[11px] break-all text-[#141619]">{e.value}</span>
+              <CopyButton value={e.value} label={`Copiar ${e.label}`} />
+            </dd>
+          </div>
+        {/each}
+      </dl>
+    </section>
+
+    <section aria-labelledby="int-example" class="space-y-3">
+      <h2 id="int-example" class="text-sm font-semibold text-[#141619]">URL de autorização de exemplo</h2>
+      {#if client && client.redirect_uris.length > 1}
+        <div>
+          <label for="int-redirect" class="field-label">URI de redirecionamento</label>
+          <select id="int-redirect" class="select-field font-mono text-xs" bind:value={redirectURI} onchange={() => void generate()}>
+            {#each client.redirect_uris as uri}<option value={uri}>{uri}</option>{/each}
+          </select>
+        </div>
+      {/if}
+      <div class="rounded-lg bg-[#111315] border border-[#262a30] p-3">
+        <pre class="font-mono text-[11px] text-[#7ee2c6] whitespace-pre-wrap break-all">{exampleURL}</pre>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <CopyButton value={exampleURL} label="Copiar URL" compact={false} />
+        <a class="btn btn-secondary btn-sm" href={exampleURL} target="_blank" rel="noopener noreferrer">
+          <Icon name="globe" size={14} />
+          <span>Abrir em nova aba</span>
+        </a>
+        <button type="button" class="btn btn-ghost btn-sm" onclick={() => void generate()}>
+          <Icon name="refresh" size={14} />
+          <span>Gerar novamente</span>
+        </button>
+      </div>
+      <div class="flex flex-wrap items-center gap-1 text-xs text-[#4b515b]">
+        <span>code_verifier:</span>
+        <span class="code-pill break-all">{verifier}</span>
+        <CopyButton value={verifier} label="Copiar code_verifier" />
+      </div>
+      <Alert
+        tone="info"
+        message="Exemplo para testes: a aplicação deve gerar state, nonce e o par PKCE a cada login e trocar o código no endpoint de token com o code_verifier correspondente."
+      />
+    </section>
+  </div>
+</Modal>

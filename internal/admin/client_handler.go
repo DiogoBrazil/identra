@@ -62,6 +62,10 @@ func (h *Handler) handleCreateClient(w http.ResponseWriter, r *http.Request, act
 		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	if err := h.validateClientClaimSources(r.Context(), realmID, req.Settings); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
 	res, err := h.clientSvc.Create(r.Context(), realmID, &actor.AdminID, client.CreateParams{
 		ClientID:               req.ClientID,
 		Name:                   req.Name,
@@ -151,6 +155,10 @@ func (h *Handler) handleUpdateClient(w http.ResponseWriter, r *http.Request, act
 	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), req.Version)
 	if !ok {
 		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header or version field is required")
+		return
+	}
+	if err := h.validateClientClaimSources(r.Context(), realmID, req.Settings); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
 

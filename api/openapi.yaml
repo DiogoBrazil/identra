@@ -592,6 +592,91 @@ paths:
                   client_secret:
                     type: string
 
+  /realms/{id}/users/{user_id}/sessions:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Users]
+      summary: List the user's active SSO sessions
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Active sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        auth_time: { type: string, format: date-time }
+                        amr: { type: array, items: { type: string } }
+                        expires_at: { type: string, format: date-time }
+                        idle_expires_at: { type: string, format: date-time }
+                        created_at: { type: string, format: date-time }
+        "404":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/users/{user_id}/sessions/revoke:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Users]
+      summary: End all SSO sessions of the user
+      description: >
+        Revokes every SSO session, refresh token family and issued access token of the user across all clients, and
+        sends Back-Channel Logout to participating clients. JWT access tokens validated locally stay valid until they expire.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      responses:
+        "204":
+          description: Sessions revoked
+        "404":
+          $ref: "#/components/responses/ProblemError"
+
+  /server-info:
+    get:
+      tags: [Realms]
+      summary: Instance capabilities for the Admin Console
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Public base URL, e-mail delivery availability and the supported standard claims
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  public_base_url: { type: string, format: uri }
+                  password_reset_delivery: { type: boolean }
+                  standard_claims:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        scope: { type: string, enum: [profile, email, phone] }
+                        attribute_types: { type: array, items: { type: string } }
+
   /realms/{id}/keys:
     parameters:
       - $ref: "#/components/parameters/RealmIDParam"
@@ -833,8 +918,27 @@ components:
           maximum: 128
         session_ttl_seconds:
           type: integer
+          minimum: 300
+          maximum: 2592000
+          description: Absolute SSO session lifetime; also caps refresh tokens.
         session_idle_seconds:
           type: integer
+          minimum: 60
+          maximum: 604800
+          description: Inactivity timeout, extended by logins and refresh token use.
+        standard_claims:
+          type: [object, "null"]
+          description: >
+            OIDC standard claim name to schema attribute. null keeps the legacy same-name mapping. Attributes must
+            exist in the published schema, be non-sensitive and have a type compatible with the claim (see GET /server-info).
+          additionalProperties:
+            type: string
+        password_reset_enabled:
+          type: boolean
+          description: Enables self-service password reset by e-mail. Requires instance SMTP configuration.
+        recovery_email_attribute:
+          type: string
+          description: E-mail attribute of the published schema that receives reset links.
 
     RealmTheme:
       type: object
@@ -959,8 +1063,12 @@ components:
           type: boolean
         visible_to_user:
           type: boolean
+        show_on_registration:
+          type: boolean
+          description: Whether the self-registration page asks for this attribute (default true; required attributes are always shown).
         sensitive:
           type: boolean
+          description: Masked in listings and never released as a token claim.
         verification_required:
           type: boolean
         validation:
@@ -1073,6 +1181,13 @@ components:
           type: string
         required_scope:
           type: string
+          description: Scope that must be granted; it must be one of the client's allowed_scopes.
+        destinations:
+          type: array
+          description: Where the claim is delivered. Empty keeps the legacy destinations (id_token, userinfo).
+          items:
+            type: string
+            enum: [access_token, id_token, userinfo]
 
     ClientSettings:
       type: object
@@ -1091,8 +1206,24 @@ components:
           maximum: 2592000
         require_consent:
           type: boolean
+        access_token_format:
+          type: string
+          enum: [jwt, opaque]
+          default: jwt
+          description: Opaque tokens are validated by introspection/userinfo, revoke immediately and carry no claims.
+        refresh_token_enabled:
+          type: boolean
+          default: true
+          description: When false, refresh tokens are never issued and offline_access is refused.
+        standard_claims_in_id_token:
+          type: boolean
+          description: Also deliver the realm's standard claims in the ID token (they always reach UserInfo).
+        standard_claims_in_access_token:
+          type: boolean
+          description: Also deliver the realm's standard claims in JWT access tokens.
         claim_mappings:
           type: array
+          maxItems: 32
           items:
             $ref: "#/components/schemas/ClaimMapping"
 

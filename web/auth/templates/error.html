@@ -14,5 +14,10 @@
   <span>{{.Error}}</span>
 </div>
 
-<a class="btn btn-secondary" href="/realms/{{.RealmSlug}}/login">{{.Msg.BackToLogin}}</a>
+<div class="error-actions">
+  {{if .PasswordResetAvailable}}
+  <a class="btn" href="/realms/{{.RealmSlug}}/forgot-password">{{.Msg.ForgotLink}}</a>
+  {{end}}
+  <a class="btn btn-secondary" href="/realms/{{.RealmSlug}}/login">{{.Msg.BackToLogin}}</a>
+</div>
 {{end}}

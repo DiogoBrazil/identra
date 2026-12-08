@@ -174,8 +174,8 @@
           {#each keys as k (k.id)}
             <tr class:is-selected={k.status === 'active'}>
               <th scope="row">
-                <div class="flex items-center gap-1.5">
-                  <span class="code-pill">{k.kid}</span>
+                <div class="flex items-center gap-1.5 min-w-0 max-w-xs">
+                  <span class="code-pill cell-truncate" title={k.kid}>{k.kid}</span>
                   <CopyButton value={k.kid} label="Copiar KID" />
                 </div>
               </th>

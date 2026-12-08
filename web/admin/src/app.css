@@ -947,6 +947,67 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   }
 }
 
+@container (width < 920px) {
+  .table-wrapper-dense {
+    max-block-size: none;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    overflow: visible;
+  }
+
+  .table-wrapper-dense .responsive-table,
+  .table-wrapper-dense .responsive-table thead,
+  .table-wrapper-dense .responsive-table tbody,
+  .table-wrapper-dense .responsive-table tr,
+  .table-wrapper-dense .responsive-table th,
+  .table-wrapper-dense .responsive-table td {
+    display: block;
+  }
+
+  .table-wrapper-dense .responsive-table thead {
+    display: none;
+  }
+
+  .table-wrapper-dense .responsive-table tbody tr {
+    margin-block-end: 0.875rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    background: var(--surface-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  .table-wrapper-dense .responsive-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: var(--surface-subtle);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .table-wrapper-dense .responsive-table tbody td {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.3rem;
+    padding: 0.65rem 1rem;
+  }
+
+  .table-wrapper-dense .responsive-table td[data-label]::before {
+    content: attr(data-label);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+  }
+
+  .table-wrapper-dense .responsive-table td.whitespace-nowrap {
+    white-space: normal;
+  }
+}
+
 /* ============================================================================
    Admin Login Architectural Split Layout
    ============================================================================ */
@@ -1040,6 +1101,89 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 
 .choice-card-danger input[type="radio"] {
   accent-color: var(--danger);
+}
+
+/* Single-line text overflow truncation (modern-web-guidance: single-line-overflow) */
+.cell-truncate {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Schema Builder Master-Detail Workspace */
+.schema-builder-grid {
+  display: grid;
+  gap: 1.25rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1080px) {
+  .schema-builder-grid {
+    grid-template-columns: 22.5rem minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .schema-list-panel {
+    position: sticky;
+    top: 4.5rem;
+    max-block-size: calc(100dvh - 6rem);
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+.schema-list-scroll {
+  overflow-y: auto;
+  max-block-size: 32rem;
+}
+
+.sticky-publish-bar {
+  position: sticky;
+  bottom: 0.75rem;
+  z-index: 15;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.875rem 1.125rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--brand-border);
+  background: color-mix(in oklab, var(--surface-card) 94%, var(--brand-tint));
+  backdrop-filter: blur(8px);
+  box-shadow: 0 12px 28px -8px rgb(17 19 21 / 0.16);
+}
+
+.kv-list {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+}
+
+.kv-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: baseline;
+}
+
+.kv-key {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.kv-val {
+  font-family: var(--font-mono);
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
 }
 
 /* Forced Colors Mode support (modern-web-guidance: color) */

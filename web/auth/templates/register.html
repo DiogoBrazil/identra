@@ -15,6 +15,7 @@
 
 <form method="post" action="/realms/{{.RealmSlug}}/register">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  {{if .AuthRequestID}}<input type="hidden" name="auth_request_id" value="{{.AuthRequestID}}">{{end}}
 
   {{range .Fields}}
   <div class="field">
@@ -25,6 +26,7 @@
     </div>
     {{else if eq .InputType "select"}}
     <label for="attr_{{.Name}}">{{.Label}}{{if .Required}}<span class="required-mark" aria-hidden="true">*</span>{{end}}</label>
+    {{if .Description}}<span class="hint hint-above" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
     <select id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}} {{if .Required}}required{{end}}>
       <option value="">--</option>
       {{$cur := .Value}}
@@ -34,9 +36,10 @@
     </select>
     {{else}}
     <label for="attr_{{.Name}}">{{.Label}}{{if .Required}}<span class="required-mark" aria-hidden="true">*</span>{{end}}</label>
+    {{if .Description}}<span class="hint hint-above" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
     <input id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}} type="{{.InputType}}" value="{{.Value}}" {{if .Required}}required{{end}} {{if .Autocomplete}}autocomplete="{{.Autocomplete}}"{{end}}>
     {{end}}
-    {{if .Description}}<span class="hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
+    {{if and (eq .InputType "checkbox") .Description}}<span class="hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
   </div>
   {{end}}
 
@@ -49,6 +52,6 @@
 </form>
 
 <div class="footer-link">
-  {{.Msg.HaveAccountPrompt}} <a href="/realms/{{.RealmSlug}}/login">{{.Msg.SignInLink}}</a>
+  {{.Msg.HaveAccountPrompt}} <a href="/realms/{{.RealmSlug}}/login{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.SignInLink}}</a>
 </div>
 {{end}}

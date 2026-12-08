@@ -34,7 +34,7 @@ func (s *Service) Create(ctx context.Context, actorID *uuid.UUID, params CreateP
 	}
 
 	settings := params.Settings
-	if settings == (Settings{}) {
+	if isZeroSettings(settings) {
 		settings = DefaultSettings()
 	} else {
 		def := DefaultSettings()
@@ -159,4 +159,10 @@ func (s *Service) Disable(ctx context.Context, actorID *uuid.UUID, id uuid.UUID,
 		Outcome:      audit.OutcomeSuccess,
 	}
 	return s.repo.Disable(ctx, id, expectedVersion, ev)
+}
+
+func isZeroSettings(s Settings) bool {
+	return !s.SelfRegistrationEnabled && s.MFAPolicy == "" && s.PasswordMinLength == 0 &&
+		s.SessionTTLSeconds == 0 && s.SessionIdleSeconds == 0 && s.StandardClaims == nil &&
+		!s.PasswordResetEnabled && s.RecoveryEmailAttribute == ""
 }

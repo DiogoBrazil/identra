@@ -279,26 +279,26 @@ func (m *memAuthRepo) ListUserSessions(_ context.Context, realmID, userID uuid.U
 	return out, nil
 }
 
-func (m *memAuthRepo) RevokeSession(_ context.Context, realmID, sessionID, userID uuid.UUID, _ audit.Event) error {
+func (m *memAuthRepo) RevokeSession(_ context.Context, realmID, sessionID, userID uuid.UUID, _ audit.Event) ([]LogoutTarget, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.sessions[realmID][sessionID]
 	if !ok || s.UserID != userID || s.RevokedAt != nil {
-		return ErrSessionInvalid
+		return nil, ErrSessionInvalid
 	}
 	now := time.Now().UTC()
 	s.RevokedAt = &now
 	m.sessions[realmID][sessionID] = s
-	return nil
+	return nil, nil
 }
 
-func (m *memAuthRepo) ChangePassword(_ context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, _ audit.Event) error {
+func (m *memAuthRepo) ChangePassword(_ context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string, _ audit.Event) ([]LogoutTarget, error) {
 	m.idRepo.mu.Lock()
 	defer m.idRepo.mu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.idRepo.creds[realmID][userID] != verifiedHash {
-		return ErrInvalidCredentials
+		return nil, ErrInvalidCredentials
 	}
 	m.idRepo.creds[realmID][userID] = newHash
 	now := time.Now().UTC()
@@ -308,10 +308,10 @@ func (m *memAuthRepo) ChangePassword(_ context.Context, realmID, userID, keepSes
 			m.sessions[realmID][id] = s
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-func (m *memAuthRepo) RevokeAllUserSessions(_ context.Context, realmID, userID uuid.UUID, _ audit.Event) error {
+func (m *memAuthRepo) RevokeAllUserSessions(_ context.Context, realmID, userID uuid.UUID, _ audit.Event) ([]LogoutTarget, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now().UTC()
@@ -321,7 +321,7 @@ func (m *memAuthRepo) RevokeAllUserSessions(_ context.Context, realmID, userID u
 			m.sessions[realmID][id] = s
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 type noopAudit struct{}

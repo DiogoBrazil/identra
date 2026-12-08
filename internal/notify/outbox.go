@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/mail"
 	"net/netip"
@@ -77,17 +78,26 @@ func (r *PostgresOutboxRepository) Enqueue(ctx context.Context, item OutboxItem)
 	return database.WithinGlobalNotifyTx(ctx, r.pool, insert)
 }
 
+// claimLease keeps a claimed job invisible to other workers while it is being delivered.
+const claimLease = 2 * time.Minute
+
+// ClaimPendingBatch claims due jobs and leases them by pushing next_attempt_at forward in the same
+// commit, so concurrent instances never deliver the same message twice.
 func (r *PostgresOutboxRepository) ClaimPendingBatch(ctx context.Context, now time.Time, limit int) ([]OutboxItem, error) {
 	var items []OutboxItem
 	err := database.WithinGlobalNotifyTx(ctx, r.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, realm_id, channel, recipient_enc, template, payload_enc, status, attempts, next_attempt_at, last_error
-			FROM notification_outbox
-			WHERE status = 'pending' AND next_attempt_at <= $1
-			ORDER BY next_attempt_at ASC
-			LIMIT $2
-			FOR UPDATE SKIP LOCKED
-		`, now, limit)
+			UPDATE notification_outbox o SET next_attempt_at = $3
+			FROM (
+				SELECT id FROM notification_outbox
+				WHERE status = 'pending' AND next_attempt_at <= $1
+				ORDER BY next_attempt_at ASC
+				LIMIT $2
+				FOR UPDATE SKIP LOCKED
+			) due
+			WHERE o.id = due.id
+			RETURNING o.id, o.realm_id, o.channel, o.recipient_enc, o.template, o.payload_enc, o.status, o.attempts, o.next_attempt_at, o.last_error
+		`, now, limit, now.Add(claimLease))
 		if err != nil {
 			return err
 		}
@@ -182,11 +192,32 @@ func (s *Service) Enqueue(ctx context.Context, realmID *uuid.UUID, recipient, te
 	})
 }
 
-// EnqueuePasswordReset implements auth.RecoveryNotifier.
-func (s *Service) EnqueuePasswordReset(ctx context.Context, realmID uuid.UUID, recipientEmail, rawToken string) error {
+// EnqueuePasswordReset implements auth.RecoveryNotifier. The link carries the single-use token,
+// so it is stored only inside the encrypted payload.
+func (s *Service) EnqueuePasswordReset(ctx context.Context, realmID uuid.UUID, recipientEmail, resetLink, realmName, locale string) error {
 	return s.Enqueue(ctx, &realmID, recipientEmail, "password_reset", map[string]any{
-		"token": rawToken,
+		"link":   resetLink,
+		"realm":  realmName,
+		"locale": locale,
 	})
+}
+
+// Run processes the outbox every interval until ctx ends.
+func (s *Service) Run(ctx context.Context, interval time.Duration, logger interface {
+	Error(msg string, args ...any)
+}) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if _, err := s.ProcessBatch(ctx, 20); err != nil && ctx.Err() == nil {
+			logger.Error("notification outbox batch failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // ProcessBatch claims up to limit due jobs, dispatches them, and applies exponential backoff on failures.
@@ -218,7 +249,10 @@ func (s *Service) ProcessBatch(ctx context.Context, limit int) (int, error) {
 		_ = json.Unmarshal(payBytes, &payload)
 		subject, body := renderTemplate(it.Template, payload)
 
-		if err := s.sender.SendSMTP(ctx, string(recBytes), subject, body); err != nil {
+		sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err = s.sender.SendSMTP(sendCtx, string(recBytes), subject, body)
+		cancel()
+		if err != nil {
 			attempts := it.Attempts + 1
 			status := "pending"
 			next := now.Add(backoffDuration(attempts))
@@ -255,11 +289,27 @@ func outboxAAD(realmID *uuid.UUID, id uuid.UUID) []byte {
 func renderTemplate(name string, payload map[string]any) (string, string) {
 	switch name {
 	case "password_reset":
-		tok, _ := payload["token"].(string)
-		return "Password reset instructions", "Use the single-use verification token: " + tok
+		link, _ := payload["link"].(string)
+		realmName, _ := payload["realm"].(string)
+		locale, _ := payload["locale"].(string)
+		if locale == "en" {
+			return "Password reset — " + realmName,
+				"We received a request to reset the password of your " + realmName + " account.\r\n\r\n" +
+					"Open the link below within 15 minutes to choose a new password:\r\n" + link + "\r\n\r\n" +
+					"The link works only once. If you did not ask for this, ignore this e-mail: your password stays the same.\r\n"
+		}
+		return "Redefinição de senha — " + realmName,
+			"Recebemos uma solicitação para redefinir a senha da sua conta em " + realmName + ".\r\n\r\n" +
+				"Abra o link abaixo em até 15 minutos para escolher uma nova senha:\r\n" + link + "\r\n\r\n" +
+				"O link pode ser usado uma única vez. Se você não fez esta solicitação, ignore este e-mail: sua senha continua a mesma.\r\n"
 	default:
 		return "Identra security notification", "Notification: " + name
 	}
+}
+
+// headerSafe strips CR and LF so values cannot inject additional mail headers.
+func headerSafe(v string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(v)
 }
 
 func truncateErr(s string) string {
@@ -269,6 +319,13 @@ func truncateErr(s string) string {
 	return s
 }
 
+// SMTP transport security modes.
+const (
+	SMTPTLSStartTLS = "starttls" // STARTTLS is required before AUTH or DATA (default)
+	SMTPTLSImplicit = "tls"      // implicit TLS (SMTPS, usually port 465)
+	SMTPTLSNone     = "none"     // plaintext, development only
+)
+
 // SMTPConfig configures an anti-SSRF hardened SMTP sender.
 type SMTPConfig struct {
 	Host             string
@@ -276,18 +333,32 @@ type SMTPConfig struct {
 	Username         string
 	Password         string
 	From             string
+	TLSMode          string
 	AllowPrivateHost bool
 }
 
 // SMTPSender sends emails over SMTP with DNS/IP SSRF filtering and TLS.
 type SMTPSender struct {
 	cfg SMTPConfig
+	// envelopeFrom is the bare address used in MAIL FROM; cfg.From may carry a display name.
+	envelopeFrom string
 }
 
 // NewSMTPSender validates host configuration and returns an SMTPSender.
 func NewSMTPSender(cfg SMTPConfig) (*SMTPSender, error) {
 	if cfg.Host == "" || cfg.Port == "" || cfg.From == "" {
 		return nil, errors.New("SMTP host, port, and from address are required")
+	}
+	from, err := mail.ParseAddress(cfg.From)
+	if err != nil {
+		return nil, fmt.Errorf("invalid SMTP from address: %w", err)
+	}
+	switch cfg.TLSMode {
+	case "":
+		cfg.TLSMode = SMTPTLSStartTLS
+	case SMTPTLSStartTLS, SMTPTLSImplicit, SMTPTLSNone:
+	default:
+		return nil, fmt.Errorf("invalid SMTP TLS mode %q", cfg.TLSMode)
 	}
 	if !cfg.AllowPrivateHost {
 		if strings.EqualFold(cfg.Host, "localhost") {
@@ -297,7 +368,7 @@ func NewSMTPSender(cfg SMTPConfig) (*SMTPSender, error) {
 			return nil, fmt.Errorf("private/local SMTP IP %s blocked by anti-SSRF policy", addr)
 		}
 	}
-	return &SMTPSender{cfg: cfg}, nil
+	return &SMTPSender{cfg: cfg, envelopeFrom: from.Address}, nil
 }
 
 func (s *SMTPSender) SendSMTP(ctx context.Context, recipient, subject, body string) error {
@@ -314,9 +385,21 @@ func (s *SMTPSender) SendSMTP(ctx context.Context, recipient, subject, body stri
 		}
 	}
 
+	tlsCfg := &tls.Config{ServerName: s.cfg.Host, MinVersion: tls.VersionTLS12}
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ips[0].String(), s.cfg.Port))
 	if err != nil {
 		return err
+	}
+	if s.cfg.TLSMode == SMTPTLSImplicit {
+		tlsConn := tls.Client(conn, tlsCfg)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return err
+		}
+		conn = tlsConn
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
 	}
 	c, err := smtp.NewClient(conn, s.cfg.Host)
 	if err != nil {
@@ -325,8 +408,12 @@ func (s *SMTPSender) SendSMTP(ctx context.Context, recipient, subject, body stri
 	}
 	defer func() { _ = c.Quit() }()
 
-	if ok, _ := c.Extension("STARTTLS"); ok {
-		if err := c.StartTLS(&tls.Config{ServerName: s.cfg.Host, MinVersion: tls.VersionTLS12}); err != nil {
+	if s.cfg.TLSMode == SMTPTLSStartTLS {
+		// Required, not opportunistic: a stripped STARTTLS must not leak reset links.
+		if ok, _ := c.Extension("STARTTLS"); !ok {
+			return errors.New("SMTP server does not offer STARTTLS")
+		}
+		if err := c.StartTLS(tlsCfg); err != nil {
 			return err
 		}
 	}
@@ -336,7 +423,7 @@ func (s *SMTPSender) SendSMTP(ctx context.Context, recipient, subject, body stri
 			return err
 		}
 	}
-	if err := c.Mail(s.cfg.From); err != nil {
+	if err := c.Mail(s.envelopeFrom); err != nil {
 		return err
 	}
 	if err := c.Rcpt(recipient); err != nil {
@@ -346,13 +433,18 @@ func (s *SMTPSender) SendSMTP(ctx context.Context, recipient, subject, body stri
 	if err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
-		s.cfg.From, recipient, subject, body)
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n%s\r\n",
+		headerSafe(s.cfg.From), headerSafe(recipient), mime.QEncoding.Encode("utf-8", headerSafe(subject)), time.Now().UTC().Format(time.RFC1123Z), dotStuffSafe(body))
 	if _, err := wc.Write([]byte(msg)); err != nil {
 		_ = wc.Close()
 		return err
 	}
 	return wc.Close()
+}
+
+// dotStuffSafe normalizes bare line feeds; net/smtp's data writer performs dot-stuffing.
+func dotStuffSafe(body string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n")
 }
 
 func isPrivateOrLocal(addr netip.Addr) bool {

@@ -12,6 +12,15 @@
   <span>{{.Error}}</span>
 </div>
 {{end}}
+{{if .Success}}
+<div class="alert alert-success" role="status">
+  <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9"/>
+    <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
+  </svg>
+  <span>{{.Success}}</span>
+</div>
+{{end}}
 
 <form method="post" action="/realms/{{.RealmSlug}}/login">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
@@ -25,6 +34,7 @@
   <div class="field">
     <label for="password">{{.Msg.PasswordLabel}}</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
+    {{if .PasswordResetAvailable}}<a class="field-link" href="/realms/{{.RealmSlug}}/forgot-password{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.ForgotLink}}</a>{{end}}
   </div>
 
   <button class="btn" type="submit">{{.Msg.SignInButton}}</button>
@@ -32,7 +42,7 @@
 
 {{if .SelfRegistrationEnabled}}
 <div class="footer-link">
-  {{.Msg.NoAccountPrompt}} <a href="/realms/{{.RealmSlug}}/register">{{.Msg.RegisterLink}}</a>
+  {{.Msg.NoAccountPrompt}} <a href="/realms/{{.RealmSlug}}/register{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.RegisterLink}}</a>
 </div>
 {{end}}
 {{end}}

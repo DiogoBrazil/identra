@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { createRealm, disableRealm, updateRealm } from '../api';
+  import { createRealm, disableRealm, getPublishedSchema, getServerInfo, updateRealm } from '../api';
   import { formatDateTime } from '../format';
-  import type { Realm, SessionActor } from '../types';
+  import type { AttributeDefinition, Realm, ServerInfo, SessionActor } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
@@ -26,6 +26,7 @@
   let disableModal: Modal | undefined = $state();
 
   let searchQuery = $state('');
+  let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
   let busy = $state(false);
   let feedback = $state('');
   let errorMsg = $state('');
@@ -45,18 +46,35 @@
   let editMinPwLen = $state(15);
   let editPrimaryColor = $state('#0d5c63');
   let editDefaultLocale = $state<'pt-BR' | 'en'>('pt-BR');
+  let editSessionHours = $state(24);
+  let editIdleMinutes = $state(120);
+  let editClaimsMode = $state<'legacy' | 'custom'>('legacy');
+  let editClaims = $state<Record<string, string>>({});
+  let editResetEnabled = $state(false);
+  let editRecoveryAttr = $state('');
+  let editSchemaAttrs = $state<AttributeDefinition[]>([]);
+  let editSchemaLoaded = $state(false);
+  let serverInfo = $state<ServerInfo | null>(null);
+
+  const SCOPE_LABEL: Record<string, string> = { profile: 'Escopo profile', email: 'Escopo email', phone: 'Escopo phone' };
+  const claimGroups = $derived.by(() => {
+    const groups = new Map<string, ServerInfo['standard_claims']>();
+    for (const c of serverInfo?.standard_claims ?? []) groups.set(c.scope, [...(groups.get(c.scope) ?? []), c]);
+    return [...groups.entries()];
+  });
+  const compatibleAttrs = (types: string[]) => editSchemaAttrs.filter((a) => !a.sensitive && (types.length === 0 || types.includes(a.type)));
+  const emailAttrs = $derived(editSchemaAttrs.filter((a) => a.type === 'email'));
 
   // Disable target
   let disabling: Realm | null = $state(null);
 
   const filteredRealms = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return realms;
-    return realms.filter(
-      (r) =>
-        r.slug.toLowerCase().includes(q) ||
-        r.display_name.toLowerCase().includes(q)
-    );
+    return realms.filter((r) => {
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+      if (!q) return true;
+      return r.slug.toLowerCase().includes(q) || r.display_name.toLowerCase().includes(q);
+    });
   });
 
   const stats = $derived([
@@ -101,7 +119,42 @@
     editMinPwLen = r.settings.password_min_length || 15;
     editPrimaryColor = r.theme?.primary_color || '#0d5c63';
     editDefaultLocale = (r.theme?.default_locale as 'pt-BR' | 'en') || 'pt-BR';
+    editSessionHours = Math.round((r.settings.session_ttl_seconds || 86400) / 3600);
+    editIdleMinutes = Math.round((r.settings.session_idle_seconds || 7200) / 60);
+    editClaimsMode = r.settings.standard_claims ? 'custom' : 'legacy';
+    editClaims = { ...(r.settings.standard_claims ?? {}) };
+    editResetEnabled = r.settings.password_reset_enabled;
+    editRecoveryAttr = r.settings.recovery_email_attribute ?? '';
+    editSchemaAttrs = [];
+    editSchemaLoaded = false;
     editModal?.open();
+    void loadEditContext(r.id);
+  }
+
+  async function loadEditContext(realmID: string) {
+    const [schema, info] = await Promise.all([
+      getPublishedSchema(realmID).catch(() => null),
+      getServerInfo().catch(() => null)
+    ]);
+    if (editing?.id !== realmID) return;
+    serverInfo = info;
+    editSchemaAttrs = schema?.definition.attributes ?? [];
+    editSchemaLoaded = true;
+    if (!editRecoveryAttr) editRecoveryAttr = emailAttrs.find((a) => a.login_identifier)?.name ?? emailAttrs[0]?.name ?? '';
+  }
+
+  /** Starts a custom mapping from what the automatic mode delivers today. */
+  function customizeClaims() {
+    editClaimsMode = 'custom';
+    if (Object.keys(editClaims).length) return;
+    for (const c of serverInfo?.standard_claims ?? []) {
+      if (compatibleAttrs(c.attribute_types).some((a) => a.name === c.name)) editClaims[c.name] = c.name;
+    }
+  }
+
+  function setClaim(name: string, attr: string) {
+    if (attr) editClaims[name] = attr;
+    else delete editClaims[name];
   }
 
   function openDisable(r: Realm) {
@@ -149,7 +202,12 @@
           ...editing.settings,
           self_registration_enabled: editSelfReg,
           mfa_policy: editMfaPolicy,
-          password_min_length: editMinPwLen
+          password_min_length: editMinPwLen,
+          session_ttl_seconds: editSessionHours * 3600,
+          session_idle_seconds: editIdleMinutes * 60,
+          standard_claims: editClaimsMode === 'custom' ? { ...editClaims } : null,
+          password_reset_enabled: editResetEnabled,
+          recovery_email_attribute: editRecoveryAttr || undefined
         },
         theme: {
           ...editing.theme,
@@ -209,17 +267,24 @@
   <!-- Toolbar -->
   {#if realms.length > 0}
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="relative w-full sm:max-w-xs">
-        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
-          <Icon name="search" size={15} />
-        </span>
-        <input
-          type="search"
-          aria-label="Filtrar realms"
-          placeholder="Buscar por slug ou nome…"
-          bind:value={searchQuery}
-          class="input-field pl-9"
-        />
+      <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+        <div class="relative w-full sm:max-w-xs">
+          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+            <Icon name="search" size={15} />
+          </span>
+          <input
+            type="search"
+            aria-label="Filtrar realms"
+            placeholder="Buscar por slug ou nome…"
+            bind:value={searchQuery}
+            class="input-field pl-9"
+          />
+        </div>
+        <select aria-label="Filtrar realms por status" bind:value={statusFilter} class="select-field w-auto min-w-36">
+          <option value="all">Todos os status</option>
+          <option value="active">Somente ativos</option>
+          <option value="disabled">Desativados</option>
+        </select>
       </div>
       <p class="text-xs text-[#656b75] tabular-nums">
         Exibindo <strong class="text-[#141619]">{filteredRealms.length}</strong> de {realms.length}
@@ -253,15 +318,15 @@
         description={`Não encontramos realms contendo "${searchQuery}".`}
       >
         {#snippet action()}
-          <button type="button" onclick={() => { searchQuery = ''; }} class="btn btn-secondary btn-sm">
-            Limpar busca
+          <button type="button" onclick={() => { searchQuery = ''; statusFilter = 'all'; }} class="btn btn-secondary btn-sm">
+            Limpar filtros
           </button>
         {/snippet}
       </EmptyState>
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper">
+    <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper table-wrapper-dense">
       <table class="responsive-table">
         <caption class="visually-hidden">Realms configurados no Identra</caption>
         <thead>
@@ -322,6 +387,18 @@
               </td>
               <td data-label="Ações" class="whitespace-nowrap">
                 <div class="flex flex-wrap sm:flex-nowrap items-center sm:justify-end gap-1.5">
+                  {#if realmItem.status === 'active'}
+                    <a
+                      href={`/realms/${realmItem.slug}/login`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="btn btn-ghost btn-sm"
+                      title="Abrir página de login deste realm em nova aba"
+                    >
+                      <Icon name="external" size={13} />
+                      <span>Login</span>
+                    </a>
+                  {/if}
                   {#if realmItem.id !== selectedRealmID}
                     <button
                       type="button"
@@ -440,6 +517,7 @@
 <!-- Edit Realm Modal -->
 <Modal
   bind:this={editModal}
+  wide
   title={`Editar realm ${editing?.slug ?? ''}`}
   subtitle="Ajuste políticas de autenticação, idioma padrão e cor da página de login do realm."
   titleId="edit-realm-title"
@@ -516,6 +594,85 @@
       <input type="checkbox" bind:checked={editSelfReg} />
       <span>Permitir autocadastro de novos usuários</span>
     </label>
+
+    <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
+      <legend class="text-sm font-semibold text-[#141619]">Sessão SSO</legend>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div>
+          <label for="edit-realm-ttl" class="field-label">Duração máxima (horas)</label>
+          <span class="field-hint">Limite absoluto da sessão e dos refresh tokens. 1 a 720.</span>
+          <input id="edit-realm-ttl" type="number" min="1" max="720" bind:value={editSessionHours} class="input-field tabular-nums" />
+        </div>
+        <div>
+          <label for="edit-realm-idle" class="field-label">Inatividade (minutos)</label>
+          <span class="field-hint">Renovada a cada login ou uso de refresh token. 1 a 10.080.</span>
+          <input id="edit-realm-idle" type="number" min="1" max="10080" bind:value={editIdleMinutes} class="input-field tabular-nums" />
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
+      <legend class="text-sm font-semibold text-[#141619]">Claims padrão OIDC</legend>
+      <p class="text-xs text-[#656b75]">
+        Define qual atributo alimenta cada claim padrão. Atributos sensíveis nunca são enviados. Cada cliente escolhe se elas também vão no ID token ou no access token.
+      </p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label class="choice-card">
+          <input type="radio" name="claims-mode" value="legacy" bind:group={editClaimsMode} />
+          <span><strong>Automático</strong><br /><span class="text-xs text-[#656b75]">Atributos com o mesmo nome da claim (ex.: email → email).</span></span>
+        </label>
+        <label class="choice-card">
+          <input type="radio" name="claims-mode" value="custom" checked={editClaimsMode === 'custom'} onchange={customizeClaims} />
+          <span><strong>Personalizado</strong><br /><span class="text-xs text-[#656b75]">Escolha o atributo de cada claim.</span></span>
+        </label>
+      </div>
+      {#if editClaimsMode === 'custom'}
+        {#if !editSchemaLoaded}
+          <p class="text-xs text-[#656b75]">Carregando atributos…</p>
+        {:else if editSchemaAttrs.length === 0}
+          <Alert tone="warning" message="Publique o esquema de usuários antes de mapear claims." />
+        {:else}
+          {#each claimGroups as [scope, claims]}
+            <div class="rounded-lg border border-[#e3e2db] p-3">
+              <p class="text-xs font-semibold text-[#4b515b] mb-2">{SCOPE_LABEL[scope] ?? scope}</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {#each claims as c}
+                  <label class="flex items-center gap-2 text-xs">
+                    <span class="code-pill w-36 shrink-0">{c.name}</span>
+                    <select class="select-field text-xs" value={editClaims[c.name] ?? ''} onchange={(e) => setClaim(c.name, (e.currentTarget as HTMLSelectElement).value)}>
+                      <option value="">— não enviar —</option>
+                      {#each compatibleAttrs(c.attribute_types) as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
+                    </select>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/each}
+        {/if}
+      {/if}
+    </fieldset>
+
+    <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
+      <legend class="text-sm font-semibold text-[#141619]">Recuperação de senha</legend>
+      {#if serverInfo && !serverInfo.password_reset_delivery}
+        <Alert tone="warning" message="O envio de e-mail não está configurado nesta instância (variáveis SMTP_*). A recuperação ficará indisponível até lá." />
+      {/if}
+      <label class="check-option">
+        <input type="checkbox" bind:checked={editResetEnabled} />
+        <span>Permitir que usuários redefinam a senha por e-mail</span>
+      </label>
+      {#if editResetEnabled}
+        <div>
+          <label for="edit-realm-recovery" class="field-label">Atributo de e-mail para envio</label>
+          <select id="edit-realm-recovery" bind:value={editRecoveryAttr} class="select-field">
+            {#each emailAttrs as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
+          </select>
+          {#if editSchemaLoaded && emailAttrs.length === 0}
+            <span class="field-hint mt-1">Nenhum atributo do tipo e-mail no esquema publicado.</span>
+          {/if}
+        </div>
+      {/if}
+    </fieldset>
   </form>
 
   {#snippet footer()}

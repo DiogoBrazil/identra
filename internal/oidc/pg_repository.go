@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -22,15 +23,9 @@ import (
 	"github.com/DiogoBrazil/identra/internal/auth"
 	"github.com/DiogoBrazil/identra/internal/client"
 	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/identity"
 	"github.com/DiogoBrazil/identra/internal/platform/database"
+	"github.com/DiogoBrazil/identra/internal/realm"
 )
-
-var reservedOIDCClaims = map[string]struct{}{
-	"iss": {}, "sub": {}, "aud": {}, "exp": {}, "iat": {}, "nbf": {},
-	"nonce": {}, "azp": {}, "auth_time": {}, "acr": {}, "amr": {},
-	"sid": {}, "jti": {}, "at_hash": {}, "c_hash": {},
-}
 
 // PostgresRepository implements RealmRepository and auth.AuthFlowStore over PostgreSQL 19 (under RLS).
 type PostgresRepository struct {
@@ -39,6 +34,8 @@ type PostgresRepository struct {
 	clientSvc  *client.Service
 	auditSvc   *audit.Service
 	dispatcher *BackChannelLogoutDispatcher
+	// publicBaseURL builds issuers for logout tokens sent outside OIDC requests (account page, admin).
+	publicBaseURL string
 }
 
 // NewPostgresRepository constructs a full PostgreSQL-backed OIDC repository.
@@ -351,6 +348,7 @@ func (r *pgRefreshTokenRequest) GetClientID() string         { return r.clientID
 func (r *pgRefreshTokenRequest) GetScopes() []string         { return r.scopes }
 func (r *pgRefreshTokenRequest) GetSubject() string          { return r.userID.String() }
 func (r *pgRefreshTokenRequest) SetCurrentScopes(s []string) { r.scopes = s }
+func (r *pgRefreshTokenRequest) sessionID() *uuid.UUID       { return r.userSessionID }
 
 // RotateRefreshToken atomically issues or rotates an opaque refresh token and an access token.
 func (r *PostgresRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UUID, req op.TokenRequest, currentRefreshToken string) (string, string, time.Time, error) {
@@ -441,6 +439,27 @@ func (r *PostgresRepository) RotateRefreshToken(ctx context.Context, realmID uui
 			if result.RowsAffected() != 1 {
 				return oidc.ErrInvalidGrant()
 			}
+		}
+
+		// Using a refresh token is session activity: extend the SSO idle window (never past the
+		// absolute session lifetime) and never let the refresh token outlive the session.
+		var sessionExpires time.Time
+		err := tx.QueryRow(ctx, `
+			UPDATE user_sessions us
+			SET idle_expires_at = LEAST(us.expires_at, clock_timestamp() +
+				make_interval(secs => COALESCE(NULLIF((rl.settings->>'session_idle_seconds')::int, 0), $3)))
+			FROM realms rl
+			WHERE us.realm_id = $1 AND us.id = $2 AND us.user_id = $4 AND rl.id = us.realm_id
+			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
+			RETURNING us.expires_at`, realmID, *userSessionID, realm.DefaultSettings().SessionIdleSeconds, userID).Scan(&sessionExpires)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return oidc.ErrInvalidGrant()
+		}
+		if err != nil {
+			return err
+		}
+		if refreshExp.After(sessionExpires) {
+			refreshExp = sessionExpires
 		}
 
 		if _, err := tx.Exec(ctx, `
@@ -653,100 +672,148 @@ func (r *PostgresRepository) SetIntrospectionFromToken(ctx context.Context, real
 	return nil
 }
 
-// TerminateSession ends active user sessions, tokens, and dispatches Back-Channel Logout.
+// TerminateSession is the legacy op.Storage hook. Identra implements CanTerminateSessionFromRequest,
+// so this path only runs without an HTTP request and ends nothing it cannot identify precisely.
 func (r *PostgresRepository) TerminateSession(ctx context.Context, realmID uuid.UUID, userID, clientID string) error {
-	_, err := r.TerminateSessionFromRequest(ctx, realmID, &op.EndSessionRequest{
-		UserID:   userID,
-		ClientID: clientID,
-	})
+	_, err := r.TerminateSessionFromRequest(ctx, realmID, &op.EndSessionRequest{UserID: userID, ClientID: clientID})
 	return err
 }
 
-// TerminateSessionFromRequest terminates the user's SSO session(s), revokes refresh/access tokens,
-// and dispatches Back-Channel Logout notifications to participating clients safely.
+// TerminateSessionFromRequest implements RP-Initiated Logout for exactly one SSO session: the one
+// named by the id_token_hint "sid" claim and/or the one bound to the browser's session cookie.
+// The session and every grant bound to it (refresh families, refresh and access tokens, across all
+// clients) are revoked in one transaction, then participating clients are notified through
+// Back-Channel Logout. Other sessions of the same user (other devices) stay active.
 func (r *PostgresRepository) TerminateSessionFromRequest(ctx context.Context, realmID uuid.UUID, req *op.EndSessionRequest) (string, error) {
 	rc, _ := RealmFromContext(ctx)
 	redirectURI := req.RedirectURI
 	if redirectURI == "" && rc.Slug != "" {
 		redirectURI = "/realms/" + rc.Slug + "/login"
 	}
+	state, _ := ctx.Value(logoutStateKey{}).(*logoutRequestState)
 
-	uid, err := uuid.Parse(req.UserID)
-	if err != nil {
-		return redirectURI, nil
+	hintUser := uuid.Nil
+	hintSID := uuid.Nil
+	if req.UserID != "" {
+		parsed, err := uuid.Parse(req.UserID)
+		if err != nil {
+			return redirectURI, nil
+		}
+		hintUser = parsed
+	}
+	if req.IDTokenHintClaims != nil && req.IDTokenHintClaims.SessionID != "" {
+		if sid, err := uuid.Parse(req.IDTokenHintClaims.SessionID); err == nil {
+			hintSID = sid
+		}
 	}
 
-	type logoutTarget struct {
-		clientID string
-		uri      string
-		sid      string
-	}
-	var targets []logoutTarget
-	var signingKey op.SigningKey
-
-	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT DISTINCT c.client_id, c.backchannel_logout_uri, cs.user_session_id::text
-			FROM client_sessions cs
-			JOIN user_sessions us ON us.realm_id = cs.realm_id AND us.id = cs.user_session_id
-			JOIN clients c ON c.realm_id = cs.realm_id AND c.id = cs.client_ref_id
-			WHERE cs.realm_id = $1 AND us.user_id = $2 AND us.revoked_at IS NULL
-			  AND cs.logged_out_at IS NULL AND c.backchannel_logout_uri <> ''
-		`, realmID, uid)
-		if err == nil {
-			for rows.Next() {
-				var t logoutTarget
-				if scanErr := rows.Scan(&t.clientID, &t.uri, &t.sid); scanErr == nil {
-					targets = append(targets, t)
+	var targets []auth.LogoutTarget
+	cookieOwner := uuid.Nil
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		sessionsByUser := make(map[uuid.UUID][]uuid.UUID)
+		if hintSID != uuid.Nil && hintUser != uuid.Nil {
+			var owner uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT user_id FROM user_sessions WHERE realm_id = $1 AND id = $2`, realmID, hintSID).Scan(&owner)
+			if err == nil && owner == hintUser {
+				sessionsByUser[owner] = append(sessionsByUser[owner], hintSID)
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if state != nil && state.rawSessionCookie != "" {
+			var sid uuid.UUID
+			err := tx.QueryRow(ctx, `
+				SELECT id, user_id FROM user_sessions
+				WHERE realm_id = $1 AND session_token_hash = $2 AND revoked_at IS NULL`,
+				realmID, auth.HashSessionToken(state.rawSessionCookie)).Scan(&sid, &cookieOwner)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				cookieOwner = uuid.Nil
+			case err != nil:
+				return err
+			case hintUser == uuid.Nil || cookieOwner == hintUser:
+				// Without a hint the browser session is the one being logged out. With a hint, the
+				// browser session is ended only when it belongs to the same user.
+				if !slices.Contains(sessionsByUser[cookieOwner], sid) {
+					sessionsByUser[cookieOwner] = append(sessionsByUser[cookieOwner], sid)
 				}
 			}
-			rows.Close()
 		}
 
-		_, _ = tx.Exec(ctx, `
-			UPDATE user_sessions SET revoked_at = NOW()
-			WHERE realm_id = $1 AND user_id = $2 AND revoked_at IS NULL
-		`, realmID, uid)
-		_, _ = tx.Exec(ctx, `
-			UPDATE refresh_tokens SET revoked_at = NOW()
-			WHERE realm_id = $1 AND user_id = $2 AND revoked_at IS NULL
-		`, realmID, uid)
-		_, _ = tx.Exec(ctx, `
-			UPDATE issued_access_tokens SET revoked_at = NOW()
-			WHERE realm_id = $1 AND user_id = $2 AND revoked_at IS NULL
-		`, realmID, uid)
-
-		if r.auditSvc != nil {
-			return r.auditSvc.RecordTx(ctx, tx, audit.Event{
-				RealmID:      &realmID,
-				EventType:    "oidc.session.terminated",
-				ActorType:    "user",
-				ActorID:      &uid,
-				ResourceType: "user_session",
-				Outcome:      audit.OutcomeSuccess,
-			})
+		for userID, sessionIDs := range sessionsByUser {
+			revoked, t, err := auth.RevokeSessionsTx(ctx, tx, realmID, auth.SessionScope{UserID: userID, SessionIDs: sessionIDs})
+			if err != nil {
+				return err
+			}
+			if len(revoked) == 0 {
+				continue
+			}
+			targets = append(targets, t...)
+			if r.auditSvc != nil {
+				actor := userID
+				if err := r.auditSvc.RecordTx(ctx, tx, audit.Event{
+					RealmID:      &realmID,
+					EventType:    "oidc.session.terminated",
+					ActorType:    "user",
+					ActorID:      &actor,
+					ResourceType: "user_session",
+					ResourceID:   revoked[0].String(),
+					Outcome:      audit.OutcomeSuccess,
+					Metadata:     map[string]any{"client_id": req.ClientID, "sessions": len(revoked)},
+				}); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-
-	if r.dispatcher != nil && len(targets) > 0 && rc.Issuer != "" {
-		if signingKey, err = r.ActiveSigningKey(ctx, realmID); err == nil {
-			for _, t := range targets {
-				if tok, signErr := SignLogoutToken(signingKey, rc.Issuer, req.UserID, t.clientID, t.sid); signErr == nil {
-					go func(uri, jwt string) {
-						dCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-						defer cancel()
-						_ = r.dispatcher.Dispatch(dCtx, uri, jwt)
-					}(t.uri, tok)
-				}
-			}
-		}
+	if state != nil && state.rawSessionCookie != "" {
+		// Clear the browser cookie unless it belongs to another, still active, user.
+		state.clearCookie = cookieOwner == uuid.Nil || hintUser == uuid.Nil || cookieOwner == hintUser
 	}
-
+	r.NotifyLogout(ctx, realmID, rc.Slug, targets)
 	return redirectURI, nil
+}
+
+// SetPublicBaseURL sets the trusted base URL used to build realm issuers outside OIDC requests.
+func (r *PostgresRepository) SetPublicBaseURL(base string) {
+	r.publicBaseURL = strings.TrimRight(base, "/")
+}
+
+// NotifyLogout implements auth.LogoutNotifier: it signs one Back-Channel Logout token per client and
+// session (OIDC Back-Channel Logout 1.0 §2.4) and delivers them through the SSRF-guarded dispatcher.
+// Delivery is best effort: the sessions are already revoked when this runs.
+func (r *PostgresRepository) NotifyLogout(ctx context.Context, realmID uuid.UUID, realmSlug string, targets []auth.LogoutTarget) {
+	if r.dispatcher == nil || len(targets) == 0 {
+		return
+	}
+	issuer := ""
+	if rc, ok := RealmFromContext(ctx); ok && rc.ID == realmID && rc.Issuer != "" {
+		issuer = rc.Issuer
+	} else if r.publicBaseURL != "" && realmSlug != "" {
+		issuer = r.publicBaseURL + "/realms/" + realmSlug
+	}
+	if issuer == "" {
+		return
+	}
+	signingKey, err := r.ActiveSigningKey(context.WithoutCancel(ctx), realmID)
+	if err != nil {
+		return
+	}
+	for _, t := range targets {
+		tok, err := SignLogoutToken(signingKey, issuer, t.UserID.String(), t.ClientID, t.SessionID.String())
+		if err != nil {
+			continue
+		}
+		go func(uri, jwt string) {
+			dCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = r.dispatcher.Dispatch(dCtx, uri, jwt)
+		}(t.URI, tok)
+	}
 }
 
 func (r *PostgresRepository) revokeFamilyTx(ctx context.Context, tx pgx.Tx, realmID, familyID uuid.UUID, actorID *uuid.UUID, eventType string, outcome audit.Outcome) error {
@@ -783,7 +850,7 @@ func (r *PostgresRepository) revokeFamilyTx(ctx context.Context, tx pgx.Tx, real
 	return nil
 }
 
-// SetUserinfoFromToken resolves the token's granted scopes and client mappings and populates UserInfo.
+// SetUserinfoFromToken resolves the token's granted scopes and claim configuration and populates UserInfo.
 func (r *PostgresRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, tokenID, subject string) error {
 	tokUUID, err := uuid.Parse(tokenID)
 	if err != nil {
@@ -796,11 +863,11 @@ func (r *PostgresRepository) SetUserinfoFromToken(ctx context.Context, realmID u
 
 	var clientRefID uuid.UUID
 	var grantedScopes []string
-	var rawAttrs, rawSchema []byte
+	var rawAttrs, rawSchema, rawRealm []byte
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT t.client_ref_id, t.scopes, u.attributes, s.definition
+			SELECT t.client_ref_id, t.scopes, u.attributes, s.definition, rl.settings
 			FROM issued_access_tokens t
 			JOIN users u ON u.realm_id = t.realm_id AND u.id = t.user_id
 			JOIN clients c ON c.realm_id = t.realm_id AND c.id = t.client_ref_id
@@ -813,7 +880,7 @@ func (r *PostgresRepository) SetUserinfoFromToken(ctx context.Context, realmID u
 			  AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
 			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
 			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(us.amr))
-		`, realmID, tokUUID, subUUID).Scan(&clientRefID, &grantedScopes, &rawAttrs, &rawSchema)
+		`, realmID, tokUUID, subUUID).Scan(&clientRefID, &grantedScopes, &rawAttrs, &rawSchema, &rawRealm)
 	})
 	if err != nil {
 		return errors.New("access token inactive or user disabled")
@@ -823,62 +890,59 @@ func (r *PostgresRepository) SetUserinfoFromToken(ctx context.Context, realmID u
 	if err != nil || c.Status != client.StatusActive {
 		return errors.New("client unavailable")
 	}
-	attrs, err := publicProfileAttributes(rawAttrs, rawSchema)
+	sub, err := decodeClaimSubject(subUUID, rawAttrs, rawSchema, rawRealm)
 	if err != nil {
 		return err
 	}
-
-	PopulateUserInfo(userinfo, identity.User{ID: subUUID, Attributes: attrs}, c, grantedScopes)
+	PopulateUserInfo(userinfo, sub, c, grantedScopes, client.DestinationUserInfo)
 	return nil
 }
 
-// SetUserinfoFromRequest populates UserInfo for ID tokens when scopes permit.
+// SetUserinfoFromRequest populates the attribute claims released in ID tokens.
 func (r *PostgresRepository) SetUserinfoFromRequest(ctx context.Context, realmID uuid.UUID, userinfo *oidc.UserInfo, subject, clientID string, scopes []string) error {
+	sub, c, err := r.loadClaimSubject(ctx, realmID, subject, clientID)
+	if err != nil {
+		return err
+	}
+	PopulateUserInfo(userinfo, sub, c, scopes, client.DestinationIDToken)
+	return nil
+}
+
+// PrivateClaims returns the attribute claims released in JWT access tokens.
+func (r *PostgresRepository) PrivateClaims(ctx context.Context, realmID uuid.UUID, subject, clientID string, scopes []string) (map[string]any, error) {
+	sub, c, err := r.loadClaimSubject(ctx, realmID, subject, clientID)
+	if err != nil {
+		return nil, err
+	}
+	claims := BuildClaims(sub, c, scopes, client.DestinationAccessToken)
+	if len(claims) == 0 {
+		return nil, nil
+	}
+	return claims, nil
+}
+
+func (r *PostgresRepository) loadClaimSubject(ctx context.Context, realmID uuid.UUID, subject, clientID string) (ClaimSubject, client.Client, error) {
 	subUUID, err := uuid.Parse(subject)
 	if err != nil {
-		return errors.New("invalid subject")
+		return ClaimSubject{}, client.Client{}, errors.New("invalid subject")
 	}
 	c, err := r.clientSvc.GetByClientID(ctx, realmID, clientID)
 	if err != nil {
-		return err
+		return ClaimSubject{}, client.Client{}, err
 	}
-	var rawAttrs, rawSchema []byte
+	var rawAttrs, rawSchema, rawRealm []byte
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT u.attributes, s.definition FROM users u
+			SELECT u.attributes, s.definition, rl.settings FROM users u
+			JOIN realms rl ON rl.id = u.realm_id
 			LEFT JOIN user_schema_versions s ON s.realm_id = u.realm_id AND s.status = 'published'
-			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema)
+			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema, &rawRealm)
 	})
 	if err != nil {
-		return err
+		return ClaimSubject{}, client.Client{}, err
 	}
-	attrs, err := publicProfileAttributes(rawAttrs, rawSchema)
-	if err != nil {
-		return err
-	}
-	PopulateUserInfo(userinfo, identity.User{ID: subUUID, Attributes: attrs}, c, scopes)
-	return nil
-}
-
-func publicProfileAttributes(rawAttrs, rawSchema []byte) (map[string]any, error) {
-	if len(rawSchema) == 0 {
-		return nil, nil
-	}
-	var schema identity.SchemaDefinition
-	if err := json.Unmarshal(rawSchema, &schema); err != nil {
-		return nil, errors.New("invalid profile schema")
-	}
-	var attrs map[string]any
-	if err := json.Unmarshal(rawAttrs, &attrs); err != nil {
-		return nil, errors.New("invalid profile attributes")
-	}
-	public := make(map[string]any, len(attrs))
-	for _, definition := range schema.Attributes {
-		if value, exists := attrs[definition.Name]; exists && !definition.Sensitive {
-			public[definition.Name] = value
-		}
-	}
-	return public, nil
+	sub, err := decodeClaimSubject(subUUID, rawAttrs, rawSchema, rawRealm)
+	return sub, c, err
 }
 
 // --- auth.AuthFlowStore implementation ---
@@ -1024,55 +1088,6 @@ func (r *PostgresRepository) scanAuthRequest(ctx context.Context, tx pgx.Tx, que
 	return &out, nil
 }
 
-// PopulateUserInfo maps only explicitly authorized scopes and client ClaimMappings into userinfo,
-// protecting reserved claims and never leaking unmapped dynamic profile attributes.
-func PopulateUserInfo(userinfo *oidc.UserInfo, user identity.User, c client.Client, scopes []string) {
-	userinfo.Subject = user.ID.String()
-	attrs := user.Attributes
-	if attrs == nil {
-		return
-	}
-
-	if slices.Contains(scopes, oidc.ScopeProfile) {
-		if v, ok := attrs["name"].(string); ok {
-			userinfo.Name = v
-		}
-		if v, ok := attrs["preferred_username"].(string); ok {
-			userinfo.PreferredUsername = v
-		}
-		if v, ok := attrs["given_name"].(string); ok {
-			userinfo.GivenName = v
-		}
-		if v, ok := attrs["family_name"].(string); ok {
-			userinfo.FamilyName = v
-		}
-	}
-	if slices.Contains(scopes, oidc.ScopeEmail) {
-		if v, ok := attrs["email"].(string); ok {
-			userinfo.Email = v
-		}
-	}
-	if slices.Contains(scopes, oidc.ScopePhone) {
-		if v, ok := attrs["phone"].(string); ok {
-			userinfo.PhoneNumber = v
-		} else if v, ok := attrs["phone_number"].(string); ok {
-			userinfo.PhoneNumber = v
-		}
-	}
-
-	for _, m := range c.Settings.ClaimMappings {
-		if !slices.Contains(scopes, m.RequiredScope) {
-			continue
-		}
-		if _, reserved := reservedOIDCClaims[m.TargetClaim]; reserved {
-			continue
-		}
-		if val, exists := attrs[m.SourceAttribute]; exists && val != nil {
-			userinfo.AppendClaims(m.TargetClaim, val)
-		}
-	}
-}
-
 // ClientAdapter adapts domain client.Client to zitadel/oidc/v3 op.Client.
 type ClientAdapter struct {
 	c         client.Client
@@ -1103,12 +1118,20 @@ func (a *ClientAdapter) ResponseTypes() []oidc.ResponseType {
 	return []oidc.ResponseType{oidc.ResponseTypeCode}
 }
 func (a *ClientAdapter) GrantTypes() []oidc.GrantType {
+	if !a.c.Settings.RefreshTokensAllowed() {
+		return []oidc.GrantType{oidc.GrantTypeCode}
+	}
 	return []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}
 }
 func (a *ClientAdapter) LoginURL(id string) string {
 	return "/realms/" + a.realmSlug + "/oidc/login?authRequestID=" + id
 }
-func (a *ClientAdapter) AccessTokenType() op.AccessTokenType { return op.AccessTokenTypeJWT }
+func (a *ClientAdapter) AccessTokenType() op.AccessTokenType {
+	if a.c.Settings.OpaqueAccessTokens() {
+		return op.AccessTokenTypeBearer
+	}
+	return op.AccessTokenTypeJWT
+}
 func (a *ClientAdapter) IDTokenLifetime() time.Duration {
 	if a.c.Settings.IDTokenTTLSeconds > 0 {
 		return time.Duration(a.c.Settings.IDTokenTTLSeconds) * time.Second
@@ -1123,9 +1146,15 @@ func (a *ClientAdapter) RestrictAdditionalAccessTokenScopes() func([]string) []s
 	return func(s []string) []string { return s }
 }
 func (a *ClientAdapter) IsScopeAllowed(scope string) bool {
+	if scope == oidc.ScopeOfflineAccess && !a.c.Settings.RefreshTokensAllowed() {
+		return false
+	}
 	return slices.Contains(a.c.AllowedScopes, scope)
 }
-func (a *ClientAdapter) IDTokenUserinfoClaimsAssertion() bool { return false }
+
+// IDTokenUserinfoClaimsAssertion passes every granted scope to SetUserinfoFromRequest;
+// BuildClaims then decides which claims the ID token carries.
+func (a *ClientAdapter) IDTokenUserinfoClaimsAssertion() bool { return true }
 func (a *ClientAdapter) ClockSkew() time.Duration             { return 0 }
 
 type pgAuthRequest struct {
@@ -1164,6 +1193,7 @@ func (a *pgAuthRequest) GetScopes() []string                   { return a.scopes
 func (a *pgAuthRequest) GetState() string                      { return a.state }
 func (a *pgAuthRequest) GetSubject() string                    { return a.subject }
 func (a *pgAuthRequest) Done() bool                            { return a.authenticated && a.consented }
+func (a *pgAuthRequest) sessionID() *uuid.UUID                 { return a.userSessionID }
 
 type publicJWKAdapter struct {
 	kid string

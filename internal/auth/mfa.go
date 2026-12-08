@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
+	"net/url"
 	"strings"
 	"time"
 
@@ -48,12 +51,22 @@ type TOTPEnrollment struct {
 	ProvisioningURI string `json:"provisioning_uri"`
 }
 
+// TOTPStatus summarizes a user's TOTP configuration and recovery code reserve.
+type TOTPStatus struct {
+	Enabled                bool
+	Pending                bool
+	RemainingRecoveryCodes int
+}
+
 // MFARepository defines realm-isolated persistence for TOTP credentials and recovery codes.
 type MFARepository interface {
 	SavePendingTOTP(ctx context.Context, realmID, userID uuid.UUID, secretEncB64 string, auditEvent audit.Event) error
 	GetTOTPForUpdate(ctx context.Context, realmID, userID uuid.UUID, fn func(secretEncB64 string, meta totpMetadata) (newMeta *totpMetadata, err error)) error
 	ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, meta totpMetadata, codeHashes []string, auditEvent audit.Event) error
 	ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, codeHash string, auditEvent audit.Event) error
+	GetTOTPStatus(ctx context.Context, realmID, userID uuid.UUID) (TOTPStatus, error)
+	GetPendingTOTPSecret(ctx context.Context, realmID, userID uuid.UUID) (string, error)
+	DisableTOTP(ctx context.Context, realmID, userID uuid.UUID, auditEvent audit.Event) error
 }
 
 // PostgresMFARepository implements MFARepository over PostgreSQL 19 within WithinRealmTx.
@@ -175,6 +188,82 @@ func (r *PostgresMFARepository) ConsumeRecoveryCode(ctx context.Context, realmID
 		if r.auditSvc != nil {
 			auditEvent.RealmID = &realmID
 			auditEvent.ResourceID = id.String()
+			return r.auditSvc.RecordTx(ctx, tx, auditEvent)
+		}
+		return nil
+	})
+}
+
+func (r *PostgresMFARepository) GetTOTPStatus(ctx context.Context, realmID, userID uuid.UUID) (TOTPStatus, error) {
+	var st TOTPStatus
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var rawMeta []byte
+		err := tx.QueryRow(ctx, `
+			SELECT metadata FROM user_credentials
+			WHERE realm_id = $1 AND user_id = $2 AND type = 'totp'
+		`, realmID, userID).Scan(&rawMeta)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		var meta totpMetadata
+		_ = json.Unmarshal(rawMeta, &meta)
+		st.Enabled = meta.Enabled
+		st.Pending = !meta.Enabled
+		if st.Enabled {
+			_ = tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM mfa_recovery_codes
+				WHERE realm_id = $1 AND user_id = $2 AND used_at IS NULL
+			`, realmID, userID).Scan(&st.RemainingRecoveryCodes)
+		}
+		return nil
+	})
+	return st, err
+}
+
+func (r *PostgresMFARepository) GetPendingTOTPSecret(ctx context.Context, realmID, userID uuid.UUID) (string, error) {
+	var secret string
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var rawMeta []byte
+		err := tx.QueryRow(ctx, `
+			SELECT secret_data, metadata FROM user_credentials
+			WHERE realm_id = $1 AND user_id = $2 AND type = 'totp'
+		`, realmID, userID).Scan(&secret, &rawMeta)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrMFANotConfigured
+			}
+			return err
+		}
+		var meta totpMetadata
+		_ = json.Unmarshal(rawMeta, &meta)
+		if meta.Enabled {
+			return ErrMFANotConfigured
+		}
+		return nil
+	})
+	return secret, err
+}
+
+func (r *PostgresMFARepository) DisableTOTP(ctx context.Context, realmID, userID uuid.UUID, auditEvent audit.Event) error {
+	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM user_credentials
+			WHERE realm_id = $1 AND user_id = $2 AND type = 'totp'
+		`, realmID, userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM mfa_recovery_codes
+			WHERE realm_id = $1 AND user_id = $2
+		`, realmID, userID); err != nil {
+			return err
+		}
+		if r.auditSvc != nil {
+			auditEvent.RealmID = &realmID
+			auditEvent.ResourceID = userID.String()
 			return r.auditSvc.RecordTx(ctx, tx, auditEvent)
 		}
 		return nil
@@ -313,6 +402,80 @@ func (s *MFAService) ConsumeRecoveryCode(ctx context.Context, realmID, userID uu
 		Outcome:      audit.OutcomeSuccess,
 	}
 	return s.repo.ConsumeRecoveryCode(ctx, realmID, userID, hashRecoveryCode(rawCode), ev)
+}
+
+// Status returns whether TOTP is active or pending enrollment and remaining recovery codes.
+func (s *MFAService) Status(ctx context.Context, realmID, userID uuid.UUID) (TOTPStatus, error) {
+	return s.repo.GetTOTPStatus(ctx, realmID, userID)
+}
+
+// PendingEnrollment decrypts an active pending TOTP secret so the onboarding QR/secret can be displayed safely.
+func (s *MFAService) PendingEnrollment(ctx context.Context, rl realm.Realm, userID uuid.UUID, accountName string) (TOTPEnrollment, error) {
+	if s.cipher == nil {
+		return TOTPEnrollment{}, errors.New("envelope cipher required")
+	}
+	encB64, err := s.repo.GetPendingTOTPSecret(ctx, rl.ID, userID)
+	if err != nil {
+		return TOTPEnrollment{}, err
+	}
+	secret, err := s.decryptSecret(rl.ID, userID, encB64)
+	if err != nil {
+		return TOTPEnrollment{}, err
+	}
+	if accountName == "" {
+		accountName = userID.String()
+	}
+	issuer := rl.DisplayName
+	if issuer == "" {
+		issuer = rl.Slug
+	}
+	q := url.Values{}
+	q.Set("secret", secret)
+	q.Set("issuer", issuer)
+	q.Set("algorithm", "SHA1")
+	q.Set("digits", "6")
+	q.Set("period", "30")
+	uri := fmt.Sprintf("otpauth://totp/%s:%s?%s",
+		url.PathEscape(issuer),
+		url.PathEscape(accountName),
+		q.Encode(),
+	)
+	return TOTPEnrollment{
+		Secret:          secret,
+		ProvisioningURI: uri,
+	}, nil
+}
+
+// DisableTOTP removes TOTP and backup codes for userID in rl.
+func (s *MFAService) DisableTOTP(ctx context.Context, rl realm.Realm, userID uuid.UUID) error {
+	ev := audit.Event{
+		EventType:    "auth.mfa.totp.disabled",
+		ActorType:    "user",
+		ActorID:      &userID,
+		ResourceType: "user_credential",
+		Outcome:      audit.OutcomeSuccess,
+	}
+	return s.repo.DisableTOTP(ctx, rl.ID, userID, ev)
+}
+
+// RenderQRPNG encodes an otpauth:// provisioning URI into a PNG QR code image.
+func RenderQRPNG(provisioningURI string, size int) ([]byte, error) {
+	if size <= 0 || size > 512 {
+		size = 200
+	}
+	key, err := otp.NewKeyFromURL(provisioningURI)
+	if err != nil {
+		return nil, fmt.Errorf("parse otpauth url: %w", err)
+	}
+	img, err := key.Image(size, size)
+	if err != nil {
+		return nil, fmt.Errorf("render totp qr: %w", err)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("encode qr png: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 func (s *MFAService) decryptSecret(realmID, userID uuid.UUID, encB64 string) (string, error) {

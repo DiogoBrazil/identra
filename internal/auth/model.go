@@ -14,6 +14,8 @@ const (
 	UserSessionCookieName = "identra_sso_session"
 	// AuthCSRFCookieName is the realm-isolated CSRF token cookie for SSR forms.
 	AuthCSRFCookieName = "identra_auth_csrf"
+	// MFAChallengeCookieName holds the signed short-lived state between password verification and MFA completion.
+	MFAChallengeCookieName = "identra_mfa_challenge"
 )
 
 var (
@@ -23,6 +25,7 @@ var (
 	ErrSessionInvalid       = errors.New("session is invalid or expired")
 	ErrWeakPassword         = errors.New("password does not meet realm minimum length")
 	ErrMFARequired          = errors.New("multi-factor authentication is required")
+	ErrMFASetupRequired     = errors.New("multi-factor authentication setup is required")
 )
 
 // Session represents a realm-isolated user SSO session.

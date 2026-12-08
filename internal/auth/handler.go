@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html/template"
@@ -13,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,6 +41,9 @@ type Handler struct {
 	identitySvc    *identity.Service
 	realms         RealmReader
 	flowStore      AuthFlowStore
+	recovery       *RecoveryService
+	mfaSvc         *MFAService
+	mfaCookieKey   []byte
 	templates      map[string]*template.Template
 	staticHandler  http.Handler
 	cookieSecure   bool
@@ -61,6 +66,7 @@ func NewHandler(
 		authSvc:        authSvc,
 		identitySvc:    identitySvc,
 		realms:         realms,
+		mfaCookieKey:   generateFallbackCookieKey(),
 		templates:      tmpls,
 		staticHandler:  http.FileServer(http.FS(authweb.StaticFS())),
 		cookieSecure:   cookieSecure,
@@ -73,17 +79,46 @@ func (h *Handler) SetAuthFlowStore(store AuthFlowStore) {
 	h.flowStore = store
 }
 
+// SetRecoveryService enables the self-service password reset pages.
+func (h *Handler) SetRecoveryService(svc *RecoveryService) {
+	h.recovery = svc
+}
+
+// SetMFAService enables TOTP MFA login challenges, mandatory onboarding, and self-service 2FA management.
+func (h *Handler) SetMFAService(svc *MFAService, cookieKey []byte) {
+	h.mfaSvc = svc
+	if len(cookieKey) >= 32 {
+		h.mfaCookieKey = cookieKey
+	}
+}
+
 // RegisterRoutes mounts SSR authentication routes on mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /realms/{slug}", h.handleRealmRoot)
+	mux.HandleFunc("GET /realms/{slug}/", h.handleRealmRoot)
 	mux.HandleFunc("GET /realms/{slug}/static/{file...}", h.handleStatic)
 	mux.HandleFunc("GET /realms/{slug}/login", h.handleLoginPage)
 	mux.HandleFunc("POST /realms/{slug}/login", h.handleLoginSubmit)
+	mux.HandleFunc("GET /realms/{slug}/mfa", h.handleMFAChallengePage)
+	mux.HandleFunc("POST /realms/{slug}/mfa", h.handleMFAChallengeSubmit)
+	mux.HandleFunc("GET /realms/{slug}/mfa/setup", h.handleMFASetupPage)
+	mux.HandleFunc("GET /realms/{slug}/mfa/setup/qr", h.handleMFASetupQR)
+	mux.HandleFunc("POST /realms/{slug}/mfa/setup", h.handleMFASetupSubmit)
 	mux.HandleFunc("GET /realms/{slug}/register", h.handleRegisterPage)
 	mux.HandleFunc("POST /realms/{slug}/register", h.handleRegisterSubmit)
 	mux.HandleFunc("GET /realms/{slug}/account", h.handleAccountPage)
 	mux.HandleFunc("POST /realms/{slug}/account/profile", h.handleAccountProfile)
 	mux.HandleFunc("POST /realms/{slug}/account/password", h.handleAccountPassword)
+	mux.HandleFunc("POST /realms/{slug}/account/mfa/enroll", h.handleAccountMFAEnroll)
+	mux.HandleFunc("GET /realms/{slug}/account/mfa/qr", h.handleAccountMFAQR)
+	mux.HandleFunc("POST /realms/{slug}/account/mfa/confirm", h.handleAccountMFAConfirm)
+	mux.HandleFunc("POST /realms/{slug}/account/mfa/disable", h.handleAccountMFADisable)
 	mux.HandleFunc("POST /realms/{slug}/account/sessions/{session_id}/revoke", h.handleRevokeSession)
+	mux.HandleFunc("POST /realms/{slug}/account/sessions/revoke-all", h.handleRevokeAllSessions)
+	mux.HandleFunc("GET /realms/{slug}/forgot-password", h.handleForgotPasswordPage)
+	mux.HandleFunc("POST /realms/{slug}/forgot-password", h.handleForgotPasswordSubmit)
+	mux.HandleFunc("GET /realms/{slug}/reset-password", h.handleResetPasswordPage)
+	mux.HandleFunc("POST /realms/{slug}/reset-password", h.handleResetPasswordSubmit)
 	mux.HandleFunc("POST /realms/{slug}/account/logout", h.handleLogout)
 	mux.HandleFunc("GET /realms/{slug}/oidc/login", h.handleOIDCLogin)
 	mux.HandleFunc("GET /realms/{slug}/consent", h.handleConsentPage)
@@ -96,34 +131,99 @@ func IsAuthUIPath(path string) bool {
 		return false
 	}
 	trimmed := strings.TrimPrefix(path, "/realms/")
+	if trimmed == "" {
+		return false
+	}
 	idx := strings.IndexByte(trimmed, '/')
-	if idx <= 0 {
+	if idx < 0 {
+		return true
+	}
+	if idx == 0 {
 		return false
 	}
 	sub := trimmed[idx:]
-	return sub == "/login" ||
+	return sub == "/" ||
+		sub == "/login" ||
 		sub == "/register" ||
 		sub == "/account" ||
 		sub == "/oidc/login" ||
 		sub == "/consent" ||
+		sub == "/forgot-password" ||
+		sub == "/reset-password" ||
+		sub == "/mfa" ||
+		strings.HasPrefix(sub, "/mfa/") ||
 		strings.HasPrefix(sub, "/account/") ||
 		strings.HasPrefix(sub, "/static/")
 }
 
+func (h *Handler) handleRealmRoot(w http.ResponseWriter, r *http.Request) {
+	rl, ok := h.resolveActiveRealm(w, r)
+	if !ok {
+		return
+	}
+	if c, err := r.Cookie(UserSessionCookieName); err == nil && c.Value != "" {
+		if _, _, err := h.authSvc.ValidateSession(r.Context(), rl, c.Value); err == nil {
+			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
+			return
+		}
+	}
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
+}
+
 func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 	file := r.PathValue("file")
-	if file != "auth.css" {
+	switch file {
+	case "auth.css":
+		data, err := fs.ReadFile(authweb.StaticFS(), "auth.css")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write(data)
+	case "theme.css":
+		rl, ok := h.resolveActiveRealm(w, r)
+		if !ok {
+			return
+		}
+		var vars []string
+		if p := safeHexCSS(rl.Theme.PrimaryColor); p != "" {
+			vars = append(vars, "--brand-accent: "+string(p)+";")
+		}
+		if a := accessibleActionColor(rl.Theme.PrimaryColor); a != "" {
+			vars = append(vars, "--primary: "+string(a)+";")
+		}
+		if bg := safeHexCSS(rl.Theme.BackgroundColor); bg != "" {
+			vars = append(vars, "--bg: "+string(bg)+";")
+		}
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if len(vars) > 0 {
+			_, _ = w.Write([]byte(":root {\n  " + strings.Join(vars, "\n  ") + "\n}\n"))
+		}
+	case "logo":
+		rl, ok := h.resolveActiveRealm(w, r)
+		if !ok {
+			return
+		}
+		if err := rl.Theme.Validate(); err != nil || rl.Theme.LogoBase64 == "" {
+			http.NotFound(w, r)
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(rl.Theme.LogoBase64)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", rl.Theme.LogoMIME)
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(raw)
+	default:
 		http.NotFound(w, r)
-		return
 	}
-	data, err := fs.ReadFile(authweb.StaticFS(), "auth.css")
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
-	_, _ = w.Write(data)
 }
 
 func (h *Handler) resolveActiveRealm(w http.ResponseWriter, r *http.Request) (realm.Realm, bool) {
@@ -148,15 +248,8 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authReqID := sanitizeAuthRequestID(r.URL.Query().Get("authRequestID"))
-	if authReqID == "" {
-		authReqID = sanitizeAuthRequestID(r.URL.Query().Get("auth_request_id"))
-	}
-
-	data := h.basePageData(rl, msg, msg.SignInTitle, false, csrfToken)
-	data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
-	data.AuthRequestID = authReqID
-	data.SelfRegistrationEnabled = rl.Settings.SelfRegistrationEnabled
+	authReqID := queryAuthRequestID(r)
+	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 	h.render(w, http.StatusOK, "login.html", data)
 }
 
@@ -182,12 +275,19 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.authSvc.AuthenticatePassword(r.Context(), rl, identifier, password, h.clientIP(r), r.UserAgent())
 	if err != nil {
+		if errors.Is(err, ErrMFARequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil {
+			h.issueMFAChallengeCookie(w, rl, res.User.ID, mfaPurposeVerify, authReqID)
+			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/mfa", http.StatusSeeOther)
+			return
+		}
+		if errors.Is(err, ErrMFASetupRequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil {
+			h.issueMFAChallengeCookie(w, rl, res.User.ID, mfaPurposeSetup, authReqID)
+			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/mfa/setup", http.StatusSeeOther)
+			return
+		}
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
-		data := h.basePageData(rl, msg, msg.SignInTitle, false, csrfToken)
-		data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
-		data.AuthRequestID = authReqID
+		data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 		data.PrefillIdentifier = identifier
-		data.SelfRegistrationEnabled = rl.Settings.SelfRegistrationEnabled
 
 		status := http.StatusUnauthorized
 		if errors.Is(err, ErrRateLimited) {
@@ -202,11 +302,34 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	h.setRealmSessionCookies(w, rl, res.RawSessionToken, res.RawCSRFToken)
 
+	h.redirectAfterAuthentication(w, r, rl, authReqID)
+}
+
+func (h *Handler) loginPageData(r *http.Request, rl realm.Realm, msg authweb.Messages, csrfToken, authReqID string) pageData {
+	data := h.basePageData(rl, msg, msg.SignInTitle, false, csrfToken)
+	data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
+	data.AuthRequestID = authReqID
+	data.SelfRegistrationEnabled = rl.Settings.SelfRegistrationEnabled
+	data.PasswordResetAvailable = h.recovery.Available(rl)
+	return data
+}
+
+// redirectAfterAuthentication resumes the pending OIDC authorization request, so the user returns
+// to the client application; without one the user lands on the account page.
+func (h *Handler) redirectAfterAuthentication(w http.ResponseWriter, r *http.Request, rl realm.Realm, authReqID string) {
 	if authReqID != "" {
 		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/oidc/login?authRequestID="+url.QueryEscape(authReqID), http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
+}
+
+// queryAuthRequestID reads the pending authorization request ID from either spelling.
+func queryAuthRequestID(r *http.Request) string {
+	if id := sanitizeAuthRequestID(r.URL.Query().Get("authRequestID")); id != "" {
+		return id
+	}
+	return sanitizeAuthRequestID(r.URL.Query().Get("auth_request_id"))
 }
 
 func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
@@ -216,7 +339,7 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !rl.Settings.SelfRegistrationEnabled {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationGeneric)
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationDisabled)
 		return
 	}
 
@@ -235,6 +358,7 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 	data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 	data.Fields = buildSchemaFields(sv.Definition, nil, true)
 	data.PasswordMinLength = effectiveMinPasswordLength(rl)
+	data.AuthRequestID = queryAuthRequestID(r)
 	h.render(w, http.StatusOK, "register.html", data)
 }
 
@@ -245,7 +369,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !rl.Settings.SelfRegistrationEnabled {
-		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationGeneric)
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationDisabled)
 		return
 	}
 	if !h.verifyFormCSRF(r, nil) {
@@ -263,12 +387,14 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	authReqID := sanitizeAuthRequestID(r.FormValue("auth_request_id"))
 	attrs, err := parseSchemaFormAttributes(sv.Definition, r, false)
 	if err != nil {
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
 		data.PasswordMinLength = effectiveMinPasswordLength(rl)
+		data.AuthRequestID = authReqID
 		data.Error = msg.RegistrationGeneric
 		h.render(w, http.StatusBadRequest, "register.html", data)
 		return
@@ -277,10 +403,16 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 	res, err := h.authSvc.RegisterSelf(r.Context(), rl, attrs, password, h.clientIP(r), r.UserAgent())
 	if err != nil {
+		if errors.Is(err, ErrMFASetupRequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil {
+			h.issueMFAChallengeCookie(w, rl, res.User.ID, mfaPurposeSetup, authReqID)
+			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/mfa/setup", http.StatusSeeOther)
+			return
+		}
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
 		data.PasswordMinLength = effectiveMinPasswordLength(rl)
+		data.AuthRequestID = authReqID
 
 		status := http.StatusBadRequest
 		switch {
@@ -298,7 +430,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.setRealmSessionCookies(w, rl, res.RawSessionToken, res.RawCSRFToken)
-	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
+	h.redirectAfterAuthentication(w, r, rl, authReqID)
 }
 
 func (h *Handler) handleAccountPage(w http.ResponseWriter, r *http.Request) {
@@ -306,7 +438,8 @@ func (h *Handler) handleAccountPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.renderAccount(w, r, rl, sess, user, "", "")
+	tab := sanitizeAccountTab(r.URL.Query().Get("tab"))
+	h.renderAccountWithTab(w, r, rl, sess, user, tab, "", "", nil)
 }
 
 func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
@@ -320,19 +453,19 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		h.renderAccount(w, r, rl, sess, user, msg.InvalidForm, "")
+		h.renderAccountWithTab(w, r, rl, sess, user, "profile", msg.InvalidForm, "", nil)
 		return
 	}
 
 	sv, err := h.identitySvc.GetPublishedSchema(r.Context(), rl.ID)
 	if err != nil {
-		h.renderAccount(w, r, rl, sess, user, msg.SchemaUnavailable, "")
+		h.renderAccountWithTab(w, r, rl, sess, user, "profile", msg.SchemaUnavailable, "", nil)
 		return
 	}
 
 	patch, err := parseSchemaFormAttributes(sv.Definition, r, true)
 	if err != nil {
-		h.renderAccount(w, r, rl, sess, user, err.Error(), "")
+		h.renderAccountWithTab(w, r, rl, sess, user, "profile", err.Error(), "", nil)
 		return
 	}
 
@@ -343,10 +476,10 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := h.identitySvc.UpdateUserProfile(r.Context(), rl.ID, "user", &user.ID, user.ID, ver, patch, true)
 	if err != nil {
-		h.renderAccount(w, r, rl, sess, user, err.Error(), "")
+		h.renderAccountWithTab(w, r, rl, sess, user, "profile", err.Error(), "", nil)
 		return
 	}
-	h.renderAccount(w, r, rl, sess, updated, "", msg.SuccessSaved)
+	h.renderAccountWithTab(w, r, rl, sess, updated, "profile", "", msg.SuccessSaved, nil)
 }
 
 func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
@@ -360,20 +493,26 @@ func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		h.renderAccount(w, r, rl, sess, user, msg.InvalidForm, "")
+		h.renderAccountWithTab(w, r, rl, sess, user, "security", msg.InvalidForm, "", nil)
 		return
 	}
 
-	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.FormValue("current_password"), r.FormValue("new_password"))
+	newPW := r.FormValue("new_password")
+	if r.Form.Has("confirm_password") && newPW != r.FormValue("confirm_password") {
+		h.renderAccountWithTab(w, r, rl, sess, user, "security", msg.PasswordMismatch, "", nil)
+		return
+	}
+
+	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.FormValue("current_password"), newPW)
 	if err != nil {
 		errMsg := msg.InvalidCredentials
 		if errors.Is(err, ErrWeakPassword) {
 			errMsg = msg.WeakPassword
 		}
-		h.renderAccount(w, r, rl, sess, user, errMsg, "")
+		h.renderAccountWithTab(w, r, rl, sess, user, "security", errMsg, "", nil)
 		return
 	}
-	h.renderAccount(w, r, rl, sess, user, "", msg.SuccessPassword)
+	h.renderAccountWithTab(w, r, rl, sess, user, "security", "", msg.SuccessPassword, nil)
 }
 
 func (h *Handler) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
@@ -388,11 +527,30 @@ func (h *Handler) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	}
 	targetID, err := uuid.Parse(r.PathValue("session_id"))
 	if err != nil {
-		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
+		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=sessions", http.StatusSeeOther)
 		return
 	}
-	_ = h.authSvc.RevokeUserSession(r.Context(), rl.ID, sess.UserID, targetID)
-	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account", http.StatusSeeOther)
+	_ = h.authSvc.RevokeUserSession(r.Context(), rl, sess.UserID, targetID)
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=sessions", http.StatusSeeOther)
+}
+
+// handleRevokeAllSessions signs the user out of every device, including this browser.
+func (h *Handler) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request) {
+	rl, sess, _, ok := h.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if err := h.authSvc.RevokeAllSessions(r.Context(), rl, sess.UserID, "user", &sess.UserID); err != nil {
+		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
+		return
+	}
+	h.clearRealmSessionCookies(w, rl.Slug)
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +563,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
-	_ = h.authSvc.LogoutSession(r.Context(), sess)
+	_ = h.authSvc.LogoutSession(r.Context(), rl, sess)
 	h.clearRealmSessionCookies(w, rl.Slug)
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
 }
@@ -429,7 +587,16 @@ func (h *Handler) requireUserSession(w http.ResponseWriter, r *http.Request) (re
 	return rl, sess, user, true
 }
 
-func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, rl realm.Realm, sess Session, user identity.User, errMsg, successMsg string) {
+func sanitizeAccountTab(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "security", "mfa", "sessions":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "profile"
+	}
+}
+
+func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, rl realm.Realm, sess Session, user identity.User, tab, errMsg, successMsg string, freshCodes []string) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	sv, _ := h.identitySvc.GetPublishedSchema(r.Context(), rl.ID)
 	sessions, _ := h.authSvc.ListUserSessions(r.Context(), rl.ID, user.ID)
@@ -441,19 +608,48 @@ func (h *Handler) renderAccount(w http.ResponseWriter, r *http.Request, rl realm
 	}
 
 	data := h.basePageData(rl, msg, msg.AccountTitle, true, csrfToken)
+	data.IsAccountPortal = true
+	data.ActiveTab = sanitizeAccountTab(tab)
 	data.UserVersion = user.Version
 	data.PasswordMinLength = effectiveMinPasswordLength(rl)
 	data.Fields = buildSchemaFields(sv.Definition, user.Attributes, false)
+	data.DisplayName, data.PrimaryIdentifier, data.AvatarInitials = deriveAccountIdentity(sv.Definition, user)
+	data.MFAPolicyRequired = rl.Settings.MFAPolicy == "required"
+	data.FreshRecoveryCodes = freshCodes
 	data.Error = errMsg
 	data.Success = successMsg
+
+	if h.mfaSvc != nil {
+		data.MFAAvailable = true
+		if st, err := h.mfaSvc.Status(r.Context(), rl.ID, user.ID); err == nil {
+			data.MFAEnabled = st.Enabled
+			data.MFAPending = st.Pending
+			data.MFARecoveryRemaining = st.RemainingRecoveryCodes
+			if st.Pending {
+				if enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, user.ID, h.accountNameForMFA(r.Context(), rl, user.ID)); err == nil {
+					data.MFAManualSecret = enroll.Secret
+					data.MFAQRURL = "/realms/" + url.PathEscape(rl.Slug) + "/account/mfa/qr"
+				}
+			}
+		}
+	}
+
 	for _, s := range sessions {
+		amrLabel := msg.SessionMethodPassword
+		if slices.Contains(s.AMR, "otp") {
+			amrLabel = msg.SessionMethodMFA
+		}
 		data.Sessions = append(data.Sessions, sessionView{
-			ID:       s.ID.String(),
-			IDShort:  s.ID.String()[:8],
-			AuthTime: s.AuthTime.UTC().Format("2006-01-02 15:04 UTC"),
-			Current:  s.ID == sess.ID,
+			ID:            s.ID.String(),
+			IDShort:       s.ID.String()[:8],
+			AuthTime:      s.AuthTime.UTC().Format("2006-01-02 15:04 UTC"),
+			ExpiresAt:     s.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+			IdleExpiresAt: s.IdleExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+			AMRLabel:      amrLabel,
+			Current:       s.ID == sess.ID,
 		})
 	}
+	data.SessionCount = len(data.Sessions)
 	h.render(w, http.StatusOK, "account.html", data)
 }
 
@@ -481,18 +677,7 @@ func (h *Handler) setRealmSessionCookies(w http.ResponseWriter, rl realm.Realm, 
 }
 
 func (h *Handler) clearRealmSessionCookies(w http.ResponseWriter, slug string) {
-	path := "/realms/" + slug
-	for _, name := range []string{UserSessionCookieName, AuthCSRFCookieName} {
-		http.SetCookie(w, &http.Cookie{
-			Name:     name,
-			Value:    "",
-			Path:     path,
-			HttpOnly: true,
-			Secure:   h.cookieSecure,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   -1,
-		})
-	}
+	ClearSessionCookies(w, slug, h.cookieSecure)
 }
 
 func (h *Handler) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, slug string) (string, error) {
@@ -551,28 +736,45 @@ func (h *Handler) identifierPrompt(ctx context.Context, rl realm.Realm, msg auth
 }
 
 type pageData struct {
-	Msg                     authweb.Messages
-	PageTitle               string
-	RealmSlug               string
-	RealmName               string
-	PrimaryColor            template.CSS
-	ActionColor             template.CSS
-	BackgroundColor         template.CSS
-	LogoDataURI             template.URL
-	Wide                    bool
-	CSRFToken               string
-	AuthRequestID           string
-	PrefillIdentifier       string
-	IdentifierPrompt        string
-	SelfRegistrationEnabled bool
-	PasswordMinLength       int
-	UserVersion             int
-	Fields                  []fieldView
-	Sessions                []sessionView
-	ConsentClientName       string
-	ConsentScopes           []string
-	Error                   string
-	Success                 string
+	Msg                      authweb.Messages
+	PageTitle                string
+	RealmSlug                string
+	RealmName                string
+	HasCustomTheme           bool
+	HasLogo                  bool
+	Wide                     bool
+	IsAccountPortal          bool
+	ActiveTab                string
+	DisplayName              string
+	PrimaryIdentifier        string
+	AvatarInitials           string
+	SessionCount             int
+	CSRFToken                string
+	AuthRequestID            string
+	PrefillIdentifier        string
+	IdentifierPrompt         string
+	SelfRegistrationEnabled  bool
+	PasswordResetAvailable   bool
+	PasswordResetUnavailable bool
+	ResetToken               string
+	Info                     string
+	PasswordMinLength        int
+	UserVersion              int
+	Fields                   []fieldView
+	Sessions                 []sessionView
+	MFAAvailable             bool
+	MFAEnabled               bool
+	MFAPending               bool
+	MFAPolicyRequired        bool
+	MFAManualSecret          string
+	MFAQRURL                 string
+	FreshRecoveryCodes       []string
+	MFARecoveryRemaining     int
+	MFAContinueURL           string
+	ConsentClientName        string
+	ConsentScopes            []string
+	Error                    string
+	Success                  string
 }
 
 type fieldView struct {
@@ -589,24 +791,27 @@ type fieldView struct {
 }
 
 type sessionView struct {
-	ID       string
-	IDShort  string
-	AuthTime string
-	Current  bool
+	ID            string
+	IDShort       string
+	AuthTime      string
+	ExpiresAt     string
+	IdleExpiresAt string
+	AMRLabel      string
+	Current       bool
 }
 
 func (h *Handler) basePageData(rl realm.Realm, msg authweb.Messages, title string, wide bool, csrfToken string) pageData {
+	hasTheme := safeHexCSS(rl.Theme.PrimaryColor) != "" || safeHexCSS(rl.Theme.BackgroundColor) != ""
+	hasLogo := rl.Theme.LogoBase64 != "" && rl.Theme.Validate() == nil
 	return pageData{
-		Msg:             msg,
-		PageTitle:       title,
-		RealmSlug:       rl.Slug,
-		RealmName:       rl.DisplayName,
-		PrimaryColor:    safeHexCSS(rl.Theme.PrimaryColor),
-		ActionColor:     accessibleActionColor(rl.Theme.PrimaryColor),
-		BackgroundColor: safeHexCSS(rl.Theme.BackgroundColor),
-		LogoDataURI:     safeLogoDataURI(rl.Theme),
-		Wide:            wide,
-		CSRFToken:       csrfToken,
+		Msg:            msg,
+		PageTitle:      title,
+		RealmSlug:      rl.Slug,
+		RealmName:      rl.DisplayName,
+		HasCustomTheme: hasTheme,
+		HasLogo:        hasLogo,
+		Wide:           wide,
+		CSRFToken:      csrfToken,
 	}
 }
 
@@ -619,13 +824,14 @@ func (h *Handler) render(w http.ResponseWriter, status int, name string, data pa
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 	w.WriteHeader(status)
 	_ = tmpl.ExecuteTemplate(w, "layout.html", data)
 }
 
 func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, rl realm.Realm, msg authweb.Messages, status int, errText string) {
 	data := h.basePageData(rl, msg, msg.ErrorTitle, false, "")
+	data.PasswordResetAvailable = h.recovery.Available(rl)
 	data.Error = errText
 	h.render(w, status, "error.html", data)
 }
@@ -665,6 +871,9 @@ func buildSchemaFields(def identity.SchemaDefinition, values map[string]any, for
 	fields := make([]fieldView, 0, len(def.Attributes))
 	for _, attr := range def.Attributes {
 		if !forRegistration && !attr.VisibleToUser {
+			continue
+		}
+		if forRegistration && !attr.OnRegistration() {
 			continue
 		}
 		if attr.Type == identity.TypeArray {
@@ -717,6 +926,9 @@ func parseSchemaFormAttributes(def identity.SchemaDefinition, r *http.Request, o
 	attrs := make(map[string]any)
 	for _, attr := range def.Attributes {
 		if onlyEditable && !attr.EditableByUser {
+			continue
+		}
+		if !onlyEditable && !attr.OnRegistration() {
 			continue
 		}
 		if attr.Type == identity.TypeArray {
@@ -779,13 +991,6 @@ func accessibleActionColor(raw string) template.CSS {
 		return ""
 	}
 	return color
-}
-
-func safeLogoDataURI(t realm.Theme) template.URL {
-	if err := t.Validate(); err != nil || t.LogoBase64 == "" {
-		return ""
-	}
-	return template.URL("data:" + t.LogoMIME + ";base64," + t.LogoBase64)
 }
 
 func sanitizeAuthRequestID(raw string) string {

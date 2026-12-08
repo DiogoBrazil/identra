@@ -32,9 +32,20 @@ var (
 	clientIDRegexp = regexp.MustCompile(`^[A-Za-z0-9._-]{3,128}$`)
 	claimNameRegex = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
+	scopeRegexp = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+
 	reservedClaims = []string{
 		"iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "azp",
 		"auth_time", "acr", "amr", "sid", "jti", "at_hash", "c_hash",
+		"scope", "client_id", "typ", "cnf", "act", "may_act", "events",
+		"s_hash", "sub_jwk", "token_type",
+	}
+
+	// standardClaimNames are OIDC Core §5.1 claims; realms map them from attributes.
+	standardClaimNames = []string{
+		"name", "given_name", "family_name", "middle_name", "nickname", "preferred_username",
+		"profile", "picture", "website", "email", "email_verified", "gender", "birthdate",
+		"zoneinfo", "locale", "phone_number", "phone_number_verified", "address", "updated_at",
 	}
 
 	ErrClientNotFound      = errors.New("client not found")
@@ -45,33 +56,80 @@ var (
 	ErrInvalidClientSecret = errors.New("invalid client credentials")
 )
 
-// ClaimMapping explicitly maps a dynamic realm user attribute to an OIDC claim when RequiredScope is granted.
+// Token destinations a claim mapping can target.
+const (
+	DestinationAccessToken = "access_token"
+	DestinationIDToken     = "id_token"
+	DestinationUserInfo    = "userinfo"
+)
+
+// Access token formats.
+const (
+	AccessTokenFormatJWT    = "jwt"
+	AccessTokenFormatOpaque = "opaque"
+)
+
+const maxClaimMappings = 32
+
+// ClaimMapping explicitly maps a dynamic realm user attribute to a custom claim when RequiredScope is granted.
 type ClaimMapping struct {
 	SourceAttribute string `json:"source_attribute"`
 	TargetClaim     string `json:"target_claim"`
 	RequiredScope   string `json:"required_scope"`
+	// Destinations lists where the claim is emitted. Empty keeps the legacy behaviour (ID token and UserInfo).
+	Destinations []string `json:"destinations,omitempty"`
 }
 
-// Settings holds per-client token lifetimes, consent, and explicit claim mappings.
+// EffectiveDestinations returns the destinations the mapping applies to.
+func (m ClaimMapping) EffectiveDestinations() []string {
+	if len(m.Destinations) == 0 {
+		return []string{DestinationIDToken, DestinationUserInfo}
+	}
+	return m.Destinations
+}
+
+// Settings holds per-client token lifetimes, formats, consent, and explicit claim mappings.
 type Settings struct {
-	AccessTokenTTLSeconds  int            `json:"access_token_ttl_seconds"`
-	IDTokenTTLSeconds      int            `json:"id_token_ttl_seconds"`
-	RefreshTokenTTLSeconds int            `json:"refresh_token_ttl_seconds"`
-	RequireConsent         bool           `json:"require_consent"`
-	ClaimMappings          []ClaimMapping `json:"claim_mappings,omitempty"`
+	AccessTokenTTLSeconds  int  `json:"access_token_ttl_seconds"`
+	IDTokenTTLSeconds      int  `json:"id_token_ttl_seconds"`
+	RefreshTokenTTLSeconds int  `json:"refresh_token_ttl_seconds"`
+	RequireConsent         bool `json:"require_consent"`
+	// AccessTokenFormat is "jwt" (default, validated locally by resource servers) or
+	// "opaque" (reference token, validated through introspection, revoked immediately).
+	AccessTokenFormat string `json:"access_token_format,omitempty"`
+	// RefreshTokenEnabled allows the offline_access scope to obtain refresh tokens. nil means enabled.
+	RefreshTokenEnabled *bool `json:"refresh_token_enabled,omitempty"`
+	// StandardClaimsInIDToken copies granted realm standard claims into the ID token (always present in UserInfo).
+	StandardClaimsInIDToken bool `json:"standard_claims_in_id_token"`
+	// StandardClaimsInAccessToken copies granted realm standard claims into JWT access tokens.
+	StandardClaimsInAccessToken bool           `json:"standard_claims_in_access_token"`
+	ClaimMappings               []ClaimMapping `json:"claim_mappings,omitempty"`
 }
 
 // DefaultSettings returns Secure-by-Default token TTLs (5m access/ID, 7d refresh).
 func DefaultSettings() Settings {
+	enabled := true
 	return Settings{
 		AccessTokenTTLSeconds:  300,
 		IDTokenTTLSeconds:      300,
 		RefreshTokenTTLSeconds: 7 * 86400,
 		RequireConsent:         true,
+		AccessTokenFormat:      AccessTokenFormatJWT,
+		RefreshTokenEnabled:    &enabled,
 	}
 }
 
-// Validate enforces safe token lifetime bounds and blocks reserved claim overrides.
+// RefreshTokensAllowed reports whether the client may receive refresh tokens.
+func (s Settings) RefreshTokensAllowed() bool {
+	return s.RefreshTokenEnabled == nil || *s.RefreshTokenEnabled
+}
+
+// OpaqueAccessTokens reports whether access tokens are opaque reference tokens.
+func (s Settings) OpaqueAccessTokens() bool {
+	return s.AccessTokenFormat == AccessTokenFormatOpaque
+}
+
+// Validate enforces safe token lifetime bounds and blocks reserved or ambiguous claim mappings.
 func (s Settings) Validate() error {
 	if s.AccessTokenTTLSeconds != 0 && (s.AccessTokenTTLSeconds < 60 || s.AccessTokenTTLSeconds > 900) {
 		return fmt.Errorf("%w: access_token_ttl_seconds must be 60..900", ErrInvalidClientConfig)
@@ -82,6 +140,18 @@ func (s Settings) Validate() error {
 	if s.RefreshTokenTTLSeconds != 0 && (s.RefreshTokenTTLSeconds < 300 || s.RefreshTokenTTLSeconds > 30*86400) {
 		return fmt.Errorf("%w: refresh_token_ttl_seconds must be 300..2592000", ErrInvalidClientConfig)
 	}
+	switch s.AccessTokenFormat {
+	case "", AccessTokenFormatJWT, AccessTokenFormatOpaque:
+	default:
+		return fmt.Errorf("%w: access_token_format must be jwt or opaque", ErrInvalidClientConfig)
+	}
+	if s.OpaqueAccessTokens() && s.StandardClaimsInAccessToken {
+		return fmt.Errorf("%w: opaque access tokens cannot carry claims", ErrInvalidClientConfig)
+	}
+	if len(s.ClaimMappings) > maxClaimMappings {
+		return fmt.Errorf("%w: at most %d claim mappings are allowed", ErrInvalidClientConfig, maxClaimMappings)
+	}
+	seen := make(map[string]struct{}, len(s.ClaimMappings))
 	for _, m := range s.ClaimMappings {
 		if m.SourceAttribute == "" || m.TargetClaim == "" || m.RequiredScope == "" {
 			return fmt.Errorf("%w: claim mapping fields must be non-empty", ErrInvalidClientConfig)
@@ -89,11 +159,42 @@ func (s Settings) Validate() error {
 		if !claimNameRegex.MatchString(m.TargetClaim) {
 			return fmt.Errorf("%w: invalid target_claim %q", ErrInvalidClientConfig, m.TargetClaim)
 		}
-		if slices.Contains(reservedClaims, m.TargetClaim) {
+		if !claimNameRegex.MatchString(m.SourceAttribute) {
+			return fmt.Errorf("%w: invalid source_attribute %q", ErrInvalidClientConfig, m.SourceAttribute)
+		}
+		if !scopeRegexp.MatchString(m.RequiredScope) {
+			return fmt.Errorf("%w: invalid required_scope %q", ErrInvalidClientConfig, m.RequiredScope)
+		}
+		if IsReservedClaim(m.TargetClaim) {
 			return fmt.Errorf("%w: %q", ErrReservedClaim, m.TargetClaim)
+		}
+		if _, dup := seen[m.TargetClaim]; dup {
+			return fmt.Errorf("%w: duplicate target_claim %q", ErrInvalidClientConfig, m.TargetClaim)
+		}
+		seen[m.TargetClaim] = struct{}{}
+		dests := make(map[string]struct{}, len(m.Destinations))
+		for _, d := range m.Destinations {
+			switch d {
+			case DestinationAccessToken, DestinationIDToken, DestinationUserInfo:
+			default:
+				return fmt.Errorf("%w: invalid destination %q", ErrInvalidClientConfig, d)
+			}
+			if _, dup := dests[d]; dup {
+				return fmt.Errorf("%w: duplicate destination %q", ErrInvalidClientConfig, d)
+			}
+			dests[d] = struct{}{}
+		}
+		if _, toAT := dests[DestinationAccessToken]; toAT && s.OpaqueAccessTokens() {
+			return fmt.Errorf("%w: opaque access tokens cannot carry claims", ErrInvalidClientConfig)
 		}
 	}
 	return nil
+}
+
+// IsReservedClaim reports whether name is a protocol claim (JWT, OIDC, RFC 9068, back-channel
+// logout) or a standard OIDC claim governed by the realm, which client mappings may not override.
+func IsReservedClaim(name string) bool {
+	return slices.Contains(reservedClaims, name) || slices.Contains(standardClaimNames, name)
 }
 
 // Client represents a registered OAuth 2.0 / OIDC Relying Party scoped to a realm.

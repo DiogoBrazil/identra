@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"net/url"
 	"slices"
 	"sync"
 	"testing"
@@ -84,6 +85,42 @@ func (m *memMFARepo) ConsumeRecoveryCode(_ context.Context, realmID, userID uuid
 	return ErrInvalidRecovery
 }
 
+func (m *memMFARepo) GetTOTPStatus(_ context.Context, realmID, userID uuid.UUID) (TOTPStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	if _, ok := m.secrets[k]; !ok {
+		return TOTPStatus{}, nil
+	}
+	meta := m.metas[k]
+	return TOTPStatus{
+		Enabled:                meta.Enabled,
+		Pending:                !meta.Enabled,
+		RemainingRecoveryCodes: len(m.recovery[k]),
+	}, nil
+}
+
+func (m *memMFARepo) GetPendingTOTPSecret(_ context.Context, realmID, userID uuid.UUID) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	sec, ok := m.secrets[k]
+	if !ok || m.metas[k].Enabled {
+		return "", ErrMFANotConfigured
+	}
+	return sec, nil
+}
+
+func (m *memMFARepo) DisableTOTP(_ context.Context, realmID, userID uuid.UUID, _ audit.Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	delete(m.secrets, k)
+	delete(m.metas, k)
+	delete(m.recovery, k)
+	return nil
+}
+
 type memActionToken struct {
 	userID     uuid.UUID
 	purpose    string
@@ -92,8 +129,9 @@ type memActionToken struct {
 }
 
 type memActionTokenRepo struct {
-	mu     sync.Mutex
-	tokens map[string]memActionToken
+	mu      sync.Mutex
+	tokens  map[string]memActionToken
+	onReset func(realmID, userID uuid.UUID, newHash string)
 }
 
 func newMemActionTokenRepo() *memActionTokenRepo {
@@ -123,6 +161,47 @@ func (m *memActionTokenRepo) ConsumeActionToken(_ context.Context, realmID uuid.
 	tok.consumedAt = &now
 	m.tokens[k] = tok
 	return tok.userID, nil, "", nil
+}
+
+func (m *memActionTokenRepo) ActionTokenValid(_ context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tok, ok := m.tokens[realmID.String()+":"+string(tokenHash)]
+	return ok && tok.purpose == purpose && tok.consumedAt == nil && time.Now().UTC().Before(tok.expiresAt), nil
+}
+
+func (m *memActionTokenRepo) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash string, _ audit.Event) (uuid.UUID, []LogoutTarget, error) {
+	userID, _, _, err := m.ConsumeActionToken(ctx, realmID, PurposePasswordReset, tokenHash)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	m.mu.Lock()
+	for k, tok := range m.tokens {
+		if tok.userID == userID && tok.purpose == PurposePasswordReset && tok.consumedAt == nil {
+			now := time.Now().UTC()
+			tok.consumedAt = &now
+			m.tokens[k] = tok
+		}
+	}
+	m.mu.Unlock()
+	if m.onReset != nil {
+		m.onReset(realmID, userID, newHash)
+	}
+	return userID, nil, nil
+}
+
+type captureNotifier struct {
+	mu    sync.Mutex
+	sent  []string
+	links []string
+}
+
+func (c *captureNotifier) EnqueuePasswordReset(_ context.Context, _ uuid.UUID, recipient, link, _, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent = append(c.sent, recipient)
+	c.links = append(c.links, link)
+	return nil
 }
 
 func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
@@ -178,14 +257,37 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 		t.Fatalf("expected ErrInvalidRecovery on recovery code reuse, got %v", err)
 	}
 
-	// 3. Password reset (admin-issued for email-less or out-of-band) revokes sessions and rejects token reuse
+	// 3. Self-service password reset by e-mail: anti-enumeration, single use, sessions revoked.
 	tokRepo := newMemActionTokenRepo()
-	recSvc := NewRecoveryService(tokRepo, authSvc.repo, authSvc.hasher, nil, auditSvc)
-	rawReset, err := recSvc.IssuePasswordResetToken(ctx, rl, reg.User.ID, "", "administrator", nil)
-	if err != nil || rawReset == "" {
-		t.Fatalf("IssuePasswordResetToken: %v", err)
+	memRepo := authSvc.repo.(*memAuthRepo)
+	tokRepo.onReset = func(realmID, userID uuid.UUID, newHash string) {
+		_ = memRepo.UpdatePasswordCredential(ctx, realmID, userID, newHash)
+		_, _ = memRepo.RevokeAllUserSessions(ctx, realmID, userID, audit.Event{})
 	}
+	notifier := &captureNotifier{}
+	recSvc := NewRecoveryService(tokRepo, authSvc.identitySvc, authSvc.hasher, notifier, nil, "https://id.example.test/")
 
+	if err := recSvc.RequestPasswordReset(ctx, rl, "mfa@example.com", "10.0.0.1", ""); !errors.Is(err, ErrRecoveryUnavailable) {
+		t.Fatalf("expected ErrRecoveryUnavailable while the realm has not enabled reset, got %v", err)
+	}
+	rl.Settings.PasswordResetEnabled = true
+	rl.Settings.RecoveryEmailAttribute = "email"
+
+	if err := recSvc.RequestPasswordReset(ctx, rl, "nobody@example.com", "10.0.0.1", ""); err != nil || len(notifier.sent) != 0 {
+		t.Fatalf("unknown identifiers must succeed silently without e-mail: err=%v sent=%d", err, len(notifier.sent))
+	}
+	if err := recSvc.RequestPasswordReset(ctx, rl, "mfa@example.com", "10.0.0.1", "auth-req-1"); err != nil || len(notifier.sent) != 1 {
+		t.Fatalf("RequestPasswordReset: err=%v sent=%d", err, len(notifier.sent))
+	}
+	link, err := url.Parse(notifier.links[0])
+	if err != nil || link.Host != "id.example.test" || link.Path != "/realms/acme/reset-password" || link.Query().Get("authRequestID") != "auth-req-1" {
+		t.Fatalf("unexpected reset link %q", notifier.links[0])
+	}
+	rawReset := link.Query().Get("token")
+
+	if err := recSvc.CompletePasswordReset(ctx, rl, rawReset, "short"); !errors.Is(err, ErrWeakPassword) {
+		t.Fatalf("expected ErrWeakPassword, got %v", err)
+	}
 	if err := recSvc.CompletePasswordReset(ctx, rl, rawReset, "brand-new-strong-password-15"); err != nil {
 		t.Fatalf("CompletePasswordReset: %v", err)
 	}
@@ -194,5 +296,8 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	}
 	if _, _, err := authSvc.ValidateSession(ctx, rl, reg.RawSessionToken); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("expected SSO session revoked after password reset, got %v", err)
+	}
+	if _, err := authSvc.AuthenticatePassword(ctx, rl, "mfa@example.com", "brand-new-strong-password-15", "10.0.0.2", "ua"); err != nil {
+		t.Fatalf("expected login with the new password, got %v", err)
 	}
 }

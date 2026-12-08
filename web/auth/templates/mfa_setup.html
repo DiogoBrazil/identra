@@ -1,0 +1,57 @@
+{{define "content"}}
+{{if .FreshRecoveryCodes}}
+<h1>{{.Msg.MFARecoveryCodesTitle}}</h1>
+<p class="subtitle">{{.Msg.MFARecoveryCodesHint}}</p>
+
+<ul class="recovery-grid">
+  {{range .FreshRecoveryCodes}}
+  <li><code>{{.}}</code></li>
+  {{end}}
+</ul>
+
+<div class="mfa-continue-actions">
+  <a class="btn" href="{{.MFAContinueURL}}">{{.Msg.MFAContinueButton}}</a>
+</div>
+{{else}}
+<h1>{{.Msg.MFASetupTitle}}</h1>
+<p class="subtitle">{{.Msg.MFASetupSubtitle}}</p>
+
+{{if .Error}}
+<div class="alert alert-error" role="alert">
+  <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
+    <path d="M12 9.5v4"/>
+    <circle cx="12" cy="16.8" r="0.6" fill="currentColor"/>
+  </svg>
+  <span>{{.Error}}</span>
+</div>
+{{end}}
+
+<p class="panel-note">{{.Msg.MFAScanQRHint}}</p>
+
+{{if .MFAQRURL}}
+<div class="qr-frame qr-frame-center">
+  <img src="{{.MFAQRURL}}" width="200" height="200" alt="QR Code TOTP">
+</div>
+{{end}}
+
+<div class="manual-secret">
+  <span class="manual-secret-label">{{.Msg.MFAManualKeyLabel}}</span>
+  <code>{{.MFAManualSecret}}</code>
+</div>
+
+<form method="post" action="/realms/{{.RealmSlug}}/mfa/setup" class="mfa-confirm-form">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  {{if .AuthRequestID}}<input type="hidden" name="auth_request_id" value="{{.AuthRequestID}}">{{end}}
+  <div class="field">
+    <label for="setup_code">{{.Msg.MFAConfirmCodeLabel}}</label>
+    <input id="setup_code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus>
+  </div>
+  <button class="btn" type="submit">{{.Msg.MFAConfirmButton}}</button>
+</form>
+
+<div class="footer-link">
+  <a href="/realms/{{.RealmSlug}}/login{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.BackToLogin}}</a>
+</div>
+{{end}}
+{{end}}

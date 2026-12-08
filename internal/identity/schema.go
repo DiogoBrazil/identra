@@ -58,6 +58,7 @@ var (
 	ErrIncompatibleSchemaChange = errors.New("incompatible schema transition")
 	ErrProfileTooLarge          = errors.New("user attributes JSON exceeds 32 KiB limit")
 	ErrInvalidUserAttributes    = errors.New("user attributes failed schema validation")
+	ErrInvalidClaimSource       = errors.New("invalid claim source attribute")
 )
 
 // AttributeValidation defines declarative validation bounds for an attribute.
@@ -91,6 +92,14 @@ type AttributeDefinition struct {
 	Validation           AttributeValidation `json:"validation,omitempty"`
 	DefaultValue         any                 `json:"default_value,omitempty"`
 	DisplayOrder         int                 `json:"display_order"`
+	// ShowOnRegistration controls whether an optional attribute appears in self-registration.
+	// nil keeps the legacy behaviour (shown). Required attributes are always shown.
+	ShowOnRegistration *bool `json:"show_on_registration,omitempty"`
+}
+
+// OnRegistration reports whether the attribute is collected by the self-registration form.
+func (a AttributeDefinition) OnRegistration() bool {
+	return a.Required || a.ShowOnRegistration == nil || *a.ShowOnRegistration
 }
 
 // SchemaDefinition holds the complete ordered list of attributes for a realm schema version.
@@ -153,6 +162,7 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 
 	properties := make(map[string]any, len(def.Attributes))
 	required := make([]string, 0)
+	hasLoginIdentifier := false
 
 	for i := range def.Attributes {
 		attr := &def.Attributes[i]
@@ -183,6 +193,7 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 			return nil, fmt.Errorf("%w: attribute %q label must be 1..100 characters", ErrInvalidSchemaDefinition, attr.Name)
 		}
 		if attr.LoginIdentifier {
+			hasLoginIdentifier = true
 			if !attr.Unique {
 				return nil, fmt.Errorf("%w: login_identifier %q must also have unique=true", ErrInvalidSchemaDefinition, attr.Name)
 			}
@@ -208,6 +219,9 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 			required = append(required, attr.Name)
 		}
 		byName[attr.Name] = *attr
+	}
+	if !hasLoginIdentifier {
+		return nil, fmt.Errorf("%w: at least one attribute must be a login_identifier", ErrInvalidSchemaDefinition)
 	}
 
 	rawDoc := map[string]any{
@@ -464,6 +478,11 @@ func ValidateSchemaTransition(prev, next SchemaDefinition) (SchemaImpactReport, 
 			return SchemaImpactReport{}, fmt.Errorf("%w: cannot change type of attribute %q from %s to %s",
 				ErrIncompatibleSchemaChange, a.Name, old.Type, a.Type)
 		}
+		if old.Name != a.Name {
+			// Stored profiles are keyed by name, so a rename would orphan existing values.
+			return SchemaImpactReport{}, fmt.Errorf("%w: cannot rename attribute %q to %q",
+				ErrIncompatibleSchemaChange, old.Name, a.Name)
+		}
 		if !old.Required && a.Required {
 			report.NewlyRequiredIDs = append(report.NewlyRequiredIDs, a.ID)
 		}
@@ -481,4 +500,22 @@ func ValidateSchemaTransition(prev, next SchemaDefinition) (SchemaImpactReport, 
 		}
 	}
 	return report, nil
+}
+
+// ClaimSource resolves attrName as the source of a token claim. Sensitive attributes are never
+// released, and the attribute type must be one of allowedTypes when that list is not empty.
+func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (AttributeDefinition, error) {
+	for _, a := range d.Attributes {
+		if a.Name != attrName {
+			continue
+		}
+		if a.Sensitive {
+			return AttributeDefinition{}, fmt.Errorf("%w: attribute %q is sensitive and cannot be released as a claim", ErrInvalidClaimSource, attrName)
+		}
+		if len(allowedTypes) > 0 && !slices.Contains(allowedTypes, string(a.Type)) {
+			return AttributeDefinition{}, fmt.Errorf("%w: attribute %q has type %s, expected one of %v", ErrInvalidClaimSource, attrName, a.Type, allowedTypes)
+		}
+		return a, nil
+	}
+	return AttributeDefinition{}, fmt.Errorf("%w: attribute %q does not exist in the published schema", ErrInvalidClaimSource, attrName)
 }
