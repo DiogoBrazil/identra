@@ -585,6 +585,66 @@ code, pre, kbd, .font-mono {
   cursor: pointer;
 }
 
+/* On/off switch: a native checkbox with role="switch", so keyboard and screen readers keep working. */
+.switch-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch-option input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  inline-size: 2.25rem;
+  block-size: 1.25rem;
+  margin-block-start: 0.125rem;
+  border-radius: 999px;
+  background: var(--border-control);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.switch-option input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 1rem;
+  block-size: 1rem;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(20 22 25 / 0.25);
+  transition: transform 0.15s ease;
+}
+
+.switch-option input[type="checkbox"]:checked {
+  background: var(--brand);
+}
+
+.switch-option input[type="checkbox"]:checked::before {
+  transform: translateX(1rem);
+}
+
+.switch-option input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.switch-option-text {
+  display: grid;
+  gap: 0.125rem;
+  font-size: 0.875rem;
+  color: var(--ink-primary);
+}
+
+.switch-option-text small {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
 @supports not (accent-color: #0d5c63) {
   .check-option {
     position: relative;

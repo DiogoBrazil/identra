@@ -13,6 +13,7 @@ import type {
   SchemaVersion,
   ServerInfo,
   SessionActor,
+  CreatedUser,
   User,
   UserSession
 } from './types';
@@ -286,12 +287,32 @@ export async function listUsers(realmID: string, limit = 50, offset = 0): Promis
 export async function createUser(
   realmID: string,
   attributes: Record<string, unknown>,
-  password?: string
-): Promise<User> {
-  return request<User>(`/realms/${realmID}/users`, {
+  password?: string,
+  emailVerified = false
+): Promise<CreatedUser> {
+  return request<CreatedUser>(`/realms/${realmID}/users`, {
     method: 'POST',
-    body: JSON.stringify({ attributes, password: password || undefined })
+    body: JSON.stringify({ attributes, password: password || undefined, email_verified: emailVerified })
   });
+}
+
+/** Marks the user's e-mail as verified or unverified without changing the profile. */
+export async function setUserEmailVerified(
+  realmID: string,
+  userID: string,
+  expectedVersion: number,
+  verified: boolean
+): Promise<User> {
+  return request<User>(`/realms/${realmID}/users/${userID}`, {
+    method: 'PATCH',
+    expectedVersion,
+    body: JSON.stringify({ version: expectedVersion, email_verified: verified })
+  });
+}
+
+/** E-mails a new verification link to an unverified user. */
+export async function sendUserVerification(realmID: string, userID: string): Promise<void> {
+  await request<void>(`/realms/${realmID}/users/${userID}/send-verification`, { method: 'POST' });
 }
 
 export async function updateUser(

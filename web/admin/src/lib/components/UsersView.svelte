@@ -1,5 +1,16 @@
 <script lang="ts">
-  import { createUser, deleteUser, getPublishedSchema, listUserSessions, listUsers, revokeUserSessions, updateUser } from '../api';
+  import {
+    createUser,
+    deleteUser,
+    getPublishedSchema,
+    getServerInfo,
+    listUserSessions,
+    listUsers,
+    revokeUserSessions,
+    sendUserVerification,
+    setUserEmailVerified,
+    updateUser
+  } from '../api';
   import { extractUserEmail, extractUserFullName, extractUserPrimaryLabel, formatDateTime } from '../format';
   import type { AttributeDefinition, User, UserSession } from '../types';
   import Alert from './ui/Alert.svelte';
@@ -50,12 +61,16 @@
   let attrJSON = $state('{\n  "email": ""\n}');
   let password = $state('');
   let showPassword = $state(false);
+  let createEmailVerified = $state(false);
+  /** Whether this instance can deliver e-mail (SMTP configured); null until known. */
+  let emailDelivery = $state<boolean | null>(null);
 
   // Edit modal state
   let editMode = $state<'form' | 'json'>('form');
   let editing: User | null = $state(null);
   let editFormVals = $state<Record<string, unknown>>({});
   let editAttrJSON = $state('{}');
+  let editEmailVerified = $state(false);
   let deleting: User | null = $state(null);
 
   const sensitiveSet = $derived(new Set(schemaAttrs.filter((a) => a.sensitive).map((a) => a.name)));
@@ -110,10 +125,12 @@
     loading = true;
     errorMsg = '';
     try {
-      const [userList, schema] = await Promise.all([
+      const [userList, schema, info] = await Promise.all([
         listUsers(realmID, PAGE_SIZE + 1, offset),
-        getPublishedSchema(realmID).catch(() => null)
+        getPublishedSchema(realmID).catch(() => null),
+        getServerInfo().catch(() => null)
       ]);
+      emailDelivery = info ? info.password_reset_delivery : null;
       hasMore = userList.length > PAGE_SIZE;
       users = hasMore ? userList.slice(0, PAGE_SIZE) : userList;
       schemaAttrs = schema
@@ -207,6 +224,7 @@
     createMode = schemaAttrs.length > 0 ? 'form' : 'json';
     password = '';
     showPassword = false;
+    createEmailVerified = false;
     createModal?.open();
   }
 
@@ -230,6 +248,7 @@
     editing = u;
     editFormVals = attributesToForm(u.attributes ?? {});
     editAttrJSON = JSON.stringify(u.attributes ?? {}, null, 2);
+    editEmailVerified = isEmailVerified(u);
     editMode = schemaAttrs.length > 0 ? 'form' : 'json';
     editModal?.open();
   }
@@ -305,9 +324,13 @@
         createMode === 'form' && schemaAttrs.length > 0
           ? formToAttributes(createFormVals)
           : (JSON.parse(attrJSON) as Record<string, unknown>);
-      await createUser(realmID, attrs, password || undefined);
+      const created = await createUser(realmID, attrs, password || undefined, createEmailVerified);
       createModal?.close();
-      feedback = 'Usuário criado com sucesso.';
+      feedback = created.email_verified_at
+        ? 'Usuário criado com o e-mail já verificado.'
+        : created.verification_email_sent
+          ? 'Usuário criado. Enviamos um link para ele confirmar o e-mail' + (password ? '.' : ' e definir a senha.')
+          : 'Usuário criado, mas o e-mail de confirmação não foi enviado (e-mail não configurado ou atributo de e-mail ausente). Ele só poderá entrar depois de verificado.';
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível criar o usuário.';
@@ -326,12 +349,37 @@
         editMode === 'form' && schemaAttrs.length > 0
           ? formToAttributes(editFormVals)
           : (JSON.parse(editAttrJSON) as Record<string, unknown>);
-      await updateUser(realmID, editing.id, editing.version, attrs);
+      let updated = await updateUser(realmID, editing.id, editing.version, attrs);
+      // Only an explicit change of the switch is sent: a new e-mail address is unverified by the server.
+      if (editEmailVerified !== isEmailVerified(editing) && editEmailVerified !== isEmailVerified(updated)) {
+        updated = await setUserEmailVerified(realmID, updated.id, updated.version, editEmailVerified);
+      }
       editModal?.close();
-      feedback = 'Atributos do usuário atualizados.';
+      // The switch stayed on but the server cleared it: the e-mail address itself changed.
+      const emailChanged = editEmailVerified && isEmailVerified(editing) && !isEmailVerified(updated);
+      feedback = emailChanged
+        ? 'Atributos atualizados. O novo e-mail precisa ser confirmado: enviamos um link ao usuário.'
+        : 'Atributos do usuário atualizados.';
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o usuário.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  function isEmailVerified(u: User): boolean {
+    return Boolean(u.email_verified_at);
+  }
+
+  async function resendVerification(u: User) {
+    busy = true;
+    errorMsg = '';
+    try {
+      await sendUserVerification(realmID, u.id);
+      feedback = `Link de confirmação enviado para ${extractUserEmail(u, schemaAttrs)}.`;
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível enviar o e-mail de confirmação.';
     } finally {
       busy = false;
     }
@@ -505,6 +553,9 @@
                   {#if u.locked_until}
                     <Badge tone="warning" icon="lock" label="Bloqueado" />
                   {/if}
+                  {#if !isEmailVerified(u)}
+                    <Badge tone="warning" icon="mail" label="E-mail não confirmado" />
+                  {/if}
                 </div>
               </td>
               <td data-label="Ações" class="whitespace-nowrap">
@@ -525,6 +576,13 @@
                     label="Sessões ativas"
                     onclick={() => openSessions(u)}
                   />
+                  {#if !isEmailVerified(u) && emailDelivery}
+                    <IconAction
+                      icon="mail"
+                      label="Reenviar e-mail de confirmação"
+                      onclick={() => resendVerification(u)}
+                    />
+                  {/if}
                   <IconAction
                     icon="trash"
                     variant="danger"
@@ -572,6 +630,11 @@
         {#if viewing.locked_until}
           <Badge tone="warning" icon="lock" label={`Bloqueado até ${formatDateTime(viewing.locked_until)}`} />
         {/if}
+        {#if viewing.email_verified_at}
+          <Badge tone="success" icon="check" label="E-mail verificado" />
+        {:else}
+          <Badge tone="warning" icon="mail" label="E-mail não confirmado" />
+        {/if}
         <Badge tone="neutral" mono label={`Esquema v${viewing.schema_version} · rev. ${viewing.version}`} />
       </div>
 
@@ -586,6 +649,10 @@
         <div>
           <dt class="font-medium text-[#656b75]">E-mail principal</dt>
           <dd class="mt-1 text-[#141619] break-all">{extractUserEmail(viewing, schemaAttrs)}</dd>
+        </div>
+        <div>
+          <dt class="font-medium text-[#656b75]">E-mail verificado em</dt>
+          <dd class="mt-1 text-[#141619] tabular-nums">{viewing.email_verified_at ? formatDateTime(viewing.email_verified_at, true) : 'Aguardando confirmação'}</dd>
         </div>
         <div>
           <dt class="font-medium text-[#656b75]">Criado em</dt>
@@ -631,6 +698,21 @@
   {/if}
 
   {#snippet footer()}
+    {#if viewing && !viewing.email_verified_at && emailDelivery}
+      <button
+        type="button"
+        disabled={busy}
+        onclick={() => {
+          const target = viewing;
+          viewModal?.close();
+          if (target) void resendVerification(target);
+        }}
+        class="btn btn-secondary"
+      >
+        <Icon name="mail" size={14} />
+        <span>Reenviar e-mail de confirmação</span>
+      </button>
+    {/if}
     {#if viewing}
       <button
         type="button"
@@ -746,9 +828,29 @@
       </div>
     {/if}
 
+    <div class="pt-3 border-t border-[#e3e2db] space-y-2">
+      <label class="switch-option">
+        <input type="checkbox" role="switch" bind:checked={createEmailVerified} />
+        <span class="switch-option-text">
+          <span class="font-medium">E-mail verificado</span>
+          <small>
+            {createEmailVerified
+              ? 'O usuário poderá entrar sem confirmar o e-mail.'
+              : 'Enviaremos um link para o usuário confirmar o e-mail' + (password ? '.' : ' e definir a senha.') + ' Ele só poderá entrar depois de confirmar.'}
+          </small>
+        </span>
+      </label>
+      {#if !createEmailVerified && emailDelivery === false}
+        <Alert tone="warning" message="O envio de e-mail não está configurado nesta instância (variáveis SMTP_*): o link não será enviado e o usuário não conseguirá entrar até ser marcado como verificado." />
+      {/if}
+    </div>
+
     <div class="pt-3 border-t border-[#e3e2db]">
       <label for="user-pw" class="field-label">Senha inicial (opcional)</label>
-      <span class="field-hint">Respeita o comprimento mínimo configurado nas políticas do realm.</span>
+      <span class="field-hint">
+        Respeita o comprimento mínimo configurado nas políticas do realm.
+        {#if !createEmailVerified}Se ficar em branco, o usuário define a senha pelo link de confirmação.{/if}
+      </span>
       <div class="relative">
         <input
           id="user-pw"
@@ -874,6 +976,16 @@
         {#if !editJSONState.valid}<p class="mt-1 text-xs text-[#991b1b]">{editJSONState.error}</p>{/if}
       </div>
     {/if}
+
+    <div class="pt-3 border-t border-[#e3e2db]">
+      <label class="switch-option">
+        <input type="checkbox" role="switch" bind:checked={editEmailVerified} />
+        <span class="switch-option-text">
+          <span class="font-medium">E-mail verificado</span>
+          <small>Sem verificação o usuário não consegue entrar. Ao trocar o e-mail, ele precisa confirmar o novo endereço.</small>
+        </span>
+      </label>
+    </div>
   </form>
 
   {#snippet footer()}

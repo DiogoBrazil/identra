@@ -142,6 +142,13 @@ export interface User {
   version: number;
   created_at: string;
   updated_at: string;
+  /** Set once the user confirmed the realm e-mail attribute; null while unverified. */
+  email_verified_at?: string | null;
+}
+
+export interface CreatedUser extends User {
+  /** True when a verification link was e-mailed to the new user. */
+  verification_email_sent: boolean;
 }
 
 export type TokenDestination = 'access_token' | 'id_token' | 'userinfo';

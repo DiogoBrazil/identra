@@ -36,7 +36,8 @@
     | 'spark'
     | 'link'
     | 'power'
-    | 'monitor';
+    | 'monitor'
+    | 'mail';
 
   interface Props {
     name: IconName;
@@ -177,5 +178,8 @@
   {:else if name === 'monitor'}
     <rect x="3" y="4" width="18" height="12" rx="2" />
     <path d="M8 20h8M12 16v4" />
+  {:else if name === 'mail'}
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m3.5 6.5 8.5 6.5 8.5-6.5" />
   {/if}
 </svg>

@@ -42,7 +42,6 @@
   // Create form state
   let newSlug = $state('');
   let newDisplayName = $state('');
-  let newSelfReg = $state(false);
   let newMfaPolicy = $state<'optional' | 'required'>('optional');
   let newMinPwLen = $state(15);
 
@@ -119,7 +118,6 @@
     modalError = '';
     newSlug = '';
     newDisplayName = '';
-    newSelfReg = false;
     newMfaPolicy = 'optional';
     newMinPwLen = 15;
     createModal?.open();
@@ -195,7 +193,7 @@
         slug: newSlug.trim(),
         display_name: newDisplayName.trim(),
         settings: {
-          self_registration_enabled: newSelfReg,
+          self_registration_enabled: false,
           mfa_policy: newMfaPolicy,
           password_min_length: newMinPwLen,
           session_ttl_seconds: 86400,
@@ -619,10 +617,10 @@
       </div>
     </div>
 
-    <label class="check-option">
-      <input type="checkbox" bind:checked={newSelfReg} />
-      <span>Permitir autocadastro de novos usuários</span>
-    </label>
+    <p class="field-hint">
+      O autocadastro pode ser ativado depois de publicar o esquema de usuários com um atributo de e-mail:
+      o novo usuário define a senha pelo link de confirmação enviado por e-mail.
+    </p>
   </form>
 
   {#snippet footer()}
@@ -712,9 +710,14 @@
     </div>
 
     <label class="check-option">
-      <input type="checkbox" bind:checked={editSelfReg} />
+      <input type="checkbox" bind:checked={editSelfReg} disabled={editSchemaLoaded && emailAttrs.length === 0} />
       <span>Permitir autocadastro de novos usuários</span>
     </label>
+    {#if editSelfReg}
+      <span class="field-hint -mt-1">O cadastro não pede senha: o usuário a define pelo link de confirmação enviado ao e-mail.</span>
+    {:else if editSchemaLoaded && emailAttrs.length === 0}
+      <span class="field-hint -mt-1">Requer um atributo do tipo e-mail no esquema publicado.</span>
+    {/if}
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
       <legend class="text-sm font-semibold text-[#141619]">Sessão SSO</legend>
@@ -774,25 +777,24 @@
     </fieldset>
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Recuperação de senha</legend>
+      <legend class="text-sm font-semibold text-[#141619]">E-mail e recuperação de senha</legend>
       {#if serverInfo && !serverInfo.password_reset_delivery}
-        <Alert tone="warning" message="O envio de e-mail não está configurado nesta instância (variáveis SMTP_*). A recuperação ficará indisponível até lá." />
+        <Alert tone="warning" message="O envio de e-mail não está configurado nesta instância (variáveis SMTP_*). Links de confirmação e de recuperação não serão enviados até lá." />
       {/if}
+      <div>
+        <label for="edit-realm-recovery" class="field-label">Atributo de e-mail</label>
+        <span class="field-hint">Os usuários precisam confirmar este e-mail antes de entrar. Ele também recebe os links de recuperação de senha.</span>
+        <select id="edit-realm-recovery" bind:value={editRecoveryAttr} class="select-field" disabled={editSchemaLoaded && emailAttrs.length === 0}>
+          {#each emailAttrs as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
+        </select>
+        {#if editSchemaLoaded && emailAttrs.length === 0}
+          <span class="field-hint mt-1">Nenhum atributo do tipo e-mail no esquema publicado: sem ele não há confirmação de e-mail nem recuperação.</span>
+        {/if}
+      </div>
       <label class="check-option">
-        <input type="checkbox" bind:checked={editResetEnabled} />
+        <input type="checkbox" bind:checked={editResetEnabled} disabled={!editRecoveryAttr} />
         <span>Permitir que usuários redefinam a senha por e-mail</span>
       </label>
-      {#if editResetEnabled}
-        <div>
-          <label for="edit-realm-recovery" class="field-label">Atributo de e-mail para envio</label>
-          <select id="edit-realm-recovery" bind:value={editRecoveryAttr} class="select-field">
-            {#each emailAttrs as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
-          </select>
-          {#if editSchemaLoaded && emailAttrs.length === 0}
-            <span class="field-hint mt-1">Nenhum atributo do tipo e-mail no esquema publicado.</span>
-          {/if}
-        </div>
-      {/if}
     </fieldset>
   </form>
 
