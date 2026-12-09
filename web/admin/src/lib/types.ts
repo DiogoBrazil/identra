@@ -4,6 +4,8 @@ export interface ProblemDetail {
   status: number;
   detail?: string;
   instance?: string;
+  users_count?: number;
+  clients_count?: number;
 }
 
 export interface SessionActor {

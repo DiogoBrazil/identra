@@ -1,4 +1,4 @@
-import type { User } from './types';
+import type { AttributeDefinition, User } from './types';
 
 const dateTimeFormatter = new Intl.DateTimeFormat('pt-BR', {
   day: '2-digit',
@@ -54,6 +54,48 @@ export function extractUserPrimaryLabel(user: User): { primary: string; secondar
     }
   }
   return { primary: shortID(user.id, 12) };
+}
+
+export function extractUserFullName(user: User, schemaAttrs: AttributeDefinition[] = []): string {
+  const attrs = user.attributes ?? {};
+  const candidates = ['full_name', 'name', 'display_name', 'nome_completo', 'nome'];
+  for (const key of candidates) {
+    const val = attrs[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  const given = typeof attrs.given_name === 'string' ? attrs.given_name.trim() : '';
+  const family = typeof attrs.family_name === 'string' ? attrs.family_name.trim() : '';
+  if (given || family) {
+    return [given, family].filter(Boolean).join(' ');
+  }
+  for (const a of schemaAttrs) {
+    if (a.type === 'string' && !a.sensitive && /name|nome/i.test(a.name)) {
+      const val = attrs[a.name];
+      if (typeof val === 'string' && val.trim()) return val.trim();
+    }
+  }
+  return '—';
+}
+
+export function extractUserEmail(user: User, schemaAttrs: AttributeDefinition[] = []): string {
+  const attrs = user.attributes ?? {};
+  if (typeof attrs.email === 'string' && attrs.email.trim()) {
+    return attrs.email.trim();
+  }
+  for (const a of schemaAttrs) {
+    if (a.type === 'email' && !a.sensitive) {
+      const val = attrs[a.name];
+      if (typeof val === 'string' && val.trim()) return val.trim();
+    }
+  }
+  for (const [key, val] of Object.entries(attrs)) {
+    if (/mail/i.test(key) && typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return '—';
 }
 
 export function actorInitials(email: string): string {

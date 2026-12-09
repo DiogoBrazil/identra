@@ -54,9 +54,11 @@
   async function loadRealms() {
     shellError = '';
     try {
-      const list = await listRealms();
+      const list = await listRealms(100, 0);
       realms = list;
-      if (list.length > 0 && !list.some((r) => r.id === selectedRealmID)) {
+      if (list.length === 0) {
+        selectedRealmID = '';
+      } else if (!list.some((r) => r.id === selectedRealmID)) {
         selectedRealmID = list[0].id;
       }
     } catch (err) {

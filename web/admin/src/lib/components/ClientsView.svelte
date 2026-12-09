@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { createClient, disableClient, getPublishedSchema, getServerInfo, listClients, rotateClientSecret } from '../api';
+  import { createClient, deleteClient, disableClient, enableClient, getPublishedSchema, getServerInfo, listClients, rotateClientSecret } from '../api';
   import type { AttributeDefinition, Client } from '../types';
   import ClientEditor from './ClientEditor.svelte';
   import ClientIntegration from './ClientIntegration.svelte';
@@ -8,8 +8,10 @@
   import CopyButton from './ui/CopyButton.svelte';
   import EmptyState from './ui/EmptyState.svelte';
   import Icon from './ui/Icon.svelte';
+  import IconAction from './ui/IconAction.svelte';
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
+  import Pagination from './ui/Pagination.svelte';
   import StatStrip from './ui/StatStrip.svelte';
 
   interface Props {
@@ -18,6 +20,8 @@
   }
 
   let { realmID, realmSlug = '' }: Props = $props();
+
+  const PAGE_SIZE = 5;
 
   let items: Client[] = $state([]);
   let loading = $state(false);
@@ -28,10 +32,13 @@
   let searchQuery = $state('');
   let typeFilter = $state<'all' | 'public' | 'confidential'>('all');
   let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
+  let currentPage = $state(1);
 
   let createModal: Modal | undefined = $state();
   let secretModal: Modal | undefined = $state();
   let disableModal: Modal | undefined = $state();
+  let deleteModal: Modal | undefined = $state();
+  let urisModal: Modal | undefined = $state();
   let editor: ClientEditor | undefined = $state();
   let integration: ClientIntegration | undefined = $state();
   let schemaAttributes = $state<AttributeDefinition[]>([]);
@@ -41,6 +48,8 @@
   let secretClientID = $state('');
   let copyStatus = $state('');
   let disabling: Client | null = $state(null);
+  let deleting: Client | null = $state(null);
+  let viewingURIs: Client | null = $state(null);
 
   let clientID = $state('');
   let name = $state('');
@@ -58,6 +67,12 @@
       return c.client_id.toLowerCase().includes(q) || c.name.toLowerCase().includes(q);
     });
   });
+
+  const totalPages = $derived(Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE)));
+  const safePage = $derived(Math.min(currentPage, totalPages));
+  const pagedItems = $derived(
+    filteredItems.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
+  );
 
   const stats = $derived([
     {
@@ -122,6 +137,17 @@
     modalError = '';
     disabling = c;
     disableModal?.open();
+  }
+
+  function openDelete(c: Client) {
+    modalError = '';
+    deleting = c;
+    deleteModal?.open();
+  }
+
+  function openURIs(c: Client) {
+    viewingURIs = c;
+    urisModal?.open();
   }
 
   async function copySecret() {
@@ -202,6 +228,37 @@
       busy = false;
     }
   }
+
+  async function handleEnable(c: Client) {
+    busy = true;
+    errorMsg = '';
+    try {
+      await enableClient(realmID, c.id, c.version);
+      feedback = `Cliente "${c.client_id}" reativado.`;
+      await refresh();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o cliente.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    busy = true;
+    modalError = '';
+    try {
+      await deleteClient(realmID, deleting.id, deleting.version);
+      const removedID = deleting.client_id;
+      deleteModal?.close();
+      feedback = `Cliente "${removedID}" excluído permanentemente.`;
+      await refresh();
+    } catch (err) {
+      modalError = err instanceof Error ? err.message : 'Não foi possível excluir o cliente.';
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div class="space-y-5">
@@ -244,15 +301,26 @@
             aria-label="Filtrar clientes OIDC"
             placeholder="Buscar por client_id ou nome…"
             bind:value={searchQuery}
+            oninput={() => { currentPage = 1; }}
             class="input-field pl-9"
           />
         </div>
-        <select aria-label="Filtrar por tipo de cliente" bind:value={typeFilter} class="select-field w-auto min-w-36">
+        <select
+          aria-label="Filtrar por tipo de cliente"
+          bind:value={typeFilter}
+          onchange={() => { currentPage = 1; }}
+          class="select-field w-auto min-w-36"
+        >
           <option value="all">Todos os tipos</option>
           <option value="public">Público</option>
           <option value="confidential">Confidencial</option>
         </select>
-        <select aria-label="Filtrar por status do cliente" bind:value={statusFilter} class="select-field w-auto min-w-36">
+        <select
+          aria-label="Filtrar por status do cliente"
+          bind:value={statusFilter}
+          onchange={() => { currentPage = 1; }}
+          class="select-field w-auto min-w-36"
+        >
           <option value="all">Todos os status</option>
           <option value="active">Somente ativos</option>
           <option value="disabled">Desativados</option>
@@ -299,90 +367,99 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="clients-heading" class="table-wrapper table-wrapper-dense">
+    <div tabindex="0" role="region" aria-labelledby="clients-heading" class="table-wrapper">
       <table class="responsive-table">
         <caption class="visually-hidden">Clientes OIDC cadastrados no realm</caption>
         <thead>
           <tr>
-            <th scope="col">Cliente</th>
+            <th scope="col">Nome</th>
             <th scope="col">Tipo</th>
             <th scope="col">Status</th>
-            <th scope="col">URIs de redirecionamento</th>
-            <th scope="col" class="text-right">Ações</th>
+            <th scope="col">Ações</th>
           </tr>
         </thead>
         <tbody>
-          {#each filteredItems as c (c.id)}
+          {#each pagedItems as c (c.id)}
             <tr>
               <th scope="row">
-                <div class="flex flex-col gap-1">
+                <div class="flex flex-col items-center gap-1">
                   <span class="font-semibold text-[#141619]">{c.name}</span>
-                  <div class="flex items-center gap-1">
+                  <div class="flex items-center justify-center gap-1">
                     <span class="code-pill">{c.client_id}</span>
                     <CopyButton value={c.client_id} label="Copiar client_id" />
                   </div>
                 </div>
               </th>
               <td data-label="Tipo">
-                <Badge
-                  tone={c.client_type === 'confidential' ? 'brand' : 'neutral'}
-                  icon={c.client_type === 'confidential' ? 'lock' : 'globe'}
-                  label={c.client_type === 'public' ? 'Público' : 'Confidencial'}
-                />
+                <div class="flex justify-center">
+                  <Badge
+                    tone={c.client_type === 'confidential' ? 'brand' : 'neutral'}
+                    icon={c.client_type === 'confidential' ? 'lock' : 'globe'}
+                    label={c.client_type === 'public' ? 'Público' : 'Confidencial'}
+                  />
+                </div>
               </td>
               <td data-label="Status">
-                <Badge
-                  tone={c.status === 'active' ? 'success' : 'neutral'}
-                  dot
-                  label={c.status === 'active' ? 'Ativo' : 'Desativado'}
-                />
-              </td>
-              <td data-label="URIs de redirecionamento">
-                <details class="text-xs">
-                  <summary>{c.redirect_uris.length} {c.redirect_uris.length === 1 ? 'URI configurada' : 'URIs configuradas'}</summary>
-                  <ul class="mt-2 space-y-1">
-                    {#each c.redirect_uris as uri}
-                      <li class="font-mono text-[11px] bg-[#f1f0eb] border border-[#e3e2db] rounded px-2 py-1 break-all text-[#141619]">
-                        {uri}
-                      </li>
-                    {/each}
-                  </ul>
-                </details>
+                <div class="flex justify-center">
+                  <Badge
+                    tone={c.status === 'active' ? 'success' : 'neutral'}
+                    dot
+                    label={c.status === 'active' ? 'Ativo' : 'Desativado'}
+                  />
+                </div>
               </td>
               <td data-label="Ações" class="whitespace-nowrap">
-                <div class="flex flex-wrap items-center sm:justify-end gap-1.5">
-                  <button type="button" onclick={() => integration?.open(c)} class="btn btn-secondary btn-sm">
-                    <Icon name="globe" size={13} />
-                    <span>Integração</span>
-                  </button>
+                <div class="flex flex-wrap items-center justify-center gap-1.5">
+                  <IconAction
+                    icon="link"
+                    variant="brand"
+                    label="Visualizar URIs configuradas"
+                    onclick={() => openURIs(c)}
+                  />
+                  <IconAction
+                    icon="globe"
+                    label="Integração OIDC"
+                    onclick={() => integration?.open(c)}
+                  />
                   {#if c.status === 'active'}
-                    <button type="button" disabled={busy} onclick={() => editor?.open(c)} class="btn btn-secondary btn-sm">
-                      <Icon name="edit" size={13} />
-                      <span>Editar</span>
-                    </button>
-                  {/if}
-                  {#if c.client_type === 'confidential' && c.status === 'active'}
-                    <button
-                      type="button"
+                    <IconAction
+                      icon="edit"
                       disabled={busy}
-                      onclick={() => handleRotateSecret(c)}
-                      class="btn btn-secondary btn-sm"
-                    >
-                      <Icon name="rotate" size={13} />
-                      <span>Rotacionar segredo</span>
-                    </button>
-                  {/if}
-                  {#if c.status === 'active'}
-                    <button
-                      type="button"
+                      label="Editar cliente"
+                      onclick={() => editor?.open(c)}
+                    />
+                    {#if c.client_type === 'confidential'}
+                      <IconAction
+                        icon="rotate"
+                        variant="warning"
+                        disabled={busy}
+                        label="Rotacionar segredo"
+                        onclick={() => handleRotateSecret(c)}
+                      />
+                    {/if}
+                    <IconAction
+                      icon="ban"
+                      variant="warning"
                       disabled={busy}
+                      label="Desativar cliente"
                       onclick={() => openDisable(c)}
-                      class="btn btn-danger-outline btn-sm"
-                    >
-                      <Icon name="ban" size={13} />
-                      <span>Desativar</span>
-                    </button>
+                    />
+                  {:else}
+                    <IconAction
+                      icon="power"
+                      variant="success"
+                      disabled={busy}
+                      label="Reativar cliente"
+                      onclick={() => handleEnable(c)}
+                    />
                   {/if}
+                  <IconAction
+                    icon="trash"
+                    variant="danger"
+                    disabled={busy}
+                    label="Excluir cliente"
+                    onclick={() => openDelete(c)}
+                  />
                 </div>
               </td>
             </tr>
@@ -390,6 +467,14 @@
         </tbody>
       </table>
     </div>
+
+    <Pagination
+      page={safePage}
+      pageSize={PAGE_SIZE}
+      totalItems={filteredItems.length}
+      {loading}
+      onPageChange={(nextPage) => { currentPage = nextPage; }}
+    />
   {/if}
 </div>
 
@@ -562,6 +647,114 @@
     <button type="button" disabled={busy} onclick={confirmDisable} class="btn btn-danger">
       <Icon name="ban" size={15} />
       <span>{busy ? 'Desativando…' : 'Desativar cliente'}</span>
+    </button>
+  {/snippet}
+</Modal>
+
+<!-- Configured URIs Modal -->
+<Modal
+  bind:this={urisModal}
+  wide
+  title={`URIs configuradas · ${viewingURIs?.name ?? ''}`}
+  subtitle={viewingURIs ? `client_id: ${viewingURIs.client_id}` : undefined}
+  titleId="client-uris-title"
+>
+  {#if viewingURIs}
+    <div class="space-y-4">
+      <section class="space-y-2">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+          URIs de redirecionamento ({viewingURIs.redirect_uris.length})
+        </h2>
+        {#if viewingURIs.redirect_uris.length === 0}
+          <p class="text-xs text-[#656b75]">Nenhuma URI de redirecionamento configurada.</p>
+        {:else}
+          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+            {#each viewingURIs.redirect_uris as uri (uri)}
+              <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                <span class="font-mono text-[#141619] break-all">{uri}</span>
+                <CopyButton value={uri} label="Copiar URI de redirecionamento" />
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+
+      <section class="space-y-2">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+          URIs após logout ({viewingURIs.post_logout_redirect_uris.length})
+        </h2>
+        {#if viewingURIs.post_logout_redirect_uris.length === 0}
+          <p class="text-xs text-[#656b75]">Nenhuma URI pós-logout configurada.</p>
+        {:else}
+          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+            {#each viewingURIs.post_logout_redirect_uris as uri (uri)}
+              <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                <span class="font-mono text-[#141619] break-all">{uri}</span>
+                <CopyButton value={uri} label="Copiar URI pós-logout" />
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+
+      {#if viewingURIs.allowed_origins.length > 0}
+        <section class="space-y-2">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+            Origens CORS permitidas ({viewingURIs.allowed_origins.length})
+          </h2>
+          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+            {#each viewingURIs.allowed_origins as origin (origin)}
+              <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                <span class="font-mono text-[#141619] break-all">{origin}</span>
+                <CopyButton value={origin} label="Copiar origem permitida" />
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+
+      {#if viewingURIs.backchannel_logout_uri}
+        <section class="space-y-2">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+            Back-channel logout URI
+          </h2>
+          <div class="flex items-center justify-between gap-2 rounded-lg border border-[#e3e2db] px-3 py-2 text-xs">
+            <span class="font-mono text-[#141619] break-all">{viewingURIs.backchannel_logout_uri}</span>
+            <CopyButton value={viewingURIs.backchannel_logout_uri} label="Copiar back-channel logout URI" />
+          </div>
+        </section>
+      {/if}
+    </div>
+  {/if}
+
+  {#snippet footer()}
+    <button type="button" onclick={() => urisModal?.close()} class="btn btn-primary">Fechar</button>
+  {/snippet}
+</Modal>
+
+<!-- Delete Client Confirmation Modal -->
+<Modal
+  bind:this={deleteModal}
+  title={`Excluir cliente "${deleting?.client_id ?? ''}" permanentemente?`}
+  titleId="delete-client-title"
+>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
+  {/if}
+  <Alert
+    tone="error"
+    title="Ação irreversível"
+    message="Excluir este cliente remove permanentemente suas credenciais e revoga de imediato segredos, consentimentos, sessões e tokens emitidos para esta aplicação."
+  />
+
+  {#snippet footer()}
+    <!-- svelte-ignore a11y_autofocus -->
+    <button type="button" autofocus onclick={() => deleteModal?.close()} class="btn btn-secondary">
+      Cancelar
+    </button>
+    <button type="button" disabled={busy} onclick={confirmDelete} class="btn btn-danger">
+      <Icon name="trash" size={15} />
+      <span>{busy ? 'Excluindo…' : 'Excluir cliente'}</span>
     </button>
   {/snippet}
 </Modal>

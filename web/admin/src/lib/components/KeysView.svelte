@@ -9,6 +9,7 @@
   import Icon from './ui/Icon.svelte';
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
+  import Pagination from './ui/Pagination.svelte';
   import StatStrip from './ui/StatStrip.svelte';
 
   interface Props {
@@ -19,7 +20,10 @@
 
   let { realmID, realmName, realmSlug = '' }: Props = $props();
 
+  const PAGE_SIZE = 5;
+
   let keys: RealmKeyMetadata[] = $state([]);
+  let currentPage = $state(1);
   let loading = $state(false);
   let busy = $state(false);
   let errorMsg = $state('');
@@ -32,6 +36,9 @@
 
   const activeKey = $derived(keys.find((k) => k.status === 'active') ?? null);
   const jwksPath = $derived(realmSlug ? `/realms/${realmSlug}/jwks` : '');
+  const totalPages = $derived(Math.max(1, Math.ceil(keys.length / PAGE_SIZE)));
+  const safePage = $derived(Math.min(currentPage, totalPages));
+  const pagedKeys = $derived(keys.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE));
 
   const stats = $derived([
     {
@@ -171,23 +178,27 @@
           </tr>
         </thead>
         <tbody>
-          {#each keys as k (k.id)}
+          {#each pagedKeys as k (k.id)}
             <tr class:is-selected={k.status === 'active'}>
               <th scope="row">
-                <div class="flex items-center gap-1.5 min-w-0 max-w-xs">
+                <div class="flex items-center justify-center gap-1.5 min-w-0 max-w-xs mx-auto">
                   <span class="code-pill cell-truncate" title={k.kid}>{k.kid}</span>
                   <CopyButton value={k.kid} label="Copiar KID" />
                 </div>
               </th>
               <td data-label="Algoritmo">
-                <Badge tone="neutral" mono label={k.algorithm} />
+                <div class="flex justify-center">
+                  <Badge tone="neutral" mono label={k.algorithm} />
+                </div>
               </td>
               <td data-label="Status">
-                <Badge
-                  tone={k.status === 'active' ? 'success' : k.status === 'verify_only' ? 'warning' : 'danger'}
-                  icon={k.status === 'active' ? 'check-circle' : k.status === 'verify_only' ? 'info' : 'ban'}
-                  label={{ active: 'Ativa', verify_only: 'Somente verificação', revoked: 'Revogada' }[k.status]}
-                />
+                <div class="flex justify-center">
+                  <Badge
+                    tone={k.status === 'active' ? 'success' : k.status === 'verify_only' ? 'warning' : 'danger'}
+                    icon={k.status === 'active' ? 'check-circle' : k.status === 'verify_only' ? 'info' : 'ban'}
+                    label={{ active: 'Ativa', verify_only: 'Somente verificação', revoked: 'Revogada' }[k.status]}
+                  />
+                </div>
               </td>
               <td data-label="Versão" class="font-mono text-xs tabular-nums">v{k.key_version}</td>
               <td data-label="Expira em" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={k.expires_at ?? ''}>
@@ -201,6 +212,14 @@
         </tbody>
       </table>
     </div>
+
+    <Pagination
+      page={safePage}
+      pageSize={PAGE_SIZE}
+      totalItems={keys.length}
+      {loading}
+      onPageChange={(nextPage) => { currentPage = nextPage; }}
+    />
   {/if}
 </div>
 

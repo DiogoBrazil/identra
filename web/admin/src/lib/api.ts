@@ -119,7 +119,7 @@ export async function getMe(): Promise<SessionActor> {
   return request<SessionActor>('/auth/me');
 }
 
-export async function listRealms(limit = 50, offset = 0): Promise<Realm[]> {
+export async function listRealms(limit = 100, offset = 0): Promise<Realm[]> {
   const res = await request<{ items: Realm[] }>(`/realms?limit=${limit}&offset=${offset}`);
   return res.items ?? [];
 }
@@ -154,13 +154,24 @@ export async function updateRealm(
 }
 
 export async function disableRealm(realmID: string, expectedVersion: number): Promise<Realm> {
-  return request<Realm>(`/realms/${realmID}`, {
+  return request<Realm>(`/realms/${realmID}/disable`, {
+    method: 'POST',
+    expectedVersion
+  });
+}
+
+export async function enableRealm(realmID: string, expectedVersion: number): Promise<Realm> {
+  return updateRealm(realmID, expectedVersion, { status: 'active' });
+}
+
+export async function deleteRealm(realmID: string, expectedVersion: number): Promise<void> {
+  await request<void>(`/realms/${realmID}`, {
     method: 'DELETE',
     expectedVersion
   });
 }
 
-export async function listClients(realmID: string, limit = 50, offset = 0): Promise<Client[]> {
+export async function listClients(realmID: string, limit = 100, offset = 0): Promise<Client[]> {
   const res = await request<{ items: Client[] }>(`/realms/${realmID}/clients?limit=${limit}&offset=${offset}`);
   return res.items ?? [];
 }
@@ -221,7 +232,26 @@ export async function disableClient(
   clientUUID: string,
   expectedVersion: number
 ): Promise<Client> {
-  return request<Client>(`/realms/${realmID}/clients/${clientUUID}`, {
+  return request<Client>(`/realms/${realmID}/clients/${clientUUID}/disable`, {
+    method: 'POST',
+    expectedVersion
+  });
+}
+
+export async function enableClient(
+  realmID: string,
+  clientUUID: string,
+  expectedVersion: number
+): Promise<Client> {
+  return updateClient(realmID, clientUUID, expectedVersion, { status: 'active' });
+}
+
+export async function deleteClient(
+  realmID: string,
+  clientUUID: string,
+  expectedVersion: number
+): Promise<void> {
+  await request<void>(`/realms/${realmID}/clients/${clientUUID}`, {
     method: 'DELETE',
     expectedVersion
   });

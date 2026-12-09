@@ -1,14 +1,16 @@
 <script lang="ts">
   import { createUser, deleteUser, getPublishedSchema, listUserSessions, listUsers, revokeUserSessions, updateUser } from '../api';
-  import { extractUserPrimaryLabel, formatDateTime, shortID } from '../format';
+  import { extractUserEmail, extractUserFullName, extractUserPrimaryLabel, formatDateTime } from '../format';
   import type { AttributeDefinition, User, UserSession } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
   import EmptyState from './ui/EmptyState.svelte';
   import Icon from './ui/Icon.svelte';
+  import IconAction from './ui/IconAction.svelte';
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
+  import Pagination from './ui/Pagination.svelte';
   import StatStrip from './ui/StatStrip.svelte';
 
   interface Props {
@@ -17,7 +19,7 @@
 
   let { realmID }: Props = $props();
 
-  const PAGE_SIZE = 25;
+  const PAGE_SIZE = 5;
 
   let users: User[] = $state([]);
   let schemaAttrs: AttributeDefinition[] = $state([]);
@@ -33,9 +35,11 @@
   let feedback = $state('');
 
   let createModal: Modal | undefined = $state();
+  let viewModal: Modal | undefined = $state();
   let editModal: Modal | undefined = $state();
   let deleteModal: Modal | undefined = $state();
   let sessionsModal: Modal | undefined = $state();
+  let viewing: User | null = $state(null);
   let sessionsUser = $state<User | null>(null);
   let sessions = $state<UserSession[]>([]);
   let sessionsLoading = $state(false);
@@ -216,6 +220,11 @@
     createMode = next;
   }
 
+  function openView(u: User) {
+    viewing = u;
+    viewModal?.open();
+  }
+
   function openEdit(u: User) {
     modalError = '';
     editing = u;
@@ -336,7 +345,11 @@
       await deleteUser(realmID, deleting.id, deleting.version);
       deleteModal?.close();
       feedback = 'Usuário excluído permanentemente.';
-      await refresh();
+      if (users.length === 1 && offset > 0) {
+        offset = Math.max(0, offset - PAGE_SIZE);
+      } else {
+        await refresh();
+      }
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível excluir o usuário.';
     } finally {
@@ -356,11 +369,14 @@
     }
   }
 
-  function previewAttributeEntries(attrs: Record<string, unknown>): [string, string][] {
-    return Object.entries(attrs ?? {}).slice(0, 3).map(([k, v]) => [
-      k,
-      sensitiveSet.has(k) ? '••••••' : typeof v === 'object' ? JSON.stringify(v) : String(v)
-    ]);
+  const schemaAttrLabelMap = $derived(new Map(schemaAttrs.map((a) => [a.name, a.label || a.name])));
+
+  function formatAttrValue(val: unknown): string {
+    if (val === undefined || val === null || val === '') return '—';
+    if (typeof val === 'boolean') return val ? 'Sim' : 'Não';
+    if (Array.isArray(val)) return val.map((v) => String(v)).join(', ');
+    if (typeof val === 'object') return JSON.stringify(val);
+    return String(val);
   }
 </script>
 
@@ -457,40 +473,30 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="users-heading" class="table-wrapper table-wrapper-dense">
+    <div tabindex="0" role="region" aria-labelledby="users-heading" class="table-wrapper">
       <table class="responsive-table">
         <caption class="visually-hidden">Usuários cadastrados no realm selecionado</caption>
         <thead>
           <tr>
-            <th scope="col">Identidade</th>
+            <th scope="col">Nome completo</th>
+            <th scope="col">E-mail</th>
             <th scope="col">Status</th>
-            <th scope="col">Esquema</th>
-            <th scope="col">Atributos</th>
-            <th scope="col">Criado em</th>
-            <th scope="col" class="text-right">Ações</th>
+            <th scope="col">Ações</th>
           </tr>
         </thead>
         <tbody>
           {#each filteredUsers as u (u.id)}
-            {@const identityLabel = extractUserPrimaryLabel(u)}
-            {@const attrEntries = Object.entries(u.attributes ?? {})}
+            {@const fullName = extractUserFullName(u, schemaAttrs)}
+            {@const email = extractUserEmail(u, schemaAttrs)}
             <tr>
-              <th scope="row">
-                <div class="flex flex-col gap-0.5 min-w-0">
-                  <span class="font-semibold text-[#141619] cell-truncate">{identityLabel.primary}</span>
-                  {#if identityLabel.secondary}
-                    <span class="text-xs font-normal text-[#4a4f57] cell-truncate">{identityLabel.secondary}</span>
-                  {/if}
-                  <div class="flex items-center gap-1 mt-0.5">
-                    <span class="font-mono text-[11px] font-normal text-[#656b75]" title={u.id}>
-                      {shortID(u.id, 12)}
-                    </span>
-                    <CopyButton value={u.id} label="Copiar UUID do usuário" />
-                  </div>
-                </div>
+              <th scope="row" class="font-semibold text-[#141619]">
+                <span class="block cell-truncate max-w-xs mx-auto" title={fullName}>{fullName}</span>
               </th>
+              <td data-label="E-mail" class="text-sm text-[#4a4f57]">
+                <span class="block cell-truncate max-w-xs mx-auto" title={email}>{email}</span>
+              </td>
               <td data-label="Status">
-                <div class="flex flex-wrap gap-1.5">
+                <div class="flex flex-wrap items-center justify-center gap-1.5">
                   <Badge
                     tone={u.enabled ? 'success' : 'neutral'}
                     dot
@@ -501,50 +507,30 @@
                   {/if}
                 </div>
               </td>
-              <td data-label="Esquema" class="tabular-nums whitespace-nowrap">
-                <span class="code-pill">v{u.schema_version}</span>
-                <span class="text-xs text-[#656b75] ml-1">rev. {u.version}</span>
-              </td>
-              <td data-label="Atributos" class="max-w-sm">
-                <div class="flex flex-wrap gap-1 mb-1">
-                  {#each previewAttributeEntries(u.attributes ?? {}) as [k, v]}
-                    <span class="inline-flex items-center gap-1 rounded bg-[#f1f0eb] border border-[#e3e2db] px-1.5 py-0.5 text-[11px] max-w-44">
-                      <span class="font-mono text-[#656b75]">{k}:</span>
-                      <span class="font-medium text-[#141619] cell-truncate">{v}</span>
-                    </span>
-                  {/each}
-                </div>
-                {#if attrEntries.length > 0}
-                  <details>
-                    <summary>{attrEntries.length} {attrEntries.length === 1 ? 'campo completo' : 'campos completos'}</summary>
-                    <dl class="kv-list">
-                      {#each attrEntries as [k, v]}
-                        <div class="kv-row">
-                          <dt class="kv-key">{k}:</dt>
-                          <dd class="kv-val">{sensitiveSet.has(k) ? '••••••' : typeof v === 'object' ? JSON.stringify(v) : String(v)}</dd>
-                        </div>
-                      {/each}
-                    </dl>
-                  </details>
-                {/if}
-              </td>
-              <td data-label="Criado em" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={u.created_at}>
-                {formatDateTime(u.created_at)}
-              </td>
               <td data-label="Ações" class="whitespace-nowrap">
-                <div class="flex flex-wrap items-center sm:justify-end gap-1.5">
-                  <button type="button" onclick={() => openEdit(u)} class="btn btn-secondary btn-sm">
-                    <Icon name="edit" size={13} />
-                    <span>Editar</span>
-                  </button>
-                  <button type="button" onclick={() => openSessions(u)} class="btn btn-secondary btn-sm">
-                    <Icon name="logout" size={13} />
-                    <span>Sessões</span>
-                  </button>
-                  <button type="button" onclick={() => openDelete(u)} class="btn btn-danger-outline btn-sm">
-                    <Icon name="trash" size={13} />
-                    <span>Excluir</span>
-                  </button>
+                <div class="flex flex-wrap items-center justify-center gap-1.5">
+                  <IconAction
+                    icon="eye"
+                    variant="brand"
+                    label="Visualizar dados completos"
+                    onclick={() => openView(u)}
+                  />
+                  <IconAction
+                    icon="edit"
+                    label="Editar usuário"
+                    onclick={() => openEdit(u)}
+                  />
+                  <IconAction
+                    icon="monitor"
+                    label="Sessões ativas"
+                    onclick={() => openSessions(u)}
+                  />
+                  <IconAction
+                    icon="trash"
+                    variant="danger"
+                    label="Excluir usuário"
+                    onclick={() => openDelete(u)}
+                  />
                 </div>
               </td>
             </tr>
@@ -553,33 +539,115 @@
       </table>
     </div>
 
-    {#if offset > 0 || hasMore}
-      <div class="flex items-center justify-between gap-3 pt-1">
-        <button
-          type="button"
-          class="btn btn-secondary btn-sm"
-          disabled={offset === 0 || loading}
-          onclick={() => { offset = Math.max(0, offset - PAGE_SIZE); }}
-        >
-          <Icon name="chevron-left" size={14} />
-          <span>Anterior</span>
-        </button>
-        <span class="text-xs text-[#656b75] tabular-nums">
-          Página {Math.floor(offset / PAGE_SIZE) + 1}
-        </span>
-        <button
-          type="button"
-          class="btn btn-secondary btn-sm"
-          disabled={!hasMore || loading}
-          onclick={() => { offset += PAGE_SIZE; }}
-        >
-          <span>Próxima</span>
-          <Icon name="chevron-right" size={14} />
-        </button>
-      </div>
-    {/if}
+    <Pagination
+      page={Math.floor(offset / PAGE_SIZE) + 1}
+      pageSize={PAGE_SIZE}
+      itemCount={users.length}
+      {hasMore}
+      {loading}
+      onPageChange={(nextPage) => {
+        offset = Math.max(0, (nextPage - 1) * PAGE_SIZE);
+      }}
+    />
   {/if}
 </div>
+
+<!-- View Complete User Modal -->
+<Modal
+  bind:this={viewModal}
+  wide
+  title={viewing ? extractUserPrimaryLabel(viewing).primary : 'Dados do usuário'}
+  subtitle={viewing ? `Identificador: ${viewing.id}` : undefined}
+  titleId="view-user-title"
+>
+  {#if viewing}
+    {@const attrEntries = Object.entries(viewing.attributes ?? {})}
+    <div class="space-y-5">
+      <div class="flex flex-wrap items-center gap-2">
+        <Badge
+          tone={viewing.enabled ? 'success' : 'neutral'}
+          dot
+          label={viewing.enabled ? 'Ativo' : 'Desativado'}
+        />
+        {#if viewing.locked_until}
+          <Badge tone="warning" icon="lock" label={`Bloqueado até ${formatDateTime(viewing.locked_until)}`} />
+        {/if}
+        <Badge tone="neutral" mono label={`Esquema v${viewing.schema_version} · rev. ${viewing.version}`} />
+      </div>
+
+      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-4 text-xs">
+        <div>
+          <dt class="font-medium text-[#656b75]">UUID do usuário</dt>
+          <dd class="mt-1 flex items-center gap-1.5 font-mono text-[#141619] break-all">
+            <span>{viewing.id}</span>
+            <CopyButton value={viewing.id} label="Copiar UUID do usuário" />
+          </dd>
+        </div>
+        <div>
+          <dt class="font-medium text-[#656b75]">E-mail principal</dt>
+          <dd class="mt-1 text-[#141619] break-all">{extractUserEmail(viewing, schemaAttrs)}</dd>
+        </div>
+        <div>
+          <dt class="font-medium text-[#656b75]">Criado em</dt>
+          <dd class="mt-1 text-[#141619] tabular-nums">{formatDateTime(viewing.created_at, true)}</dd>
+        </div>
+        <div>
+          <dt class="font-medium text-[#656b75]">Última atualização</dt>
+          <dd class="mt-1 text-[#141619] tabular-nums">{formatDateTime(viewing.updated_at, true)}</dd>
+        </div>
+      </dl>
+
+      <section aria-labelledby="view-user-attrs-heading" class="space-y-2">
+        <h2 id="view-user-attrs-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+          Atributos do perfil ({attrEntries.length})
+        </h2>
+        {#if attrEntries.length === 0}
+          <p class="text-sm text-[#656b75]">Nenhum atributo registrado para este usuário.</p>
+        {:else}
+          <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+            {#each attrEntries as [k, v] (k)}
+              {@const isSensitive = sensitiveSet.has(k)}
+              {@const displayVal = isSensitive ? '••••••' : formatAttrValue(v)}
+              <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                <dt class="flex items-center gap-2 min-w-0">
+                  <span class="font-semibold text-[#141619]">{schemaAttrLabelMap.get(k) ?? k}</span>
+                  <span class="code-pill text-[11px]">{k}</span>
+                  {#if isSensitive}
+                    <Badge tone="warning" icon="lock" label="Sensível" />
+                  {/if}
+                </dt>
+                <dd class="flex items-center gap-1.5 font-mono text-[#141619] break-all">
+                  <span>{displayVal}</span>
+                  {#if !isSensitive && displayVal !== '—'}
+                    <CopyButton value={displayVal} label={`Copiar ${k}`} />
+                  {/if}
+                </dd>
+              </div>
+            {/each}
+          </dl>
+        {/if}
+      </section>
+    </div>
+  {/if}
+
+  {#snippet footer()}
+    {#if viewing}
+      <button
+        type="button"
+        onclick={() => {
+          const target = viewing;
+          viewModal?.close();
+          if (target) openEdit(target);
+        }}
+        class="btn btn-secondary"
+      >
+        <Icon name="edit" size={14} />
+        <span>Editar usuário</span>
+      </button>
+    {/if}
+    <button type="button" onclick={() => viewModal?.close()} class="btn btn-primary">Fechar</button>
+  {/snippet}
+</Modal>
 
 <!-- Create User Modal -->
 <Modal

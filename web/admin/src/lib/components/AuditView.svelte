@@ -4,9 +4,13 @@
   import type { AuditEvent, SessionActor } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
+  import CopyButton from './ui/CopyButton.svelte';
   import EmptyState from './ui/EmptyState.svelte';
   import Icon from './ui/Icon.svelte';
+  import IconAction from './ui/IconAction.svelte';
+  import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
+  import Pagination from './ui/Pagination.svelte';
 
   interface Props {
     actor: SessionActor;
@@ -16,7 +20,7 @@
 
   let { actor, realmID, realmName = '' }: Props = $props();
 
-  const PAGE_SIZE = 25;
+  const PAGE_SIZE = 5;
 
   let scope = $state<'realm' | 'global'>('realm');
   let eventType = $state('');
@@ -28,6 +32,8 @@
   let events: AuditEvent[] = $state([]);
   let loading = $state(false);
   let errorMsg = $state('');
+  let detailModal: Modal | undefined = $state();
+  let selectedEvent: AuditEvent | null = $state(null);
 
   const hasActiveFilters = $derived(
     appliedFilters.eventType !== '' || appliedFilters.outcome !== ''
@@ -86,6 +92,11 @@
 
   function hasMetadata(meta?: Record<string, unknown>): boolean {
     return Boolean(meta && Object.keys(meta).length > 0);
+  }
+
+  function openEventDetails(ev: AuditEvent) {
+    selectedEvent = ev;
+    detailModal?.open();
   }
 </script>
 
@@ -206,7 +217,7 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="audit-heading" class="table-wrapper table-wrapper-dense">
+    <div tabindex="0" role="region" aria-labelledby="audit-heading" class="table-wrapper">
       <table class="responsive-table">
         <caption class="visually-hidden">Registro de auditoria de segurança e administração</caption>
         <thead>
@@ -223,14 +234,18 @@
           {#each events as ev (ev.id)}
             <tr>
               <th scope="row">
-                <span class="code-pill">{ev.event_type}</span>
+                <div class="flex justify-center">
+                  <span class="code-pill">{ev.event_type}</span>
+                </div>
               </th>
               <td data-label="Resultado">
-                <Badge
-                  tone={ev.outcome === 'success' ? 'success' : ev.outcome === 'denied' ? 'warning' : 'danger'}
-                  icon={ev.outcome === 'success' ? 'check-circle' : ev.outcome === 'denied' ? 'shield-alert' : 'alert'}
-                  label={{ success: 'Sucesso', failure: 'Falha', denied: 'Negado' }[ev.outcome]}
-                />
+                <div class="flex justify-center">
+                  <Badge
+                    tone={ev.outcome === 'success' ? 'success' : ev.outcome === 'denied' ? 'warning' : 'danger'}
+                    icon={ev.outcome === 'success' ? 'check-circle' : ev.outcome === 'denied' ? 'shield-alert' : 'alert'}
+                    label={{ success: 'Sucesso', failure: 'Falha', denied: 'Negado' }[ev.outcome]}
+                  />
+                </div>
               </td>
               <td data-label="Autor" class="font-mono text-xs text-[#141619]">
                 <span>{ev.actor_type}</span>{#if ev.actor_id}<span class="text-[#656b75]">:{ev.actor_id.slice(0, 8)}</span>{/if}
@@ -238,19 +253,16 @@
               <td data-label="Recurso" class="font-mono text-xs text-[#141619]">
                 <span>{ev.resource_type}</span>{#if ev.resource_id}<span class="text-[#656b75]">:{ev.resource_id.length > 14 ? `${ev.resource_id.slice(0, 12)}…` : ev.resource_id}</span>{/if}
               </td>
-              <td data-label="Metadados" class="max-w-xs">
+              <td data-label="Metadados">
                 {#if hasMetadata(ev.metadata)}
-                  <details>
-                    <summary>{Object.keys(ev.metadata ?? {}).length} campo(s)</summary>
-                    <dl class="kv-list">
-                      {#each Object.entries(ev.metadata ?? {}) as [mk, mv]}
-                        <div class="kv-row">
-                          <dt class="kv-key">{mk}:</dt>
-                          <dd class="kv-val">{typeof mv === 'object' ? JSON.stringify(mv) : String(mv)}</dd>
-                        </div>
-                      {/each}
-                    </dl>
-                  </details>
+                  <div class="flex justify-center">
+                    <IconAction
+                      icon="eye"
+                      variant="brand"
+                      label="Visualizar metadados"
+                      onclick={() => openEventDetails(ev)}
+                    />
+                  </div>
                 {:else}
                   <span class="text-xs text-[#8f96a3]">—</span>
                 {/if}
@@ -264,30 +276,89 @@
       </table>
     </div>
 
-    {#if offset > 0 || hasMore}
-      <div class="flex items-center justify-between gap-3 pt-1">
-        <button
-          type="button"
-          class="btn btn-secondary btn-sm"
-          disabled={offset === 0 || loading}
-          onclick={() => { offset = Math.max(0, offset - PAGE_SIZE); }}
-        >
-          <Icon name="chevron-left" size={14} />
-          <span>Anterior</span>
-        </button>
-        <span class="text-xs text-[#656b75] tabular-nums">
-          Página {Math.floor(offset / PAGE_SIZE) + 1}
-        </span>
-        <button
-          type="button"
-          class="btn btn-secondary btn-sm"
-          disabled={!hasMore || loading}
-          onclick={() => { offset += PAGE_SIZE; }}
-        >
-          <span>Próxima</span>
-          <Icon name="chevron-right" size={14} />
-        </button>
-      </div>
-    {/if}
+    <Pagination
+      page={Math.floor(offset / PAGE_SIZE) + 1}
+      pageSize={PAGE_SIZE}
+      itemCount={events.length}
+      {hasMore}
+      {loading}
+      onPageChange={(nextPage) => {
+        offset = Math.max(0, (nextPage - 1) * PAGE_SIZE);
+      }}
+    />
   {/if}
 </div>
+
+<!-- Audit Event Metadata Modal -->
+<Modal
+  bind:this={detailModal}
+  wide
+  title={selectedEvent ? `Detalhes · ${selectedEvent.event_type}` : 'Detalhes do evento'}
+  subtitle={selectedEvent ? formatDateTime(selectedEvent.occurred_at, true) : undefined}
+  titleId="audit-detail-title"
+>
+  {#if selectedEvent}
+    {@const metaEntries = Object.entries(selectedEvent.metadata ?? {})}
+    <div class="space-y-4">
+      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-4 text-xs">
+        <div>
+          <dt class="font-medium text-[#656b75]">Autor</dt>
+          <dd class="mt-1 font-mono text-[#141619] break-all">
+            {selectedEvent.actor_type}{selectedEvent.actor_id ? `:${selectedEvent.actor_id}` : ''}
+          </dd>
+        </div>
+        <div>
+          <dt class="font-medium text-[#656b75]">Recurso</dt>
+          <dd class="mt-1 font-mono text-[#141619] break-all">
+            {selectedEvent.resource_type}{selectedEvent.resource_id ? `:${selectedEvent.resource_id}` : ''}
+          </dd>
+        </div>
+        <div>
+          <dt class="font-medium text-[#656b75]">Resultado</dt>
+          <dd class="mt-1">
+            <Badge
+              tone={selectedEvent.outcome === 'success' ? 'success' : selectedEvent.outcome === 'denied' ? 'warning' : 'danger'}
+              icon={selectedEvent.outcome === 'success' ? 'check-circle' : selectedEvent.outcome === 'denied' ? 'shield-alert' : 'alert'}
+              label={{ success: 'Sucesso', failure: 'Falha', denied: 'Negado' }[selectedEvent.outcome]}
+            />
+          </dd>
+        </div>
+        {#if selectedEvent.correlation_id}
+          <div>
+            <dt class="font-medium text-[#656b75]">Correlation ID</dt>
+            <dd class="mt-1 flex items-center gap-1.5 font-mono text-[#141619] break-all">
+              <span>{selectedEvent.correlation_id}</span>
+              <CopyButton value={selectedEvent.correlation_id} label="Copiar correlation_id" />
+            </dd>
+          </div>
+        {/if}
+      </dl>
+
+      <section aria-labelledby="audit-meta-heading" class="space-y-2">
+        <h2 id="audit-meta-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+          Metadados ({metaEntries.length})
+        </h2>
+        {#if metaEntries.length === 0}
+          <p class="text-xs text-[#656b75]">Nenhum metadado adicional registrado.</p>
+        {:else}
+          <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+            {#each metaEntries as [mk, mv] (mk)}
+              {@const valStr = typeof mv === 'object' ? JSON.stringify(mv) : String(mv)}
+              <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                <dt class="font-mono font-semibold text-[#4a4f57]">{mk}</dt>
+                <dd class="flex items-center gap-1.5 font-mono text-[#141619] break-all">
+                  <span>{valStr}</span>
+                  <CopyButton value={valStr} label={`Copiar ${mk}`} />
+                </dd>
+              </div>
+            {/each}
+          </dl>
+        {/if}
+      </section>
+    </div>
+  {/if}
+
+  {#snippet footer()}
+    <button type="button" onclick={() => detailModal?.close()} class="btn btn-primary">Fechar</button>
+  {/snippet}
+</Modal>
