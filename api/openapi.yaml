@@ -209,6 +209,31 @@ paths:
           $ref: "#/components/responses/ProblemError"
     delete:
       tags: [Realms]
+      summary: Permanently delete a disabled realm with no linked users or clients (global admin only)
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "204":
+          description: Realm permanently deleted
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/disable:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    post:
+      tags: [Realms]
       summary: Disable realm (global admin only, optimistic concurrency)
       security:
         - adminSessionCookie: []
@@ -542,6 +567,28 @@ paths:
         "412":
           $ref: "#/components/responses/ProblemError"
     delete:
+      tags: [Clients]
+      summary: Permanently delete a realm client
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "204":
+          description: Client permanently deleted
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/clients/{client_id}/disable:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - $ref: "#/components/parameters/ClientUUIDParam"
+    post:
       tags: [Clients]
       summary: Disable a realm client
       security:
@@ -880,6 +927,10 @@ components:
           type: string
         instance:
           type: string
+        users_count:
+          type: integer
+        clients_count:
+          type: integer
 
     SessionActor:
       type: object
