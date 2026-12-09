@@ -41,6 +41,7 @@ type Repository interface {
 	List(ctx context.Context, realmID uuid.UUID, limit, offset int) ([]Client, error)
 	Update(ctx context.Context, realmID uuid.UUID, params UpdateParams, auditEvent audit.Event) (Client, error)
 	Disable(ctx context.Context, realmID, id uuid.UUID, expectedVersion int, auditEvent audit.Event) (Client, error)
+	Delete(ctx context.Context, realmID, id uuid.UUID, expectedVersion int, auditEvent audit.Event) error
 	RotateSecret(ctx context.Context, realmID, clientRefID uuid.UUID, newSecretHash, desc string, prevExpiresAt *time.Time, auditEvent audit.Event) error
 	ListActiveSecretHashes(ctx context.Context, realmID uuid.UUID, clientID string) ([]string, error)
 }
@@ -282,6 +283,46 @@ func (r *PostgresRepository) Disable(ctx context.Context, realmID, id uuid.UUID,
 		ExpectedVersion: expectedVersion,
 		Status:          &disabled,
 	}, auditEvent)
+}
+
+// Delete permanently removes a client (cascading secrets, consents, sessions, and tokens) with optimistic locking.
+func (r *PostgresRepository) Delete(ctx context.Context, realmID, id uuid.UUID, expectedVersion int, auditEvent audit.Event) error {
+	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var cur Client
+		if err := scanClient(tx.QueryRow(ctx, `
+			SELECT id, realm_id, client_id, name, description, client_type, status,
+			       redirect_uris, post_logout_redirect_uris, allowed_origins, audiences,
+			       allowed_scopes, default_scopes, backchannel_logout_uri, settings, version, created_at, updated_at
+			FROM clients WHERE realm_id = $1 AND id = $2 FOR UPDATE
+		`, realmID, id), &cur); err != nil {
+			return err
+		}
+		if cur.Version != expectedVersion {
+			return ErrClientConflict
+		}
+
+		tag, err := tx.Exec(ctx, `DELETE FROM clients WHERE realm_id = $1 AND id = $2 AND version = $3`, realmID, id, expectedVersion)
+		if err != nil {
+			return fmt.Errorf("delete client: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrClientConflict
+		}
+
+		if r.auditSvc != nil {
+			meta := make(map[string]any, len(auditEvent.Metadata)+2)
+			for k, v := range auditEvent.Metadata {
+				meta[k] = v
+			}
+			meta["client_id"] = cur.ClientID
+			meta["name"] = cur.Name
+			auditEvent.RealmID = &realmID
+			auditEvent.ResourceID = id.String()
+			auditEvent.Metadata = meta
+			return r.auditSvc.RecordTx(ctx, tx, auditEvent)
+		}
+		return nil
+	})
 }
 
 // RotateSecret inserts a new active secret hash and sets expiration/revocation on previous active secrets.

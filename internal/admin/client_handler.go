@@ -16,7 +16,8 @@ func (h *Handler) registerClientRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/realms/{id}/clients/{client_id}", h.requireAuth(false, h.handleGetClient))
 	mux.Handle("PATCH /api/v1/admin/realms/{id}/clients/{client_id}", h.requireAuth(true, h.handleUpdateClient))
 	mux.Handle("POST /api/v1/admin/realms/{id}/clients/{client_id}/secrets/rotate", h.requireAuth(true, h.handleRotateClientSecret))
-	mux.Handle("DELETE /api/v1/admin/realms/{id}/clients/{client_id}", h.requireAuth(true, h.handleDisableClient))
+	mux.Handle("POST /api/v1/admin/realms/{id}/clients/{client_id}/disable", h.requireAuth(true, h.handleDisableClient))
+	mux.Handle("DELETE /api/v1/admin/realms/{id}/clients/{client_id}", h.requireAuth(true, h.handleDeleteClient))
 }
 
 func (h *Handler) authorizeClientRealm(w http.ResponseWriter, r *http.Request, actor SessionActor, action string) (uuid.UUID, bool) {
@@ -240,6 +241,28 @@ func (h *Handler) handleDisableClient(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	writeJSON(w, http.StatusOK, disabled)
+}
+
+func (h *Handler) handleDeleteClient(w http.ResponseWriter, r *http.Request, actor SessionActor) {
+	realmID, ok := h.authorizeClientRealm(w, r, actor, "delete_client")
+	if !ok {
+		return
+	}
+	cid, err := uuid.Parse(r.PathValue("client_id"))
+	if err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid client UUID")
+		return
+	}
+	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), nil)
+	if !ok {
+		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
+		return
+	}
+	if err := h.clientSvc.Delete(r.Context(), realmID, &actor.AdminID, cid, expectedVersion); err != nil {
+		h.writeClientError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) writeClientError(w http.ResponseWriter, r *http.Request, err error) {

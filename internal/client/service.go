@@ -252,6 +252,18 @@ func (s *Service) Disable(ctx context.Context, realmID uuid.UUID, actorID *uuid.
 	return s.repo.Disable(ctx, realmID, id, expectedVersion, ev)
 }
 
+// Delete permanently removes a client and its associated secrets, consents, and tokens.
+func (s *Service) Delete(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error {
+	ev := audit.Event{
+		EventType:    "client.deleted",
+		ActorType:    "administrator",
+		ActorID:      actorID,
+		ResourceType: "client",
+		Outcome:      audit.OutcomeSuccess,
+	}
+	return s.repo.Delete(ctx, realmID, id, expectedVersion, ev)
+}
+
 // RotateSecret generates a new confidential client secret, applying an optional transition grace period.
 func (s *Service) RotateSecret(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, clientRefID uuid.UUID, gracePeriod time.Duration) (string, error) {
 	c, err := s.repo.GetByID(ctx, realmID, clientRefID)

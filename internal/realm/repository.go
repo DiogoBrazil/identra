@@ -43,6 +43,7 @@ type Repository interface {
 	ListByIDs(ctx context.Context, ids []uuid.UUID, limit, offset int) ([]Realm, error)
 	Update(ctx context.Context, params UpdateParams, auditEvent audit.Event) (Realm, error)
 	Disable(ctx context.Context, id uuid.UUID, expectedVersion int, auditEvent audit.Event) (Realm, error)
+	Delete(ctx context.Context, id uuid.UUID, expectedVersion int, auditEvent audit.Event) error
 }
 
 // PostgresRepository implements Repository on PostgreSQL 19.
@@ -240,6 +241,69 @@ func (r *PostgresRepository) Disable(ctx context.Context, id uuid.UUID, expected
 		ExpectedVersion: expectedVersion,
 		Status:          &disabled,
 	}, auditEvent)
+}
+
+// Delete permanently removes a disabled realm that has no linked users or clients.
+// It runs inside WithinRealmTx so RLS permits counting users and clients, locks the realm row
+// to serialize against concurrent child creation, and records a global audit event.
+func (r *PostgresRepository) Delete(ctx context.Context, id uuid.UUID, expectedVersion int, auditEvent audit.Event) error {
+	return database.WithinRealmTx(ctx, r.pool, id, func(tx pgx.Tx) error {
+		cur, err := scanRealm(tx.QueryRow(ctx, `
+			SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
+			FROM realms WHERE id = $1 FOR UPDATE
+		`, id))
+		if err != nil {
+			return err
+		}
+		if cur.Version != expectedVersion {
+			return ErrRealmConflict
+		}
+		if cur.Status != StatusDisabled {
+			return ErrRealmMustBeDisabled
+		}
+
+		var usersCount, clientsCount int
+		if err := tx.QueryRow(ctx, `
+			SELECT
+				(SELECT COUNT(*) FROM users WHERE realm_id = $1),
+				(SELECT COUNT(*) FROM clients WHERE realm_id = $1)
+		`, id).Scan(&usersCount, &clientsCount); err != nil {
+			return fmt.Errorf("count realm dependencies: %w", err)
+		}
+		if usersCount > 0 || clientsCount > 0 {
+			return &DependencyError{
+				UsersCount:   usersCount,
+				ClientsCount: clientsCount,
+			}
+		}
+
+		tag, err := tx.Exec(ctx, `DELETE FROM realms WHERE id = $1 AND version = $2`, id, expectedVersion)
+		if err != nil {
+			return fmt.Errorf("delete realm: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrRealmConflict
+		}
+
+		if r.auditSvc != nil {
+			if _, err := tx.Exec(ctx, `SELECT set_config('identra.global_audit', 'true', true)`); err != nil {
+				return fmt.Errorf("enable global audit context: %w", err)
+			}
+			meta := make(map[string]any, len(auditEvent.Metadata)+2)
+			for k, v := range auditEvent.Metadata {
+				meta[k] = v
+			}
+			meta["slug"] = cur.Slug
+			meta["display_name"] = cur.DisplayName
+			auditEvent.RealmID = nil
+			auditEvent.ResourceID = cur.ID.String()
+			auditEvent.Metadata = meta
+			if err := r.auditSvc.RecordTx(ctx, tx, auditEvent); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func scanRealm(row pgx.Row) (Realm, error) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,10 +35,28 @@ var (
 	ErrSlugReserved    = errors.New("realm slug is reserved")
 	ErrInvalidTheme    = errors.New("invalid realm theme")
 	ErrInvalidLogo     = errors.New("invalid realm logo: must be PNG or WebP <= 256 KiB")
-	ErrInvalidSettings = errors.New("invalid realm settings")
-	ErrRealmNotFound   = errors.New("realm not found")
-	ErrRealmConflict   = errors.New("realm version conflict or duplicate slug")
+	ErrInvalidSettings      = errors.New("invalid realm settings")
+	ErrRealmNotFound        = errors.New("realm not found")
+	ErrRealmConflict        = errors.New("realm version conflict or duplicate slug")
+	ErrRealmMustBeDisabled  = errors.New("realm must be disabled before deletion")
+	ErrRealmHasDependencies = errors.New("realm has linked users or clients")
 )
+
+// DependencyError reports active links (users or OIDC clients) that block realm deletion.
+type DependencyError struct {
+	UsersCount   int
+	ClientsCount int
+}
+
+// Error returns a human-readable summary of blocking dependencies.
+func (e *DependencyError) Error() string {
+	return fmt.Sprintf("realm has %d linked user(s) and %d linked client(s)", e.UsersCount, e.ClientsCount)
+}
+
+// Unwrap allows errors.Is(err, ErrRealmHasDependencies) matching.
+func (e *DependencyError) Unwrap() error {
+	return ErrRealmHasDependencies
+}
 
 // Settings holds validated per-realm authentication and security defaults.
 type Settings struct {

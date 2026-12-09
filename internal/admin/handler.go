@@ -19,11 +19,13 @@ import (
 
 // ProblemDetail implements RFC 9457 Problem Details for HTTP APIs.
 type ProblemDetail struct {
-	Type     string `json:"type"`
-	Title    string `json:"title"`
-	Status   int    `json:"status"`
-	Detail   string `json:"detail,omitempty"`
-	Instance string `json:"instance,omitempty"`
+	Type         string `json:"type"`
+	Title        string `json:"title"`
+	Status       int    `json:"status"`
+	Detail       string `json:"detail,omitempty"`
+	Instance     string `json:"instance,omitempty"`
+	UsersCount   *int   `json:"users_count,omitempty"`
+	ClientsCount *int   `json:"clients_count,omitempty"`
 }
 
 // Handler exposes the versioned administrative REST API under /api/v1/admin.
@@ -62,7 +64,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/realms", h.requireAuth(false, h.handleListRealms))
 	mux.Handle("GET /api/v1/admin/realms/{id}", h.requireAuth(false, h.handleGetRealm))
 	mux.Handle("PATCH /api/v1/admin/realms/{id}", h.requireAuth(true, h.handleUpdateRealm))
-	mux.Handle("DELETE /api/v1/admin/realms/{id}", h.requireAuth(true, h.handleDisableRealm))
+	mux.Handle("POST /api/v1/admin/realms/{id}/disable", h.requireAuth(true, h.handleDisableRealm))
+	mux.Handle("DELETE /api/v1/admin/realms/{id}", h.requireAuth(true, h.handleDeleteRealm))
 
 	h.registerIdentityRoutes(mux)
 	h.registerClientRoutes(mux)
@@ -343,6 +346,52 @@ func (h *Handler) handleDisableRealm(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	writeJSON(w, http.StatusOK, disabled)
+}
+
+func (h *Handler) handleDeleteRealm(w http.ResponseWriter, r *http.Request, actor SessionActor) {
+	if err := AuthorizeGlobal(actor); err != nil {
+		h.recordDenied(r, actor, "realm", r.PathValue("id"), "delete_realm")
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required")
+		return
+	}
+	realmID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
+		return
+	}
+	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), nil)
+	if !ok {
+		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
+		return
+	}
+
+	if err := h.realmSvc.Delete(r.Context(), &actor.AdminID, realmID, expectedVersion); err != nil {
+		var depErr *realm.DependencyError
+		switch {
+		case errors.Is(err, realm.ErrRealmNotFound):
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
+		case errors.Is(err, realm.ErrRealmConflict):
+			writeProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
+		case errors.Is(err, realm.ErrRealmMustBeDisabled):
+			writeProblem(w, r, http.StatusConflict, "realm_not_disabled", "Realm must be disabled before permanent deletion")
+		case errors.As(err, &depErr):
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(ProblemDetail{
+				Type:         "https://identra.dev/problems/realm_has_dependencies",
+				Title:        http.StatusText(http.StatusConflict),
+				Status:       http.StatusConflict,
+				Detail:       depErr.Error(),
+				Instance:     r.URL.Path,
+				UsersCount:   &depErr.UsersCount,
+				ClientsCount: &depErr.ClientsCount,
+			})
+		default:
+			writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete realm")
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) recordDenied(r *http.Request, actor SessionActor, resourceType, resourceID, action string) {

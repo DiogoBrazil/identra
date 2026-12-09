@@ -161,6 +161,18 @@ func (s *Service) Disable(ctx context.Context, actorID *uuid.UUID, id uuid.UUID,
 	return s.repo.Disable(ctx, id, expectedVersion, ev)
 }
 
+// Delete permanently removes a disabled realm that has no linked users or clients.
+func (s *Service) Delete(ctx context.Context, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error {
+	ev := audit.Event{
+		EventType:    "realm.deleted",
+		ActorType:    "administrator",
+		ActorID:      actorID,
+		ResourceType: "realm",
+		Outcome:      audit.OutcomeSuccess,
+	}
+	return s.repo.Delete(ctx, id, expectedVersion, ev)
+}
+
 func isZeroSettings(s Settings) bool {
 	return !s.SelfRegistrationEnabled && s.MFAPolicy == "" && s.PasswordMinLength == 0 &&
 		s.SessionTTLSeconds == 0 && s.SessionIdleSeconds == 0 && s.StandardClaims == nil &&
