@@ -81,9 +81,9 @@ When rotating the instance `MASTER_KEY` (32+ bytes encoded in base64 or hex):
 3. Atomically re-encrypts `signing_keys`, `user_credentials` (`type='totp'`), and `administrators.totp_secret_enc` inside a transaction.
 4. Update `MASTER_KEY_FILE` to point to the new key and restart `identra serve`.
 
-## 6. Outbound E-mail (Password Reset)
+## 6. Outbound E-mail (Verification and Password Reset)
 
-Self-service password reset is delivered by e-mail through one SMTP relay configured for the whole instance. With `SMTP_HOST` unset, delivery is disabled and every realm's reset pages answer `404`.
+E-mail verification links and self-service password reset are delivered by e-mail through one SMTP relay configured for the whole instance. With `SMTP_HOST` unset, delivery is disabled and every realm's reset pages answer `404`.
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -94,6 +94,16 @@ Self-service password reset is delivered by e-mail through one SMTP relay config
 | `SMTP_FROM` | — | Required when `SMTP_HOST` is set, e.g. `Identra <no-reply@example.com>`. |
 
 Messages are queued in the encrypted `notification_outbox` and delivered by an in-process worker every 5 seconds. Each job is leased for 2 minutes (several replicas can run safely) and retried with backoff. Administrators then enable recovery per realm in the Admin Console (realm settings → *Recuperação de senha*), choosing the e-mail attribute. Reset links point at `PUBLIC_BASE_URL`, are single use and expire after 15 minutes.
+
+### E-mail verification
+
+Every realm with an e-mail attribute (realm settings → *E-mail e recuperação de senha*) requires users to verify it before signing in. A user with valid credentials but an unverified e-mail sees *Confirme seu e-mail* with a button to request a new link; the message is shown only after the password is proven, so it does not reveal which accounts exist. Realms without an e-mail attribute do not require verification.
+
+- **Self-registration** needs the e-mail attribute and SMTP. The form no longer asks for a password: Identra e-mails a link where the user chooses and confirms the password, which also verifies the e-mail. No session is opened before that.
+- **Created by an administrator**: the *E-mail verificado* switch creates the user already verified. Otherwise Identra e-mails a link (choose a password, or only confirm when the administrator set one) and the user list offers *Reenviar e-mail de confirmação*. Without SMTP the user is created but can sign in only after an administrator marks the e-mail verified.
+- **Changing the address** (administrator or account page) clears the verification and sends a link to the new address. Completing a password reset also verifies the e-mail.
+- Links are single use, expire after 24 hours, are bound to the address they were sent to and retire any earlier link. Opening a link never consumes it (mail scanners prefetch URLs): confirmation always takes a form submission.
+- Users that existed before migration `00009` are marked verified. The `email_verified` claim is released with `email`.
 
 ## 7. Sessions, Logout and Token Revocation
 

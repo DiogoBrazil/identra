@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Mandatory e-mail verification before sign-in for realms with an e-mail attribute (migration `00009` marks existing users verified):
+  - Self-registration no longer asks for a password; the verification link lets the user choose it.
+  - Admin user creation accepts `email_verified` and an optional password; unverified users receive a link automatically. New `POST /api/v1/admin/realms/{id}/users/{user_id}/send-verification`.
+  - Sign-in with an unverified e-mail offers to resend the link. Changing the address clears the verification.
+  - The `email_verified` claim is released with `email`.
 - `IDENTRA_PORT` sets the host port published by Docker Compose and the default `PUBLIC_BASE_URL` inside the container.
 - Configurable token claims (ADR-0008):
   - Realm mapping of OIDC standard claims to schema attributes.
@@ -24,12 +29,16 @@ All notable changes to this project will be documented in this file.
 - `show_on_registration` attribute flag. Required attributes are always shown on registration.
 
 ### Changed
+- Self-registration requires an e-mail attribute and SMTP delivery.
 - RP-Initiated Logout ends only the SSO session identified by the `id_token_hint` `sid` or the browser cookie. It revokes that session's tokens across all clients and clears the cookie.
 - ID tokens include `sid`.
 - Refresh token use extends the session idle timeout, up to its absolute lifetime. Refresh tokens never outlive their session.
 - Password reset is atomic and revokes sessions, refresh tokens and access tokens.
 - Registration keeps the pending OIDC authorization request and returns the user to the application.
 - Publishing a user schema is refused when it would rename an attribute, remove its last login identifier, or remove, make sensitive or retype an attribute referenced by claims or recovery settings.
+
+### Fixed
+- The notification worker could not claim or complete realm-scoped jobs under row-level security, so realm e-mails (password reset) stayed pending (migration `00010`).
 
 ## [1.0.0] - 2026-12-06
 

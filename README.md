@@ -19,6 +19,7 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
   - Dynamic per-realm user profiles validated with compiled JSON Schema Draft 2020-12 (`additionalProperties: false`), NFKC normalization, RE2 patterns, and atomic uniqueness enforcement
   - Argon2id password hashing + constant-time dummy verification
   - TOTP MFA (`last_timestep` anti-replay protection) and single-use SHA-256 recovery codes
+  - Mandatory e-mail verification before sign-in (self-registration sets the password through the verification link; administrators can create users already verified)
   - Self-service password reset by e-mail (instance SMTP, see [docs/OPERATIONS.md](docs/OPERATIONS.md)) via an encrypted transactional outbox with TLS delivery and exponential backoff
 - **Isolated Control Plane**:
   - Separate `administrators` domain completely isolated from realm `users`
@@ -55,7 +56,7 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
 
 `make up` (or `docker compose up -d --build`) builds and starts PostgreSQL, migrations, Mailpit and Identra. Identra is published on `http://localhost:${IDENTRA_PORT}` (default `28080`, set in `.env`); the container's `PUBLIC_BASE_URL`, and with it every OIDC issuer, login URL and e-mail link, follows that port automatically. Set `PUBLIC_BASE_URL_DOCKER` only when Identra is reached through a different URL, such as a reverse proxy. After changing either value, recreate the container with `docker compose up -d identra`.
 
-With `docker compose up`, a Mailpit container catches outgoing e-mail (password reset): `.env.example` points Identra at it, and messages are visible at `http://localhost:8027`. Enable password reset per realm in the Admin Console.
+With `docker compose up`, a Mailpit container catches outgoing e-mail (e-mail verification and password reset): `.env.example` points Identra at it, and messages are visible at `http://localhost:8027`. Enable password reset per realm in the Admin Console.
 
 ## Production Deployment
 

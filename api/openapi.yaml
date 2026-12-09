@@ -374,6 +374,13 @@ paths:
                 password:
                   type: string
                   format: password
+                  description: Optional. Without it the user chooses the password through the verification link.
+                email_verified:
+                  type: boolean
+                  default: false
+                  description: >
+                    Creates the user with the e-mail already verified. Otherwise a verification link is e-mailed when the
+                    realm has an e-mail attribute and the instance has SMTP, and the user can sign in only after using it.
       responses:
         "201":
           description: User created
@@ -384,7 +391,14 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                allOf:
+                  - $ref: "#/components/schemas/User"
+                  - type: object
+                    required: [verification_email_sent]
+                    properties:
+                      verification_email_sent:
+                        type: boolean
+                        description: True when a verification link was e-mailed to the new user.
         "400":
           $ref: "#/components/responses/ProblemError"
         "409":
@@ -420,6 +434,9 @@ paths:
     patch:
       tags: [Users]
       summary: Update user attributes with optimistic concurrency
+      description: >
+        Changing the realm e-mail attribute clears the verification and e-mails a link to the new address, unless the
+        same request sets email_verified=true. A request with only email_verified does not create a new profile version.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -431,13 +448,15 @@ paths:
           application/json:
             schema:
               type: object
-              required: [attributes]
               properties:
                 version:
                   type: integer
                 attributes:
                   type: object
                   additionalProperties: true
+                email_verified:
+                  type: boolean
+                  description: Marks the e-mail verified or unverified.
       responses:
         "200":
           description: User updated
@@ -638,6 +657,38 @@ paths:
                 properties:
                   client_secret:
                     type: string
+
+  /realms/{id}/users/{user_id}/send-verification:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Users]
+      summary: E-mail a new verification link to an unverified user
+      description: >
+        Retires any previous link. The link is valid for 24 hours; it asks the user to choose a password when none
+        is set, otherwise it only confirms the address.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      responses:
+        "202":
+          description: Verification e-mail queued
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "422":
+          $ref: "#/components/responses/ProblemError"
+        "503":
+          $ref: "#/components/responses/ProblemError"
 
   /realms/{id}/users/{user_id}/sessions:
     parameters:
@@ -1221,6 +1272,10 @@ components:
         updated_at:
           type: string
           format: date-time
+        email_verified_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the user verified the realm e-mail attribute; null while unverified.
 
     ClaimMapping:
       type: object
