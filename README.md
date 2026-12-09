@@ -60,7 +60,7 @@ With `docker compose up`, a Mailpit container catches outgoing e-mail (e-mail ve
 
 ## Production Deployment
 
-Use [compose.prod.yml](compose.prod.yml) and [Dockerfile](Dockerfile) with Docker Secrets for database DSNs (`identra_migrator` for `migrate`, `identra_app` for `serve`) and the 32-byte `MASTER_KEY` (`MASTER_KEY_FILE=/run/secrets/identra_master_key`). See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the complete operational runbook and [SECURITY.md](SECURITY.md) for hardening guidelines.
+Use [compose.prod.yml](compose.prod.yml) and [Dockerfile](Dockerfile) with Docker Secrets for database DSNs (`identra_migrator` for `migrate`, `identra_app` for `serve`) and the 32-byte `MASTER_KEY` (`MASTER_KEY_FILE=/run/secrets/identra_master_key`). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the Hexagonal Architecture reference, [docs/OPERATIONS.md](docs/OPERATIONS.md) for the complete operational runbook, and [SECURITY.md](SECURITY.md) for hardening guidelines.
 
 ## CLI Subcommands
 
