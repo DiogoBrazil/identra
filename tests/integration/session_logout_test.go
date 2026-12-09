@@ -19,15 +19,22 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	zitadel "github.com/zitadel/oidc/v3/pkg/oidc"
 
-	"github.com/DiogoBrazil/identra/internal/admin"
-	"github.com/DiogoBrazil/identra/internal/audit"
-	"github.com/DiogoBrazil/identra/internal/auth"
-	"github.com/DiogoBrazil/identra/internal/client"
-	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/identity"
-	"github.com/DiogoBrazil/identra/internal/oidc"
-	"github.com/DiogoBrazil/identra/internal/platform/database"
-	"github.com/DiogoBrazil/identra/internal/realm"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
+	inboundoidc "github.com/DiogoBrazil/identra/internal/adapters/inbound/oidc"
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	clientusecase "github.com/DiogoBrazil/identra/internal/application/usecase/client"
+	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
+	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
 const (
@@ -36,20 +43,20 @@ const (
 	lifecycleVerifier   = "lifecycle-verifier-with-enough-entropy-0123456789abcdef"
 )
 
-type multiRealmLookup map[string]realm.Realm
+type multiRealmLookup map[string]realmentity.Realm
 
-func (m multiRealmLookup) GetActiveBySlug(_ context.Context, slug string) (oidc.RealmInfo, error) {
+func (m multiRealmLookup) GetActiveBySlug(_ context.Context, slug string) (oidcentity.RealmInfo, error) {
 	rl, ok := m[slug]
 	if !ok {
-		return oidc.RealmInfo{}, realm.ErrRealmNotFound
+		return oidcentity.RealmInfo{}, realmentity.ErrRealmNotFound
 	}
-	return oidc.RealmInfo{ID: rl.ID, Slug: rl.Slug}, nil
+	return oidcentity.RealmInfo{ID: rl.ID, Slug: rl.Slug}, nil
 }
 
 // lifecycleRealm is one realm with a published schema, a user and a registered public client.
 type lifecycleRealm struct {
-	realm  realm.Realm
-	client client.Client
+	realm  realmentity.Realm
+	client cliententity.Client
 	userID uuid.UUID
 }
 
@@ -57,17 +64,17 @@ type lifecycleFixture struct {
 	t        *testing.T
 	ctx      context.Context
 	pool     *pgxpool.Pool
-	repo     *oidc.PostgresRepository
-	handler  *oidc.MultiRealmHandler
+	repo     *postgres.OIDCRepository
+	handler  *inboundoidc.MultiRealmHandler
 	realms   map[string]*lifecycleRealm
 	observer func(realmID uuid.UUID) *pgx.Conn
 
-	realmSvc    *realm.Service
-	clientSvc   *client.Service
-	identitySvc *identity.Service
+	realmSvc    *realmusecase.Service
+	clientSvc   *clientusecase.Service
+	identitySvc *identityusecase.Service
 }
 
-func newLifecycleFixture(t *testing.T, clientSettings client.Settings, realmSettings realm.Settings, slugs ...string) *lifecycleFixture {
+func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, realmSettings realmentity.Settings, slugs ...string) *lifecycleFixture {
 	t.Helper()
 	appDSN := os.Getenv("IDENTRA_TEST_DATABASE_URL")
 	migratorDSN := os.Getenv("IDENTRA_TEST_MIGRATOR_DATABASE_URL")
@@ -85,28 +92,38 @@ func newLifecycleFixture(t *testing.T, clientSettings client.Settings, realmSett
 	}
 	t.Cleanup(pool.Close)
 	masterKey := []byte("0123456789abcdef0123456789abcdef")
-	cipher, err := crypto.NewEnvelopeCipher(masterKey)
+	txManager := postgres.NewTxManager(pool)
+	cipher, err := cryptoadapter.NewEnvelopeCipher(masterKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := audit.NewService(audit.NewPostgresRepository(pool))
-	realms := realm.NewService(realm.NewPostgresRepository(pool, events), cipher)
-	clients := client.NewService(client.NewPostgresRepository(pool, events))
-	hasher := crypto.NewPasswordHasher(crypto.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
-	identities := identity.NewService(identity.NewPostgresRepository(pool, events), hasher, masterKey)
+	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
+	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
+	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
+	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events)
+	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
+	identities := identityusecase.NewService(
+		postgres.NewIdentityRepository(pool),
+		hasher,
+		indexHasher,
+		txManager,
+		events,
+		identityusecase.SchemaReferenceGuard(realms, clients),
+	)
 
 	f := &lifecycleFixture{t: t, ctx: ctx, pool: pool, realms: map[string]*lifecycleRealm{}, realmSvc: realms, clientSvc: clients, identitySvc: identities}
 	lookup := multiRealmLookup{}
 	for _, prefix := range slugs {
-		rl, err := realms.Create(ctx, nil, realm.CreateParams{Slug: prefix + "-" + uuid.NewString()[:8], DisplayName: "Lifecycle " + prefix})
+		rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: prefix + "-" + uuid.NewString()[:8], DisplayName: "Lifecycle " + prefix})
 		if err != nil {
 			t.Fatal(err)
 		}
-		draft, err := identities.CreateSchemaDraft(ctx, rl.ID, nil, identity.SchemaDefinition{Attributes: []identity.AttributeDefinition{
-			{Name: "email", Label: "E-mail", Type: identity.TypeEmail, Required: true, Unique: true, LoginIdentifier: true},
-			{Name: "full_name", Label: "Nome", Type: identity.TypeString},
-			{Name: "department", Label: "Departamento", Type: identity.TypeString},
-			{Name: "tax_id", Label: "CPF", Type: identity.TypeCPF, Sensitive: true},
+		draft, err := identities.CreateSchemaDraft(ctx, rl.ID, nil, identityentity.SchemaDefinition{Attributes: []identityentity.AttributeDefinition{
+			{Name: "email", Label: "E-mail", Type: identityentity.TypeEmail, Required: true, Unique: true, LoginIdentifier: true},
+			{Name: "full_name", Label: "Nome", Type: identityentity.TypeString},
+			{Name: "department", Label: "Departamento", Type: identityentity.TypeString},
+			{Name: "tax_id", Label: "CPF", Type: identityentity.TypeCPF, Sensitive: true},
 		}})
 		if err != nil {
 			t.Fatal(err)
@@ -117,7 +134,7 @@ func newLifecycleFixture(t *testing.T, clientSettings client.Settings, realmSett
 		rs := realmSettings
 		rs.MFAPolicy = "optional"
 		version := rl.Version
-		rl, err = realms.Update(ctx, nil, realm.UpdateParams{ID: rl.ID, ExpectedVersion: version, Settings: &rs})
+		rl, err = realms.Update(ctx, nil, outbound.RealmUpdateParams{ID: rl.ID, ExpectedVersion: version, Settings: &rs})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,8 +145,8 @@ func newLifecycleFixture(t *testing.T, clientSettings client.Settings, realmSett
 			t.Fatal(err)
 		}
 		cs := clientSettings
-		registered, err := clients.Create(ctx, rl.ID, nil, client.CreateParams{
-			ClientID: "lifecycle-app", Name: "Lifecycle App", ClientType: client.TypePublic,
+		registered, err := clients.Create(ctx, rl.ID, nil, inbound.CreateClientParams{
+			ClientID: "lifecycle-app", Name: "Lifecycle App", ClientType: cliententity.TypePublic,
 			RedirectURIs: []string{lifecycleRedirect}, PostLogoutRedirectURIs: []string{lifecyclePostLogout},
 			AllowedScopes: []string{"openid", "profile", "email", "offline_access", "org"},
 			Settings:      &cs,
@@ -140,9 +157,14 @@ func newLifecycleFixture(t *testing.T, clientSettings client.Settings, realmSett
 		f.realms[prefix] = &lifecycleRealm{realm: rl, client: registered.Client, userID: user.ID}
 		lookup[rl.Slug] = rl
 	}
-	f.repo = oidc.NewPostgresRepository(pool, cipher, clients, events, nil)
-	f.handler, err = oidc.NewMultiRealmHandler(oidc.ProviderConfig{
-		PublicBaseURL: "https://sso.example.test", Lookup: lookup, Repository: f.repo,
+	f.repo = postgres.NewOIDCRepository(postgres.OIDCRepositoryDeps{
+		Pool:    pool,
+		KeyGen:  keyGen,
+		Clients: clients,
+		Audit:   events,
+	})
+	f.handler, err = inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
+		PublicBaseURL: "https://sso.example.test", Lookup: lookup, Repository: f.repo, Tx: txManager,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +191,7 @@ func (f *lifecycleFixture) newSession(lr *lifecycleRealm, absolute, idle time.Du
 		_, err := tx.Exec(f.ctx, `
 			INSERT INTO user_sessions (id, realm_id, user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
 			VALUES ($1, $2, $3, $4, $5, NOW() + $6::interval, NOW() + $7::interval)`,
-			sessionID, lr.realm.ID, lr.userID, auth.HashSessionToken(raw), []byte(uuid.NewString()),
+			sessionID, lr.realm.ID, lr.userID, authentity.HashSessionToken(raw), []byte(uuid.NewString()),
 			absolute.String(), idle.String())
 		return err
 	}); err != nil {
@@ -194,7 +216,7 @@ func (f *lifecycleFixture) issueTokens(lr *lifecycleRealm, sessionID uuid.UUID, 
 	}); err != nil {
 		f.t.Fatal(err)
 	}
-	session := auth.Session{ID: sessionID, RealmID: lr.realm.ID, UserID: lr.userID}
+	session := authentity.Session{ID: sessionID, RealmID: lr.realm.ID, UserID: lr.userID}
 	if err := f.repo.CompleteAuthRequest(f.ctx, lr.realm.ID, requestID.String(), session, true); err != nil {
 		f.t.Fatal(err)
 	}
@@ -227,7 +249,7 @@ func (f *lifecycleFixture) get(lr *lifecycleRealm, pathAndQuery, bearer, cookie 
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	if cookie != "" {
-		req.AddCookie(&http.Cookie{Name: auth.UserSessionCookieName, Value: cookie})
+		req.AddCookie(&http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: cookie})
 	}
 	rec := httptest.NewRecorder()
 	f.handler.ServeHTTP(rec, req)
@@ -270,7 +292,7 @@ func sessionGrantState(t *testing.T, ctx context.Context, conn *pgx.Conn, sessio
 }
 
 func TestPostgreSQL19LogoutEndsOnlyTheHintedSessionAndItsTokens(t *testing.T) {
-	f := newLifecycleFixture(t, client.DefaultSettings(), realm.DefaultSettings(), "logout-a", "logout-b")
+	f := newLifecycleFixture(t, cliententity.DefaultSettings(), realmentity.DefaultSettings(), "logout-a", "logout-b")
 	a, b := f.realms["logout-a"], f.realms["logout-b"]
 	observer := f.observer(a.realm.ID)
 
@@ -323,7 +345,7 @@ func TestPostgreSQL19LogoutEndsOnlyTheHintedSessionAndItsTokens(t *testing.T) {
 	}
 	cleared := false
 	for _, c := range res.Result().Cookies() {
-		if c.Name == auth.UserSessionCookieName && c.MaxAge < 0 {
+		if c.Name == sessioncookie.UserSessionCookieName && c.MaxAge < 0 {
 			cleared = true
 		}
 	}
@@ -333,7 +355,7 @@ func TestPostgreSQL19LogoutEndsOnlyTheHintedSessionAndItsTokens(t *testing.T) {
 }
 
 func TestPostgreSQL19RefreshExtendsIdleAndNeverOutlivesSession(t *testing.T) {
-	f := newLifecycleFixture(t, client.DefaultSettings(), realm.DefaultSettings(), "refresh")
+	f := newLifecycleFixture(t, cliententity.DefaultSettings(), realmentity.DefaultSettings(), "refresh")
 	lr := f.realms["refresh"]
 	observer := f.observer(lr.realm.ID)
 
@@ -387,7 +409,7 @@ func (f *lifecycleFixture) issueTokensExpectFailure(lr *lifecycleRealm, sessionI
 	}); err != nil {
 		f.t.Fatal(err)
 	}
-	session := auth.Session{ID: sessionID, RealmID: lr.realm.ID, UserID: lr.userID}
+	session := authentity.Session{ID: sessionID, RealmID: lr.realm.ID, UserID: lr.userID}
 	if err := f.repo.CompleteAuthRequest(f.ctx, lr.realm.ID, requestID.String(), session, true); err != nil {
 		return false
 	}
@@ -395,14 +417,14 @@ func (f *lifecycleFixture) issueTokensExpectFailure(lr *lifecycleRealm, sessionI
 }
 
 func TestPostgreSQL19ClaimsFollowRealmAndClientConfiguration(t *testing.T) {
-	settings := client.DefaultSettings()
+	settings := cliententity.DefaultSettings()
 	settings.StandardClaimsInAccessToken = true
-	settings.ClaimMappings = []client.ClaimMapping{
-		{SourceAttribute: "department", TargetClaim: "dept", RequiredScope: "org", Destinations: []string{client.DestinationAccessToken}},
-		{SourceAttribute: "department", TargetClaim: "team", RequiredScope: "org", Destinations: []string{client.DestinationUserInfo}},
-		{SourceAttribute: "tax_id", TargetClaim: "tax", RequiredScope: "org", Destinations: []string{client.DestinationAccessToken, client.DestinationUserInfo}},
+	settings.ClaimMappings = []cliententity.ClaimMapping{
+		{SourceAttribute: "department", TargetClaim: "dept", RequiredScope: "org", Destinations: []string{cliententity.DestinationAccessToken}},
+		{SourceAttribute: "department", TargetClaim: "team", RequiredScope: "org", Destinations: []string{cliententity.DestinationUserInfo}},
+		{SourceAttribute: "tax_id", TargetClaim: "tax", RequiredScope: "org", Destinations: []string{cliententity.DestinationAccessToken, cliententity.DestinationUserInfo}},
 	}
-	rs := realm.DefaultSettings()
+	rs := realmentity.DefaultSettings()
 	rs.StandardClaims = map[string]string{"email": "email", "name": "full_name"}
 	f := newLifecycleFixture(t, settings, rs, "claims")
 	lr := f.realms["claims"]
@@ -440,9 +462,9 @@ func TestPostgreSQL19ClaimsFollowRealmAndClientConfiguration(t *testing.T) {
 }
 
 func TestPostgreSQL19OpaqueAccessTokensAreRevokedImmediately(t *testing.T) {
-	settings := client.DefaultSettings()
-	settings.AccessTokenFormat = client.AccessTokenFormatOpaque
-	f := newLifecycleFixture(t, settings, realm.DefaultSettings(), "opaque")
+	settings := cliententity.DefaultSettings()
+	settings.AccessTokenFormat = cliententity.AccessTokenFormatOpaque
+	f := newLifecycleFixture(t, settings, realmentity.DefaultSettings(), "opaque")
 	lr := f.realms["opaque"]
 
 	sessionID, cookie := f.newSession(lr, time.Hour, 30*time.Minute)
@@ -462,28 +484,24 @@ func TestPostgreSQL19OpaqueAccessTokensAreRevokedImmediately(t *testing.T) {
 }
 
 func TestPostgreSQL19PasswordResetIsAtomicAndSingleUse(t *testing.T) {
-	f := newLifecycleFixture(t, client.DefaultSettings(), realm.DefaultSettings(), "reset")
+	f := newLifecycleFixture(t, cliententity.DefaultSettings(), realmentity.DefaultSettings(), "reset")
 	lr := f.realms["reset"]
 	observer := f.observer(lr.realm.ID)
-	events := audit.NewService(audit.NewPostgresRepository(f.pool))
-	tokens := auth.NewPostgresActionTokenRepository(f.pool, events)
+	tokens := postgres.NewActionTokenRepository(f.pool)
 
 	sessionID, _ := f.newSession(lr, time.Hour, 30*time.Minute)
 	issued := f.issueTokens(lr, sessionID, "openid", "offline_access")
 
 	raw := "reset-" + uuid.NewString()
-	hash := auth.HashSessionToken(raw) // same SHA-256 lookup hash as action tokens
-	if err := tokens.CreateActionToken(f.ctx, lr.realm.ID, lr.userID, auth.PurposePasswordReset, nil, "", hash, time.Now().Add(15*time.Minute), audit.Event{
-		EventType: "auth.recovery.password_reset.issued", ActorType: "user", ResourceType: "action_token", Outcome: audit.OutcomeSuccess,
-	}); err != nil {
+	hash := authentity.HashSessionToken(raw) // same SHA-256 lookup hash as action tokens
+	if err := tokens.CreateActionToken(f.ctx, lr.realm.ID, lr.userID, authentity.PurposePasswordReset, nil, "", hash, time.Now().Add(15*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	ev := audit.Event{EventType: "auth.recovery.password_reset.completed", ActorType: "user", ResourceType: "user", Outcome: audit.OutcomeSuccess}
-	userID, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, hash, "$argon2id$synthetic", ev)
+	userID, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, hash, "$argon2id$synthetic")
 	if err != nil || userID != lr.userID {
 		t.Fatalf("ResetPassword: user=%s err=%v", userID, err)
 	}
-	if _, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, hash, "$argon2id$other", ev); err == nil {
+	if _, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, hash, "$argon2id$other"); err == nil {
 		t.Fatal("reset token accepted twice")
 	}
 	if active, at, rt, fam := sessionGrantState(t, f.ctx, observer, sessionID); active || at != 0 || rt != 0 || fam != 0 {
@@ -499,22 +517,21 @@ func TestPostgreSQL19PasswordResetIsAtomicAndSingleUse(t *testing.T) {
 }
 
 func TestPostgreSQL19SchemaPublishProtectsClaimAndRecoveryReferences(t *testing.T) {
-	settings := client.DefaultSettings()
-	settings.ClaimMappings = []client.ClaimMapping{{SourceAttribute: "department", TargetClaim: "dept", RequiredScope: "org"}}
-	rs := realm.DefaultSettings()
+	settings := cliententity.DefaultSettings()
+	settings.ClaimMappings = []cliententity.ClaimMapping{{SourceAttribute: "department", TargetClaim: "dept", RequiredScope: "org"}}
+	rs := realmentity.DefaultSettings()
 	rs.StandardClaims = map[string]string{"name": "full_name"}
 	rs.PasswordResetEnabled = true
 	rs.RecoveryEmailAttribute = "email"
 	f := newLifecycleFixture(t, settings, rs, "guard")
 	lr := f.realms["guard"]
-	f.identitySvc.SetPublishGuard(admin.SchemaReferenceGuard(f.realmSvc, f.clientSvc))
 
 	current, err := f.identitySvc.GetPublishedSchema(f.ctx, lr.realm.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish := func(mutate func(*identity.SchemaDefinition)) error {
-		def := identity.SchemaDefinition{Attributes: append([]identity.AttributeDefinition(nil), current.Definition.Attributes...)}
+	publish := func(mutate func(*identityentity.SchemaDefinition)) error {
+		def := identityentity.SchemaDefinition{Attributes: append([]identityentity.AttributeDefinition(nil), current.Definition.Attributes...)}
 		mutate(&def)
 		draft, err := f.identitySvc.CreateSchemaDraft(f.ctx, lr.realm.ID, nil, def)
 		if err != nil {
@@ -523,7 +540,7 @@ func TestPostgreSQL19SchemaPublishProtectsClaimAndRecoveryReferences(t *testing.
 		_, _, err = f.identitySvc.PublishSchema(f.ctx, lr.realm.ID, nil, draft.VersionNumber)
 		return err
 	}
-	attrIndex := func(def *identity.SchemaDefinition, name string) int {
+	attrIndex := func(def *identityentity.SchemaDefinition, name string) int {
 		for i, a := range def.Attributes {
 			if a.Name == name {
 				return i
@@ -533,21 +550,21 @@ func TestPostgreSQL19SchemaPublishProtectsClaimAndRecoveryReferences(t *testing.
 		return -1
 	}
 
-	for name, mutate := range map[string]func(*identity.SchemaDefinition){
-		"realm claim attribute made sensitive": func(d *identity.SchemaDefinition) { d.Attributes[attrIndex(d, "full_name")].Sensitive = true },
-		"client mapping attribute removed": func(d *identity.SchemaDefinition) {
+	for name, mutate := range map[string]func(*identityentity.SchemaDefinition){
+		"realm claim attribute made sensitive": func(d *identityentity.SchemaDefinition) { d.Attributes[attrIndex(d, "full_name")].Sensitive = true },
+		"client mapping attribute removed": func(d *identityentity.SchemaDefinition) {
 			i := attrIndex(d, "department")
 			d.Attributes = append(d.Attributes[:i], d.Attributes[i+1:]...)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := publish(mutate); !errors.Is(err, identity.ErrIncompatibleSchemaChange) {
+			if err := publish(mutate); !errors.Is(err, identityentity.ErrIncompatibleSchemaChange) {
 				t.Fatalf("expected the publish guard to refuse the schema, got %v", err)
 			}
 		})
 	}
-	if err := publish(func(d *identity.SchemaDefinition) {
-		d.Attributes = append(d.Attributes, identity.AttributeDefinition{Name: "nickname", Label: "Apelido", Type: identity.TypeString})
+	if err := publish(func(d *identityentity.SchemaDefinition) {
+		d.Attributes = append(d.Attributes, identityentity.AttributeDefinition{Name: "nickname", Label: "Apelido", Type: identityentity.TypeString})
 	}); err != nil {
 		t.Fatalf("an unrelated additive change must publish: %v", err)
 	}

@@ -7,10 +7,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/DiogoBrazil/identra/internal/audit"
-	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/oidc"
-	"github.com/DiogoBrazil/identra/internal/platform/database"
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
 func TestPostgreSQL19SigningRotationSerializesAndJWKSExpires(t *testing.T) {
@@ -24,21 +24,22 @@ func TestPostgreSQL19SigningRotationSerializesAndJWKSExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	cipher, err := crypto.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	cipher, err := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := crypto.NewPostgresKeyStoreRepository(pool, nil)
-	storage := oidc.NewPostgresRepository(pool, cipher, nil, nil, nil)
+	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
+	keys := postgres.NewKeyStoreRepository(pool)
+	storage := postgres.NewOIDCRepository(postgres.OIDCRepositoryDeps{Pool: pool, KeyGen: keyGen})
 	start, done := make(chan struct{}), make(chan error, 2)
 	for range 2 {
-		key, err := crypto.GenerateES256Key(cipher, realmID.String())
+		key, err := keyGen.GenerateES256Key(realmID.String())
 		if err != nil {
 			t.Fatal(err)
 		}
 		go func() {
 			<-start
-			_, err := keys.RotateRealmKey(ctx, realmID, *key, crypto.RotationPeriodic, time.Hour, audit.Event{})
+			_, err := keys.RotateRealmKey(ctx, realmID, *key, keyentity.RotationPeriodic, time.Hour)
 			done <- err
 		}()
 	}

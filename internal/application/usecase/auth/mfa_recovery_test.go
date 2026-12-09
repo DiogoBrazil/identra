@@ -1,0 +1,309 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
+
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
+)
+
+type memMFARepo struct {
+	mu       sync.Mutex
+	secrets  map[string]string
+	metas    map[string]authentity.TOTPMetadata
+	recovery map[string][]string
+}
+
+func newMemMFARepo() *memMFARepo {
+	return &memMFARepo{
+		secrets:  make(map[string]string),
+		metas:    make(map[string]authentity.TOTPMetadata),
+		recovery: make(map[string][]string),
+	}
+}
+
+func keyRU(realmID, userID uuid.UUID) string {
+	return realmID.String() + ":" + userID.String()
+}
+
+func (m *memMFARepo) SavePendingTOTP(_ context.Context, realmID, userID uuid.UUID, secretEncB64 string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	m.secrets[k] = secretEncB64
+	m.metas[k] = authentity.TOTPMetadata{}
+	return nil
+}
+
+func (m *memMFARepo) GetTOTPForUpdate(_ context.Context, realmID, userID uuid.UUID, fn func(string, authentity.TOTPMetadata) (*authentity.TOTPMetadata, error)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	sec, ok := m.secrets[k]
+	if !ok {
+		return authentity.ErrMFANotConfigured
+	}
+	next, err := fn(sec, m.metas[k])
+	if err != nil {
+		return err
+	}
+	if next != nil {
+		m.metas[k] = *next
+	}
+	return nil
+}
+
+func (m *memMFARepo) ActivateTOTPAndSaveRecoveryCodes(_ context.Context, realmID, userID uuid.UUID, meta authentity.TOTPMetadata, codeHashes []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	m.metas[k] = meta
+	m.recovery[k] = slices.Clone(codeHashes)
+	return nil
+}
+
+func (m *memMFARepo) ConsumeRecoveryCode(_ context.Context, realmID, userID uuid.UUID, codeHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	list := m.recovery[k]
+	for i, h := range list {
+		if h == codeHash {
+			m.recovery[k] = append(list[:i], list[i+1:]...)
+			return nil
+		}
+	}
+	return authentity.ErrInvalidRecovery
+}
+
+func (m *memMFARepo) GetTOTPStatus(_ context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	if _, ok := m.secrets[k]; !ok {
+		return authentity.TOTPStatus{}, nil
+	}
+	meta := m.metas[k]
+	return authentity.TOTPStatus{
+		Enabled:                meta.Enabled,
+		Pending:                !meta.Enabled,
+		RemainingRecoveryCodes: len(m.recovery[k]),
+	}, nil
+}
+
+func (m *memMFARepo) GetPendingTOTPSecret(_ context.Context, realmID, userID uuid.UUID) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	sec, ok := m.secrets[k]
+	if !ok || m.metas[k].Enabled {
+		return "", authentity.ErrMFANotConfigured
+	}
+	return sec, nil
+}
+
+func (m *memMFARepo) DisableTOTP(_ context.Context, realmID, userID uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := keyRU(realmID, userID)
+	delete(m.secrets, k)
+	delete(m.metas, k)
+	delete(m.recovery, k)
+	return nil
+}
+
+type memActionToken struct {
+	userID     uuid.UUID
+	purpose    string
+	expiresAt  time.Time
+	consumedAt *time.Time
+}
+
+type memActionTokenRepo struct {
+	mu      sync.Mutex
+	tokens  map[string]memActionToken
+	onReset func(realmID, userID uuid.UUID, newHash string)
+}
+
+func newMemActionTokenRepo() *memActionTokenRepo {
+	return &memActionTokenRepo{tokens: make(map[string]memActionToken)}
+}
+
+func (m *memActionTokenRepo) CreateActionToken(_ context.Context, realmID, userID uuid.UUID, purpose string, _ *uuid.UUID, _ string, tokenHash []byte, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tokens[realmID.String()+":"+string(tokenHash)] = memActionToken{
+		userID:    userID,
+		purpose:   purpose,
+		expiresAt: expiresAt,
+	}
+	return nil
+}
+
+func (m *memActionTokenRepo) ConsumeActionToken(_ context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (uuid.UUID, *uuid.UUID, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := realmID.String() + ":" + string(tokenHash)
+	tok, ok := m.tokens[k]
+	if !ok || tok.purpose != purpose || tok.consumedAt != nil || time.Now().UTC().After(tok.expiresAt) {
+		return uuid.Nil, nil, "", authentity.ErrActionTokenInvalid
+	}
+	now := time.Now().UTC()
+	tok.consumedAt = &now
+	m.tokens[k] = tok
+	return tok.userID, nil, "", nil
+}
+
+func (m *memActionTokenRepo) ActionTokenValid(_ context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tok, ok := m.tokens[realmID.String()+":"+string(tokenHash)]
+	return ok && tok.purpose == purpose && tok.consumedAt == nil && time.Now().UTC().Before(tok.expiresAt), nil
+}
+
+func (m *memActionTokenRepo) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash string) (uuid.UUID, []authentity.LogoutTarget, error) {
+	userID, _, _, err := m.ConsumeActionToken(ctx, realmID, authentity.PurposePasswordReset, tokenHash)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	m.mu.Lock()
+	for k, tok := range m.tokens {
+		if tok.userID == userID && tok.purpose == authentity.PurposePasswordReset && tok.consumedAt == nil {
+			now := time.Now().UTC()
+			tok.consumedAt = &now
+			m.tokens[k] = tok
+		}
+	}
+	m.mu.Unlock()
+	if m.onReset != nil {
+		m.onReset(realmID, userID, newHash)
+	}
+	return userID, nil, nil
+}
+
+type captureNotifier struct {
+	mu    sync.Mutex
+	sent  []string
+	links []string
+}
+
+func (c *captureNotifier) EnqueuePasswordReset(_ context.Context, _ uuid.UUID, recipient, link, _, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent = append(c.sent, recipient)
+	c.links = append(c.links, link)
+	return nil
+}
+
+func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
+	ctx := context.Background()
+	authSvc, _, _, _, rl := setupAuthTestService(t, true)
+	cipher, _ := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	totpProvider := cryptoadapter.NewOTPProvider()
+	auditSvc := auditusecase.NewService(&fakes.AuditRepository{})
+
+	mfaRepo := newMemMFARepo()
+	mfaSvc := NewMFAService(mfaRepo, cipher, totpProvider, nil, auditSvc)
+	fixedNow := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+	mfaSvc.now = func() time.Time { return fixedNow }
+
+	reg := seedUserSession(t, authSvc, rl, map[string]any{"name": "MFA User", "email": "mfa@example.com"}, "mfa-strong-password-15")
+
+	// 1. Enroll & Confirm TOTP
+	enrollment, err := mfaSvc.EnrollTOTP(ctx, rl, reg.User.ID, "mfa@example.com")
+	if err != nil || enrollment.Secret == "" {
+		t.Fatalf("EnrollTOTP: %v", err)
+	}
+	code1, err := totp.GenerateCode(enrollment.Secret, fixedNow)
+	if err != nil {
+		t.Fatalf("totp.GenerateCode: %v", err)
+	}
+	recoveryCodes, err := mfaSvc.ConfirmTOTP(ctx, rl, reg.User.ID, code1)
+	if err != nil || len(recoveryCodes) != 10 {
+		t.Fatalf("ConfirmTOTP: len=%d err=%v", len(recoveryCodes), err)
+	}
+
+	// Same timestep replay rejected immediately
+	if err := mfaSvc.VerifyTOTP(ctx, rl.ID, reg.User.ID, code1); !errors.Is(err, authentity.ErrMFACodeReused) {
+		t.Fatalf("expected ErrMFACodeReused on same-timestep replay, got %v", err)
+	}
+
+	// Next timestep succeeds once and rejects replay
+	fixedNow = fixedNow.Add(30 * time.Second)
+	code2, _ := totp.GenerateCode(enrollment.Secret, fixedNow)
+	if err := mfaSvc.VerifyTOTP(ctx, rl.ID, reg.User.ID, code2); err != nil {
+		t.Fatalf("expected VerifyTOTP on next step to succeed, got %v", err)
+	}
+	if err := mfaSvc.VerifyTOTP(ctx, rl.ID, reg.User.ID, code2); !errors.Is(err, authentity.ErrMFACodeReused) {
+		t.Fatalf("expected ErrMFACodeReused on replay, got %v", err)
+	}
+
+	// 2. Single-use recovery code
+	if err := mfaSvc.ConsumeRecoveryCode(ctx, rl.ID, reg.User.ID, recoveryCodes[0]); err != nil {
+		t.Fatalf("ConsumeRecoveryCode: %v", err)
+	}
+	if err := mfaSvc.ConsumeRecoveryCode(ctx, rl.ID, reg.User.ID, recoveryCodes[0]); !errors.Is(err, authentity.ErrInvalidRecovery) {
+		t.Fatalf("expected ErrInvalidRecovery on recovery code reuse, got %v", err)
+	}
+
+	// 3. Self-service password reset by e-mail: anti-enumeration, single use, sessions revoked.
+	tokRepo := newMemActionTokenRepo()
+	memRepo := authSvc.repo.(*memAuthRepo)
+	tokRepo.onReset = func(realmID, userID uuid.UUID, newHash string) {
+		_ = memRepo.UpdatePasswordCredential(ctx, realmID, userID, newHash)
+		_, _ = memRepo.RevokeAllUserSessions(ctx, realmID, userID)
+	}
+	notifier := &captureNotifier{}
+	recSvc := NewRecoveryService(RecoveryDeps{
+		Tokens:     tokRepo,
+		Identity:   authSvc.identity,
+		Hasher:     authSvc.hasher,
+		Notifier:   notifier,
+		PublicBase: "https://id.example.test/",
+	})
+
+	if err := recSvc.RequestPasswordReset(ctx, rl, "mfa@example.com", "10.0.0.1", ""); !errors.Is(err, authentity.ErrRecoveryUnavailable) {
+		t.Fatalf("expected ErrRecoveryUnavailable while the realm has not enabled reset, got %v", err)
+	}
+	rl.Settings.PasswordResetEnabled = true
+	rl.Settings.RecoveryEmailAttribute = "email"
+
+	if err := recSvc.RequestPasswordReset(ctx, rl, "nobody@example.com", "10.0.0.1", ""); err != nil || len(notifier.sent) != 0 {
+		t.Fatalf("unknown identifiers must succeed silently without e-mail: err=%v sent=%d", err, len(notifier.sent))
+	}
+	if err := recSvc.RequestPasswordReset(ctx, rl, "mfa@example.com", "10.0.0.1", "auth-req-1"); err != nil || len(notifier.sent) != 1 {
+		t.Fatalf("RequestPasswordReset: err=%v sent=%d", err, len(notifier.sent))
+	}
+	link, err := url.Parse(notifier.links[0])
+	if err != nil || link.Host != "id.example.test" || link.Path != "/realms/acme/reset-password" || link.Query().Get("authRequestID") != "auth-req-1" {
+		t.Fatalf("unexpected reset link %q", notifier.links[0])
+	}
+	rawReset := link.Query().Get("token")
+
+	if err := recSvc.CompletePasswordReset(ctx, rl, rawReset, "short"); !errors.Is(err, authentity.ErrWeakPassword) {
+		t.Fatalf("expected ErrWeakPassword, got %v", err)
+	}
+	if err := recSvc.CompletePasswordReset(ctx, rl, rawReset, "brand-new-strong-password-15"); err != nil {
+		t.Fatalf("CompletePasswordReset: %v", err)
+	}
+	if err := recSvc.CompletePasswordReset(ctx, rl, rawReset, "another-strong-password-15"); !errors.Is(err, authentity.ErrActionTokenInvalid) {
+		t.Fatalf("expected ErrActionTokenInvalid on reset token reuse, got %v", err)
+	}
+	if _, _, err := authSvc.ValidateSession(ctx, rl, reg.RawSessionToken); !errors.Is(err, authentity.ErrSessionInvalid) {
+		t.Fatalf("expected SSO session revoked after password reset, got %v", err)
+	}
+	if _, err := authSvc.AuthenticatePassword(ctx, rl, "mfa@example.com", "brand-new-strong-password-15", "10.0.0.2", "ua"); err != nil {
+		t.Fatalf("expected login with the new password, got %v", err)
+	}
+}

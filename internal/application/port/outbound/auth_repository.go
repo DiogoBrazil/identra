@@ -1,0 +1,51 @@
+package outbound
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+)
+
+// AuthRepository defines realm-isolated persistence for user credentials and SSO sessions.
+type AuthRepository interface {
+	GetPasswordCredential(ctx context.Context, realmID, userID uuid.UUID) (string, error)
+	UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, newHash string) error
+	CreateSession(ctx context.Context, realmID uuid.UUID, session authentity.Session, verifiedHash, rehash string) error
+	GetSessionByTokenHash(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (authentity.Session, identityentity.User, error)
+	TouchSession(ctx context.Context, realmID, sessionID uuid.UUID, newIdleExpiry time.Time) error
+	ListUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]authentity.Session, error)
+	RevokeSession(ctx context.Context, realmID, sessionID, userID uuid.UUID) ([]authentity.LogoutTarget, error)
+	ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string) ([]authentity.LogoutTarget, error)
+	RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]authentity.LogoutTarget, error)
+}
+
+// MFARepository defines realm-isolated persistence for TOTP credentials and recovery codes.
+type MFARepository interface {
+	SavePendingTOTP(ctx context.Context, realmID, userID uuid.UUID, secretEncB64 string) error
+	GetTOTPForUpdate(ctx context.Context, realmID, userID uuid.UUID, fn func(secretEncB64 string, meta authentity.TOTPMetadata) (newMeta *authentity.TOTPMetadata, err error)) error
+	ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, meta authentity.TOTPMetadata, codeHashes []string) error
+	ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, codeHash string) error
+	GetTOTPStatus(ctx context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error)
+	GetPendingTOTPSecret(ctx context.Context, realmID, userID uuid.UUID) (string, error)
+	DisableTOTP(ctx context.Context, realmID, userID uuid.UUID) error
+}
+
+// ActionTokenRepository persists single-use action tokens for password resets.
+type ActionTokenRepository interface {
+	CreateActionToken(ctx context.Context, realmID, userID uuid.UUID, purpose string, targetAttrID *uuid.UUID, targetValue string, tokenHash []byte, expiresAt time.Time) error
+	ConsumeActionToken(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (uuid.UUID, *uuid.UUID, string, error)
+	ActionTokenValid(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (bool, error)
+	ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash string) (uuid.UUID, []authentity.LogoutTarget, error)
+}
+
+// VerificationTokenRepository persists e-mail verification links in action_tokens.
+type VerificationTokenRepository interface {
+	IssueVerificationToken(ctx context.Context, realmID, userID uuid.UUID, targetValue string, tokenHash []byte, expiresAt time.Time) error
+	PeekVerificationToken(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (authentity.VerificationToken, error)
+	CompleteVerification(ctx context.Context, realmID uuid.UUID, tokenHash []byte, emailAttr, newHash string) (uuid.UUID, error)
+	HasPasswordCredential(ctx context.Context, realmID, userID uuid.UUID) (bool, error)
+}

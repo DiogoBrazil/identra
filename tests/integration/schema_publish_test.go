@@ -9,11 +9,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/DiogoBrazil/identra/internal/audit"
-	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/identity"
-	"github.com/DiogoBrazil/identra/internal/platform/database"
-	"github.com/DiogoBrazil/identra/internal/realm"
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
+	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
 func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *testing.T) {
@@ -33,20 +36,23 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 	}
 	defer pool.Close()
 	key := []byte("0123456789abcdef0123456789abcdef")
-	cipher, err := crypto.NewEnvelopeCipher(key)
+	txManager := postgres.NewTxManager(pool)
+	cipher, err := cryptoadapter.NewEnvelopeCipher(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditor := audit.NewService(audit.NewPostgresRepository(pool))
-	realms := realm.NewService(realm.NewPostgresRepository(pool, auditor), cipher)
-	r, err := realms.Create(ctx, nil, realm.CreateParams{Slug: "schema-tx-" + uuid.NewString()[:8], DisplayName: "Schema Transaction"})
+	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
+	indexHasher := cryptoadapter.NewHKDFIndexHasher(key)
+	auditor := auditusecase.NewService(postgres.NewAuditRepository(pool))
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditor)
+	r, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "schema-tx-" + uuid.NewString()[:8], DisplayName: "Schema Transaction"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := identity.NewService(identity.NewPostgresRepository(pool, auditor), nil, key)
-	draft, err := ids.CreateSchemaDraft(ctx, r.ID, nil, identity.SchemaDefinition{Attributes: []identity.AttributeDefinition{
-		{Name: "username", Label: "Username", Type: identity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
-		{Name: "registration", Label: "Registration", Type: identity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
+	ids := identityusecase.NewService(postgres.NewIdentityRepository(pool), nil, indexHasher, txManager, auditor, nil)
+	draft, err := ids.CreateSchemaDraft(ctx, r.ID, nil, identityentity.SchemaDefinition{Attributes: []identityentity.AttributeDefinition{
+		{Name: "username", Label: "Username", Type: identityentity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
+		{Name: "registration", Label: "Registration", Type: identityentity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -61,16 +67,16 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 	if _, err := ids.CreateUser(ctx, r.ID, "test", nil, map[string]any{"username": "bob", "registration": "alice"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ids.LookupByLoginIdentifier(ctx, r.ID, "alice"); !errors.Is(err, identity.ErrUserNotFound) {
+	if _, err := ids.LookupByLoginIdentifier(ctx, r.ID, "alice"); !errors.Is(err, identityentity.ErrUserNotFound) {
 		t.Errorf("expected ambiguous identifier to be rejected, got %v", err)
 	}
 	def := draft.Definition
-	def.Attributes = append(def.Attributes, identity.AttributeDefinition{Name: "department", Label: "Department", Type: identity.TypeString, Required: true})
+	def.Attributes = append(def.Attributes, identityentity.AttributeDefinition{Name: "department", Label: "Department", Type: identityentity.TypeString, Required: true})
 	badDraft, err := ids.CreateSchemaDraft(ctx, r.ID, nil, def)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ids.PublishSchema(ctx, r.ID, nil, badDraft.VersionNumber); !errors.Is(err, identity.ErrIncompatibleSchemaChange) {
+	if _, _, err := ids.PublishSchema(ctx, r.ID, nil, badDraft.VersionNumber); !errors.Is(err, identityentity.ErrIncompatibleSchemaChange) {
 		t.Errorf("expected incompatible schema publication to be rejected, got %v", err)
 	}
 	current, err := ids.GetPublishedSchema(ctx, r.ID)

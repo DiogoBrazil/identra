@@ -1,0 +1,124 @@
+// Package auth defines pure domain models, constants, sentinel errors, and rules
+// for user authentication, SSO sessions, MFA, password recovery, and e-mail verification.
+package auth
+
+import (
+	"crypto/sha256"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+)
+
+const (
+	PurposePasswordReset          = "password_reset"
+	PurposeIdentifierVerification = "identifier_verification"
+	UserTOTPPurpose               = "user_totp_secret"
+	RecoveryCodeCount             = 10
+	PasswordResetTTL              = 15 * time.Minute
+	EmailVerificationTTL          = 24 * time.Hour
+)
+
+var (
+	ErrInvalidCredentials      = errors.New("invalid credentials")
+	ErrRateLimited             = errors.New("too many authentication attempts")
+	ErrRegistrationDisabled    = errors.New("self-registration is disabled for this realm")
+	ErrSessionInvalid          = errors.New("session is invalid or expired")
+	ErrWeakPassword            = errors.New("password does not meet realm minimum length")
+	ErrMFARequired             = errors.New("multi-factor authentication is required")
+	ErrMFASetupRequired        = errors.New("multi-factor authentication setup is required")
+	ErrMFANotConfigured        = errors.New("TOTP MFA is not configured")
+	ErrInvalidMFACode          = errors.New("invalid MFA verification code")
+	ErrMFACodeReused           = errors.New("TOTP code already used in this time window")
+	ErrInvalidRecovery         = errors.New("invalid or already used recovery code")
+	ErrActionTokenInvalid      = errors.New("action token is invalid, expired, or already consumed")
+	ErrRecoveryUnavailable     = errors.New("password recovery is not available for this realm")
+	ErrEmailNotVerified        = errors.New("e-mail address not verified")
+	ErrVerificationUnavailable = errors.New("e-mail verification is not available for this realm")
+	ErrNoEmailAddress          = errors.New("user has no e-mail address")
+	ErrPasswordRequired        = errors.New("a password must be chosen to complete verification")
+)
+
+// Session represents a realm-isolated user SSO session.
+type Session struct {
+	ID               uuid.UUID  `json:"id"`
+	RealmID          uuid.UUID  `json:"realm_id"`
+	UserID           uuid.UUID  `json:"user_id"`
+	SessionTokenHash []byte     `json:"-"`
+	CSRFTokenHash    []byte     `json:"-"`
+	AuthTime         time.Time  `json:"auth_time"`
+	AMR              []string   `json:"amr"`
+	ACR              string     `json:"acr"`
+	UserAgentHash    string     `json:"-"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	IdleExpiresAt    time.Time  `json:"idle_expires_at"`
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
+// AuthResult contains the newly minted session tokens (returned once) and principal.
+type AuthResult struct {
+	RawSessionToken string
+	RawCSRFToken    string
+	Session         Session
+	User            identityentity.User
+}
+
+// LogoutTarget is a client that took part in a terminated SSO session and registered an
+// OpenID Connect Back-Channel Logout endpoint.
+type LogoutTarget struct {
+	ClientID  string
+	URI       string
+	SessionID uuid.UUID
+	UserID    uuid.UUID
+}
+
+// SessionScope selects the SSO sessions of one user to terminate.
+type SessionScope struct {
+	UserID uuid.UUID
+	// SessionIDs limits termination to these sessions. Empty means every session of the user.
+	SessionIDs []uuid.UUID
+	// ExceptID keeps one session alive (the caller's own, after a password change).
+	ExceptID *uuid.UUID
+}
+
+// TOTPMetadata tracks TOTP activation and anti-replay timestep state.
+type TOTPMetadata struct {
+	Enabled      bool  `json:"enabled"`
+	LastTimestep int64 `json:"last_timestep"`
+}
+
+// TOTPEnrollment contains the newly generated TOTP secret and otpauth:// URI for activation.
+type TOTPEnrollment struct {
+	Secret          string `json:"secret"`
+	ProvisioningURI string `json:"provisioning_uri"`
+}
+
+// TOTPStatus summarizes a user's TOTP configuration and recovery code reserve.
+type TOTPStatus struct {
+	Enabled                bool
+	Pending                bool
+	RemainingRecoveryCodes int
+}
+
+// VerificationToken describes a pending, unexpired verification link.
+type VerificationToken struct {
+	UserID      uuid.UUID
+	TargetValue string
+	HasPassword bool
+}
+
+// EmailVerificationRequired reports whether users of rl must verify their e-mail before signing in.
+// It applies to every realm with an e-mail attribute; without one there is nothing to verify.
+func EmailVerificationRequired(rl realmentity.Realm) bool {
+	return rl.Settings.RecoveryEmailAttribute != ""
+}
+
+// HashSessionToken returns the lookup SHA-256 hash stored for a raw SSO session cookie value.
+func HashSessionToken(raw string) []byte {
+	sum := sha256.Sum256([]byte(raw))
+	return sum[:]
+}

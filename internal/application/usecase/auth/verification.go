@@ -1,0 +1,185 @@
+package auth
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+)
+
+var _ inbound.VerificationUseCase = (*VerificationService)(nil)
+
+// VerificationDeps groups explicit dependencies for VerificationService.
+type VerificationDeps struct {
+	Tokens      outbound.VerificationTokenRepository
+	Identity    inbound.IdentityUseCase
+	Hasher      outbound.PasswordHasher
+	Notifier    inbound.VerificationNotifier
+	RateLimiter outbound.AuthRateLimiter
+	Tx          outbound.TxManager
+	Audit       inbound.AuditUseCase
+	PublicBase  string
+}
+
+// VerificationService sends single-use e-mail verification links and completes them,
+// setting the first password when the user does not have one yet.
+type VerificationService struct {
+	tokens      outbound.VerificationTokenRepository
+	identity    inbound.IdentityUseCase
+	hasher      outbound.PasswordHasher
+	notifier    inbound.VerificationNotifier
+	rateLimiter outbound.AuthRateLimiter
+	tx          outbound.TxManager
+	audit       inbound.AuditUseCase
+	publicBase  string
+	now         func() time.Time
+}
+
+// NewVerificationService constructs a VerificationService with explicit dependencies.
+func NewVerificationService(deps VerificationDeps) *VerificationService {
+	return &VerificationService{
+		tokens:      deps.Tokens,
+		identity:    deps.Identity,
+		hasher:      deps.Hasher,
+		notifier:    deps.Notifier,
+		rateLimiter: deps.RateLimiter,
+		tx:          deps.Tx,
+		audit:       deps.Audit,
+		publicBase:  strings.TrimRight(deps.PublicBase, "/"),
+		now:         func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (s *VerificationService) CanSend(rl realmentity.Realm) bool {
+	return s != nil && s.notifier != nil && authentity.EmailVerificationRequired(rl)
+}
+
+func (s *VerificationService) SendVerification(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID, authRequestID string) error {
+	if !s.CanSend(rl) {
+		return authentity.ErrVerificationUnavailable
+	}
+	recipient := identityusecase.EmailAddress(user, rl.Settings.RecoveryEmailAttribute)
+	if recipient == "" {
+		return authentity.ErrNoEmailAddress
+	}
+	hasPassword, err := s.tokens.HasPasswordCredential(ctx, rl.ID, user.ID)
+	if err != nil {
+		return err
+	}
+	raw, hash, err := generateTokenPair()
+	if err != nil {
+		return err
+	}
+	run := func(txCtx context.Context) error {
+		if err := s.tokens.IssueVerificationToken(txCtx, rl.ID, user.ID, strings.ToLower(recipient), hash, s.now().Add(authentity.EmailVerificationTTL)); err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit.Record(txCtx, auditentity.Event{
+				RealmID:      &rl.ID,
+				EventType:    "auth.email_verification.issued",
+				ActorType:    actorType,
+				ActorID:      actorID,
+				ResourceType: "action_token",
+				ResourceID:   user.ID.String(),
+				Outcome:      auditentity.OutcomeSuccess,
+			})
+		}
+		return nil
+	}
+	if s.tx != nil {
+		err = s.tx.WithinRealm(ctx, rl.ID, run)
+	} else {
+		err = run(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	link := s.publicBase + "/realms/" + url.PathEscape(rl.Slug) + "/verify-email?token=" + url.QueryEscape(raw)
+	if authRequestID != "" {
+		link += "&authRequestID=" + url.QueryEscape(authRequestID)
+	}
+	locale := rl.Theme.DefaultLocale
+	if locale == "" {
+		locale = "pt-BR"
+	}
+	return s.notifier.EnqueueEmailVerification(ctx, rl.ID, recipient, link, rl.DisplayName, locale, !hasPassword)
+}
+
+func (s *VerificationService) ResendForUser(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, clientIP, authRequestID string) error {
+	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "verify:"+userID.String()) {
+		return authentity.ErrRateLimited
+	}
+	user, err := s.identity.GetUser(ctx, rl.ID, userID)
+	if err != nil {
+		return err
+	}
+	if user.EmailVerified() || !user.Enabled {
+		return nil
+	}
+	return s.SendVerification(ctx, rl, user, "user", &user.ID, authRequestID)
+}
+
+func (s *VerificationService) InspectToken(ctx context.Context, rl realmentity.Realm, rawToken string) (needsPassword bool, err error) {
+	if rawToken == "" || len(rawToken) > maxActionTokenLen {
+		return false, authentity.ErrActionTokenInvalid
+	}
+	tok, err := s.tokens.PeekVerificationToken(ctx, rl.ID, authentity.HashSessionToken(rawToken))
+	if err != nil {
+		return false, err
+	}
+	return !tok.HasPassword, nil
+}
+
+func (s *VerificationService) CompleteVerification(ctx context.Context, rl realmentity.Realm, rawToken, newPassword string) error {
+	if !authentity.EmailVerificationRequired(rl) {
+		return authentity.ErrVerificationUnavailable
+	}
+	needsPassword, err := s.InspectToken(ctx, rl, rawToken)
+	if err != nil {
+		return err
+	}
+	var newHash string
+	if needsPassword {
+		minLen := effectiveMinPasswordLength(rl)
+		if len([]rune(newPassword)) < minLen {
+			return fmt.Errorf("%w: minimum length is %d", authentity.ErrWeakPassword, minLen)
+		}
+		if newHash, err = s.hasher.Hash(ctx, newPassword); err != nil {
+			return err
+		}
+	}
+	run := func(txCtx context.Context) error {
+		userID, err := s.tokens.CompleteVerification(txCtx, rl.ID, authentity.HashSessionToken(rawToken), rl.Settings.RecoveryEmailAttribute, newHash)
+		if err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit.Record(txCtx, auditentity.Event{
+				RealmID:      &rl.ID,
+				EventType:    "auth.email_verification.completed",
+				ActorType:    "user",
+				ActorID:      &userID,
+				ResourceType: "user",
+				ResourceID:   userID.String(),
+				Outcome:      auditentity.OutcomeSuccess,
+			})
+		}
+		return nil
+	}
+	if s.tx != nil {
+		return s.tx.WithinRealm(ctx, rl.ID, run)
+	}
+	return run(ctx)
+}

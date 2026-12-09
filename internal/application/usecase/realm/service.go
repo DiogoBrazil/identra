@@ -1,0 +1,276 @@
+// Package realm implements application use cases for realm lifecycle and settings validation.
+package realm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+)
+
+var _ inbound.RealmUseCase = (*Service)(nil)
+
+// SchemaLookup provides read-only access to a realm's published schema for claim settings validation.
+type SchemaLookup interface {
+	GetPublishedSchema(ctx context.Context, realmID uuid.UUID) (identityentity.SchemaVersion, error)
+}
+
+// Service orchestrates realm validation, key initialization, and lifecycle operations.
+type Service struct {
+	repo   outbound.RealmRepository
+	keyGen outbound.SigningKeyGenerator
+	tx     outbound.TxManager
+	audit  inbound.AuditUseCase
+}
+
+// NewService constructs a realm Service.
+func NewService(
+	repo outbound.RealmRepository,
+	keyGen outbound.SigningKeyGenerator,
+	tx outbound.TxManager,
+	audit inbound.AuditUseCase,
+) *Service {
+	return &Service{
+		repo:   repo,
+		keyGen: keyGen,
+		tx:     tx,
+		audit:  audit,
+	}
+}
+
+// Create validates inputs, generates an isolated ES256 signing key, and creates the realm.
+func (s *Service) Create(ctx context.Context, actorID *uuid.UUID, params inbound.CreateRealmParams) (realmentity.Realm, error) {
+	slug := strings.TrimSpace(params.Slug)
+	if err := realmentity.ValidateSlug(slug); err != nil {
+		return realmentity.Realm{}, err
+	}
+	displayName := strings.TrimSpace(params.DisplayName)
+	if displayName == "" || len(displayName) > 120 {
+		return realmentity.Realm{}, errors.New("display_name must be between 1 and 120 characters")
+	}
+
+	settings := params.Settings
+	if isZeroSettings(settings) {
+		settings = realmentity.DefaultSettings()
+	} else {
+		def := realmentity.DefaultSettings()
+		if settings.MFAPolicy == "" {
+			settings.MFAPolicy = def.MFAPolicy
+		}
+		if settings.PasswordMinLength == 0 {
+			settings.PasswordMinLength = def.PasswordMinLength
+		}
+		if settings.SessionTTLSeconds == 0 {
+			settings.SessionTTLSeconds = def.SessionTTLSeconds
+		}
+		if settings.SessionIdleSeconds == 0 {
+			settings.SessionIdleSeconds = def.SessionIdleSeconds
+		}
+	}
+	if err := settings.Validate(); err != nil {
+		return realmentity.Realm{}, err
+	}
+	if err := params.Theme.Validate(); err != nil {
+		return realmentity.Realm{}, err
+	}
+
+	realmID, err := uuid.NewV7()
+	if err != nil {
+		return realmentity.Realm{}, err
+	}
+	key, err := s.keyGen.GenerateES256Key(realmID.String())
+	if err != nil {
+		return realmentity.Realm{}, err
+	}
+
+	r := realmentity.Realm{
+		ID:          realmID,
+		Slug:        slug,
+		DisplayName: displayName,
+		Status:      realmentity.StatusActive,
+		Settings:    settings,
+		Theme:       params.Theme,
+		Version:     1,
+	}
+
+	ev, err := auditusecase.PrepareEvent(ctx, auditentity.Event{
+		EventType:    "realm.created",
+		ActorType:    "administrator",
+		ActorID:      actorID,
+		ResourceType: "realm",
+		Outcome:      auditentity.OutcomeSuccess,
+		Metadata: map[string]any{
+			"slug": slug,
+			"kid":  key.KID,
+		},
+	})
+	if err != nil {
+		return realmentity.Realm{}, err
+	}
+
+	return s.repo.CreateWithKey(ctx, r, *key, ev)
+}
+
+func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (realmentity.Realm, error) {
+	return s.repo.GetByID(ctx, id)
+}
+
+func (s *Service) GetBySlug(ctx context.Context, slug string) (realmentity.Realm, error) {
+	return s.repo.GetBySlug(ctx, slug)
+}
+
+func (s *Service) List(ctx context.Context, isGlobal bool, allowedRealmIDs []uuid.UUID, limit, offset int) ([]realmentity.Realm, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 25
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if !isGlobal {
+		return s.repo.ListByIDs(ctx, allowedRealmIDs, limit, offset)
+	}
+	return s.repo.List(ctx, limit, offset)
+}
+
+func (s *Service) Update(ctx context.Context, actorID *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error) {
+	if params.DisplayName != nil {
+		trimmed := strings.TrimSpace(*params.DisplayName)
+		if trimmed == "" || len(trimmed) > 120 {
+			return realmentity.Realm{}, errors.New("display_name must be between 1 and 120 characters")
+		}
+		params.DisplayName = &trimmed
+	}
+	if params.Status != nil && *params.Status != realmentity.StatusActive && *params.Status != realmentity.StatusDisabled {
+		return realmentity.Realm{}, errors.New("invalid realm status")
+	}
+	if params.Settings != nil {
+		if err := params.Settings.Validate(); err != nil {
+			return realmentity.Realm{}, err
+		}
+	}
+	if params.Theme != nil {
+		if err := params.Theme.Validate(); err != nil {
+			return realmentity.Realm{}, err
+		}
+	}
+
+	var updated realmentity.Realm
+	run := func(txCtx context.Context) error {
+		var err error
+		updated, err = s.repo.Update(txCtx, params)
+		if err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit.Record(txCtx, auditentity.Event{
+				RealmID:      &updated.ID,
+				EventType:    "realm.updated",
+				ActorType:    "administrator",
+				ActorID:      actorID,
+				ResourceType: "realm",
+				ResourceID:   updated.ID.String(),
+				Outcome:      auditentity.OutcomeSuccess,
+			})
+		}
+		return nil
+	}
+	var err error
+	if s.tx != nil {
+		err = s.tx.WithinRealm(ctx, params.ID, run)
+	} else {
+		err = run(ctx)
+	}
+	return updated, err
+}
+
+func (s *Service) Disable(ctx context.Context, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) (realmentity.Realm, error) {
+	var updated realmentity.Realm
+	run := func(txCtx context.Context) error {
+		var err error
+		updated, err = s.repo.Disable(txCtx, id, expectedVersion)
+		if err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit.Record(txCtx, auditentity.Event{
+				RealmID:      &updated.ID,
+				EventType:    "realm.disabled",
+				ActorType:    "administrator",
+				ActorID:      actorID,
+				ResourceType: "realm",
+				ResourceID:   updated.ID.String(),
+				Outcome:      auditentity.OutcomeSuccess,
+			})
+		}
+		return nil
+	}
+	var err error
+	if s.tx != nil {
+		err = s.tx.WithinRealm(ctx, id, run)
+	} else {
+		err = run(ctx)
+	}
+	return updated, err
+}
+
+func (s *Service) Delete(ctx context.Context, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error {
+	ev, err := auditusecase.PrepareEvent(ctx, auditentity.Event{
+		EventType:    "realm.deleted",
+		ActorType:    "administrator",
+		ActorID:      actorID,
+		ResourceType: "realm",
+		Outcome:      auditentity.OutcomeSuccess,
+	})
+	if err != nil {
+		return err
+	}
+	return s.repo.Delete(ctx, id, expectedVersion, ev)
+}
+
+// ValidateClaimSettings ensures every standard claim and recovery_email_attribute in settings
+// references a compatible, non-sensitive attribute in the realm's published schema.
+func ValidateClaimSettings(ctx context.Context, schemas SchemaLookup, realmID uuid.UUID, settings realmentity.Settings) error {
+	if len(settings.StandardClaims) == 0 && settings.RecoveryEmailAttribute == "" {
+		return nil
+	}
+	if schemas == nil {
+		return nil
+	}
+	sv, err := schemas.GetPublishedSchema(ctx, realmID)
+	if err != nil {
+		if errors.Is(err, identityentity.ErrSchemaNotPublished) || errors.Is(err, identityentity.ErrSchemaNotFound) {
+			return fmt.Errorf("%w: publish a user schema before mapping claims or recovery attributes", realmentity.ErrInvalidSettings)
+		}
+		return err
+	}
+	for claimName, attrName := range settings.StandardClaims {
+		std, ok := realmentity.LookupStandardClaim(claimName)
+		if !ok {
+			return fmt.Errorf("%w: unsupported standard claim %q", realmentity.ErrInvalidSettings, claimName)
+		}
+		if _, err := sv.Definition.ClaimSource(attrName, std.AttributeTypes); err != nil {
+			return fmt.Errorf("%w: standard claim %q: %v", realmentity.ErrInvalidSettings, claimName, err)
+		}
+	}
+	if settings.RecoveryEmailAttribute != "" {
+		if _, err := sv.Definition.ClaimSource(settings.RecoveryEmailAttribute, []string{"email"}); err != nil {
+			return fmt.Errorf("%w: recovery_email_attribute: %v", realmentity.ErrInvalidSettings, err)
+		}
+	}
+	return nil
+}
+
+func isZeroSettings(s realmentity.Settings) bool {
+	return !s.SelfRegistrationEnabled && s.MFAPolicy == "" && s.PasswordMinLength == 0 &&
+		s.SessionTTLSeconds == 0 && s.SessionIdleSeconds == 0 && s.StandardClaims == nil &&
+		!s.PasswordResetEnabled && s.RecoveryEmailAttribute == ""
+}

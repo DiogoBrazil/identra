@@ -1,0 +1,304 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
+)
+
+var _ outbound.RealmRepository = (*RealmRepository)(nil)
+
+// RealmRepository implements outbound.RealmRepository on PostgreSQL 19.
+type RealmRepository struct {
+	pool *pgxpool.Pool
+}
+
+// NewRealmRepository creates a PostgreSQL realm repository.
+func NewRealmRepository(pool *pgxpool.Pool) *RealmRepository {
+	return &RealmRepository{pool: pool}
+}
+
+// CreateWithKey atomically inserts the realm, its initial ES256 signing key (under RLS), and an audit event.
+func (r *RealmRepository) CreateWithKey(ctx context.Context, realm realmentity.Realm, key keyentity.GeneratedSigningKey, auditEvent auditentity.Event) (realmentity.Realm, error) {
+	settingsJSON, err := json.Marshal(realm.Settings)
+	if err != nil {
+		return realmentity.Realm{}, fmt.Errorf("marshal settings: %w", err)
+	}
+	themeJSON, err := json.Marshal(realm.Theme)
+	if err != nil {
+		return realmentity.Realm{}, fmt.Errorf("marshal theme: %w", err)
+	}
+
+	var created realmentity.Realm
+	err = database.WithinTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var rawSettings, rawTheme []byte
+		err := tx.QueryRow(ctx, `
+			INSERT INTO realms (id, slug, display_name, status, settings, theme)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id, slug, display_name, status, settings, theme, version, created_at, updated_at
+		`, realm.ID, realm.Slug, realm.DisplayName, string(realm.Status), settingsJSON, themeJSON).Scan(
+			&created.ID, &created.Slug, &created.DisplayName, &created.Status,
+			&rawSettings, &rawTheme, &created.Version, &created.CreatedAt, &created.UpdatedAt,
+		)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return realmentity.ErrRealmConflict
+			}
+			return fmt.Errorf("insert realm: %w", err)
+		}
+
+		// Scope transaction to the newly created realm so RLS permits signing_keys and audit_events inserts.
+		if _, err := tx.Exec(ctx, `SELECT set_config('identra.realm_id', $1, true)`, created.ID.String()); err != nil {
+			return fmt.Errorf("set realm context: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO signing_keys (realm_id, kid, algorithm, status, public_jwk, private_key_enc)
+			VALUES ($1, $2, $3, 'active', $4, $5)
+		`, created.ID, key.KID, key.Algorithm, key.PublicJWK, key.PrivateKeyEnc); err != nil {
+			return fmt.Errorf("insert initial signing key: %w", err)
+		}
+
+		if auditEvent.EventType != "" {
+			auditEvent.RealmID = &created.ID
+			auditEvent.ResourceID = created.ID.String()
+			if err := insertAuditEventTx(ctx, tx, auditEvent); err != nil {
+				return err
+			}
+		}
+
+		_ = json.Unmarshal(rawSettings, &created.Settings)
+		_ = json.Unmarshal(rawTheme, &created.Theme)
+		return nil
+	})
+	if err != nil {
+		return realmentity.Realm{}, err
+	}
+	return created, nil
+}
+
+func (r *RealmRepository) GetByID(ctx context.Context, id uuid.UUID) (realmentity.Realm, error) {
+	return scanRealm(r.pool.QueryRow(ctx, `
+		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
+		FROM realms WHERE id = $1
+	`, id))
+}
+
+func (r *RealmRepository) GetBySlug(ctx context.Context, slug string) (realmentity.Realm, error) {
+	return scanRealm(r.pool.QueryRow(ctx, `
+		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
+		FROM realms WHERE slug = $1
+	`, slug))
+}
+
+func (r *RealmRepository) List(ctx context.Context, limit, offset int) ([]realmentity.Realm, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
+		FROM realms ORDER BY created_at DESC LIMIT $1 OFFSET $2
+	`, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("list realms: %w", err)
+	}
+	defer rows.Close()
+	return collectRealms(rows)
+}
+
+func (r *RealmRepository) ListByIDs(ctx context.Context, ids []uuid.UUID, limit, offset int) ([]realmentity.Realm, error) {
+	if len(ids) == 0 {
+		return []realmentity.Realm{}, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
+		FROM realms WHERE id = ANY($1) ORDER BY created_at DESC LIMIT $2 OFFSET $3
+	`, ids, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("list realms by ids: %w", err)
+	}
+	defer rows.Close()
+	return collectRealms(rows)
+}
+
+func (r *RealmRepository) Update(ctx context.Context, params outbound.RealmUpdateParams) (realmentity.Realm, error) {
+	var updated realmentity.Realm
+	err := database.WithinRealmTx(ctx, r.pool, params.ID, func(tx pgx.Tx) error {
+		cur, err := scanRealm(tx.QueryRow(ctx, `
+			SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
+			FROM realms WHERE id = $1 FOR UPDATE
+		`, params.ID))
+		if err != nil {
+			return err
+		}
+		if cur.Version != params.ExpectedVersion {
+			return realmentity.ErrRealmConflict
+		}
+
+		if params.DisplayName != nil {
+			cur.DisplayName = *params.DisplayName
+		}
+		if params.Status != nil {
+			cur.Status = *params.Status
+		}
+		if params.Settings != nil {
+			cur.Settings = *params.Settings
+		}
+		if params.Theme != nil {
+			cur.Theme = *params.Theme
+		}
+
+		settingsJSON, err := json.Marshal(cur.Settings)
+		if err != nil {
+			return err
+		}
+		themeJSON, err := json.Marshal(cur.Theme)
+		if err != nil {
+			return err
+		}
+
+		var rawSettings, rawTheme []byte
+		err = tx.QueryRow(ctx, `
+			UPDATE realms
+			SET display_name = $1, status = $2, settings = $3, theme = $4, version = version + 1, updated_at = NOW()
+			WHERE id = $5 AND version = $6
+			RETURNING id, slug, display_name, status, settings, theme, version, created_at, updated_at
+		`, cur.DisplayName, string(cur.Status), settingsJSON, themeJSON, params.ID, params.ExpectedVersion).Scan(
+			&updated.ID, &updated.Slug, &updated.DisplayName, &updated.Status,
+			&rawSettings, &rawTheme, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt,
+		)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return realmentity.ErrRealmConflict
+			}
+			return fmt.Errorf("update realm: %w", err)
+		}
+		_ = json.Unmarshal(rawSettings, &updated.Settings)
+		_ = json.Unmarshal(rawTheme, &updated.Theme)
+		return nil
+	})
+	if err != nil {
+		return realmentity.Realm{}, err
+	}
+	return updated, nil
+}
+
+func (r *RealmRepository) Disable(ctx context.Context, id uuid.UUID, expectedVersion int) (realmentity.Realm, error) {
+	disabled := realmentity.StatusDisabled
+	return r.Update(ctx, outbound.RealmUpdateParams{
+		ID:              id,
+		ExpectedVersion: expectedVersion,
+		Status:          &disabled,
+	})
+}
+
+// Delete permanently removes a disabled realm that has no linked users or clients,
+// and records the global audit event atomically in the same transaction.
+func (r *RealmRepository) Delete(ctx context.Context, id uuid.UUID, expectedVersion int, auditEvent auditentity.Event) error {
+	return database.WithinRealmTx(ctx, r.pool, id, func(tx pgx.Tx) error {
+		cur, err := scanRealm(tx.QueryRow(ctx, `
+			SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
+			FROM realms WHERE id = $1 FOR UPDATE
+		`, id))
+		if err != nil {
+			return err
+		}
+		if cur.Version != expectedVersion {
+			return realmentity.ErrRealmConflict
+		}
+		if cur.Status != realmentity.StatusDisabled {
+			return realmentity.ErrRealmMustBeDisabled
+		}
+
+		var usersCount, clientsCount int
+		if err := tx.QueryRow(ctx, `
+			SELECT
+				(SELECT COUNT(*) FROM users WHERE realm_id = $1),
+				(SELECT COUNT(*) FROM clients WHERE realm_id = $1)
+		`, id).Scan(&usersCount, &clientsCount); err != nil {
+			return fmt.Errorf("count realm dependencies: %w", err)
+		}
+		if usersCount > 0 || clientsCount > 0 {
+			return &realmentity.DependencyError{
+				UsersCount:   usersCount,
+				ClientsCount: clientsCount,
+			}
+		}
+
+		tag, err := tx.Exec(ctx, `DELETE FROM realms WHERE id = $1 AND version = $2`, id, expectedVersion)
+		if err != nil {
+			return fmt.Errorf("delete realm: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return realmentity.ErrRealmConflict
+		}
+
+		if auditEvent.EventType != "" {
+			if _, err := tx.Exec(ctx, `SELECT set_config('identra.global_audit', 'true', true)`); err != nil {
+				return fmt.Errorf("enable global audit context: %w", err)
+			}
+			meta := make(map[string]any, len(auditEvent.Metadata)+2)
+			for k, v := range auditEvent.Metadata {
+				meta[k] = v
+			}
+			meta["slug"] = cur.Slug
+			meta["display_name"] = cur.DisplayName
+			auditEvent.RealmID = nil
+			auditEvent.ResourceID = cur.ID.String()
+			auditEvent.Metadata = meta
+			if err := insertAuditEventTx(ctx, tx, auditEvent); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func scanRealm(row pgx.Row) (realmentity.Realm, error) {
+	var out realmentity.Realm
+	var rawSettings, rawTheme []byte
+	err := row.Scan(
+		&out.ID, &out.Slug, &out.DisplayName, &out.Status,
+		&rawSettings, &rawTheme, &out.Version, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return realmentity.Realm{}, realmentity.ErrRealmNotFound
+		}
+		return realmentity.Realm{}, fmt.Errorf("scan realm: %w", err)
+	}
+	_ = json.Unmarshal(rawSettings, &out.Settings)
+	_ = json.Unmarshal(rawTheme, &out.Theme)
+	return out, nil
+}
+
+func collectRealms(rows pgx.Rows) ([]realmentity.Realm, error) {
+	out := make([]realmentity.Realm, 0)
+	for rows.Next() {
+		var item realmentity.Realm
+		var rawSettings, rawTheme []byte
+		if err := rows.Scan(
+			&item.ID, &item.Slug, &item.DisplayName, &item.Status,
+			&rawSettings, &rawTheme, &item.Version, &item.CreatedAt, &item.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan realm row: %w", err)
+		}
+		_ = json.Unmarshal(rawSettings, &item.Settings)
+		_ = json.Unmarshal(rawTheme, &item.Theme)
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate realm rows: %w", err)
+	}
+	return out, nil
+}

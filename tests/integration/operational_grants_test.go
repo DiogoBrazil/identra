@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DiogoBrazil/identra/internal/platform/database"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
 func TestPostgreSQL19RuntimeOperationalGrants(t *testing.T) {

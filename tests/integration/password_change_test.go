@@ -8,18 +8,22 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/DiogoBrazil/identra/internal/audit"
-	"github.com/DiogoBrazil/identra/internal/auth"
-	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/platform/database"
-	"github.com/DiogoBrazil/identra/internal/realm"
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	authusecase "github.com/DiogoBrazil/identra/internal/application/usecase/auth"
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
 var errAuditWriteUnavailable = errors.New("audit write unavailable in test fixture")
 
-type failedPasswordChangeAudit struct{ audit.Repository }
+type failedPasswordChangeAudit struct{ outbound.AuditRepository }
 
-func (failedPasswordChangeAudit) RecordTx(context.Context, database.DBTX, audit.Event) error {
+func (failedPasswordChangeAudit) Record(context.Context, auditentity.Event) error {
 	return errAuditWriteUnavailable
 }
 
@@ -34,7 +38,8 @@ func TestPostgreSQL19PasswordChangeRollsBackWhenAuditFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	hasher := crypto.NewPasswordHasher(crypto.Argon2Params{}, 1)
+	txManager := postgres.NewTxManager(pool)
+	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{}, 1)
 	const oldPassword = "synthetic-original-password"
 	const newPassword = "synthetic-replacement-password"
 	oldHash, err := hasher.Hash(ctx, oldPassword)
@@ -50,10 +55,15 @@ func TestPostgreSQL19PasswordChangeRollsBackWhenAuditFails(t *testing.T) {
 		realmID, userID, []byte(uuid.NewString()), []byte(uuid.NewString())); err != nil {
 		t.Fatal(err)
 	}
-	failedAudit := audit.NewService(failedPasswordChangeAudit{Repository: audit.NewPostgresRepository(pool)})
-	repo := auth.NewPostgresRepository(pool, failedAudit)
-	service := auth.NewService(repo, nil, hasher, failedAudit, nil)
-	if err := service.ChangePassword(ctx, realm.Realm{ID: realmID}, auth.Session{RealmID: realmID, ID: sessionID, UserID: userID}, oldPassword, newPassword); !errors.Is(err, errAuditWriteUnavailable) {
+	failedAudit := auditusecase.NewService(failedPasswordChangeAudit{AuditRepository: postgres.NewAuditRepository(pool)})
+	repo := postgres.NewAuthRepository(pool)
+	service := authusecase.NewService(authusecase.ServiceDeps{
+		Repo:   repo,
+		Hasher: hasher,
+		Tx:     txManager,
+		Audit:  failedAudit,
+	})
+	if err := service.ChangePassword(ctx, realmentity.Realm{ID: realmID}, authentity.Session{RealmID: realmID, ID: sessionID, UserID: userID}, oldPassword, newPassword); !errors.Is(err, errAuditWriteUnavailable) {
 		t.Fatalf("expected audit failure, got %v", err)
 	}
 	var hash string

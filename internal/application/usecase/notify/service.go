@@ -1,0 +1,180 @@
+// Package notify implements application use cases for transactional notification enqueueing
+// and background delivery with encrypted payloads and exponential backoff.
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/mail"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	notifyentity "github.com/DiogoBrazil/identra/internal/domain/entities/notify"
+)
+
+var _ inbound.NotifyUseCase = (*Service)(nil)
+
+// Service encrypts outbound notifications into the outbox and processes delivery retries.
+type Service struct {
+	repo   outbound.OutboxRepository
+	cipher outbound.EnvelopeCipher
+	sender outbound.EmailSender
+	now    func() time.Time
+}
+
+// NewService constructs a notification outbox Service.
+func NewService(repo outbound.OutboxRepository, cipher outbound.EnvelopeCipher, sender outbound.EmailSender) *Service {
+	return &Service{
+		repo:   repo,
+		cipher: cipher,
+		sender: sender,
+		now:    func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// Enqueue validates recipient, encrypts recipient and payload using EnvelopeCipher, and queues the job.
+func (s *Service) Enqueue(ctx context.Context, realmID *uuid.UUID, channel, recipient, templateName string, payload map[string]any) (uuid.UUID, error) {
+	addr, err := mail.ParseAddress(strings.TrimSpace(recipient))
+	if err != nil || addr.Address != strings.TrimSpace(recipient) {
+		return uuid.Nil, errors.New("invalid notification recipient email")
+	}
+	if templateName == "" {
+		return uuid.Nil, errors.New("template name is required")
+	}
+	if channel == "" {
+		channel = "smtp"
+	}
+
+	id, err := uuid.NewV7()
+	if err != nil {
+		return uuid.Nil, err
+	}
+	aad := notifyentity.OutboxAAD(realmID, id)
+	recEnc, err := s.cipher.Encrypt(notifyentity.OutboxPurpose, aad, []byte(addr.Address))
+	if err != nil {
+		return uuid.Nil, err
+	}
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	payEnc, err := s.cipher.Encrypt(notifyentity.OutboxPurpose, aad, payloadBytes)
+	if err != nil {
+		return uuid.Nil, err
+	}
+
+	err = s.repo.Enqueue(ctx, notifyentity.OutboxItem{
+		ID:            id,
+		RealmID:       realmID,
+		Channel:       channel,
+		RecipientEnc:  recEnc,
+		Template:      templateName,
+		PayloadEnc:    payEnc,
+		Status:        "pending",
+		NextAttemptAt: s.now(),
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
+// EnqueuePasswordReset implements inbound.RecoveryNotifier.
+func (s *Service) EnqueuePasswordReset(ctx context.Context, realmID uuid.UUID, recipientEmail, resetLink, realmName, locale string) error {
+	_, err := s.Enqueue(ctx, &realmID, "smtp", recipientEmail, "password_reset", map[string]any{
+		"link":   resetLink,
+		"realm":  realmName,
+		"locale": locale,
+	})
+	return err
+}
+
+// EnqueueEmailVerification implements inbound.VerificationNotifier.
+func (s *Service) EnqueueEmailVerification(ctx context.Context, realmID uuid.UUID, recipientEmail, link, realmName, locale string, setPassword bool) error {
+	_, err := s.Enqueue(ctx, &realmID, "smtp", recipientEmail, "email_verification", map[string]any{
+		"link":         link,
+		"realm":        realmName,
+		"locale":       locale,
+		"set_password": setPassword,
+	})
+	return err
+}
+
+// Run polls the outbox until ctx is canceled, delivering pending notifications in batches.
+func (s *Service) Run(ctx context.Context, pollInterval time.Duration, logger inbound.NotifyLogger) {
+	if pollInterval <= 0 {
+		pollInterval = 5 * time.Second
+	}
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	process := func() {
+		if _, err := s.ProcessBatch(ctx, 25); err != nil && logger != nil && ctx.Err() == nil {
+			logger.Error("notification outbox batch failed", "error", err)
+		}
+	}
+	process()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			process()
+		}
+	}
+}
+
+// ProcessBatch claims up to limit pending items, decrypts them, and delivers via EmailSender with exponential backoff.
+func (s *Service) ProcessBatch(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	now := s.now()
+	items, err := s.repo.ClaimPendingBatch(ctx, now, limit)
+	if err != nil {
+		return 0, err
+	}
+
+	sentCount := 0
+	for _, it := range items {
+		aad := notifyentity.OutboxAAD(it.RealmID, it.ID)
+		recBytes, err := s.cipher.Decrypt(notifyentity.OutboxPurpose, aad, it.RecipientEnc)
+		if err != nil {
+			_ = s.repo.MarkRetryOrFailed(ctx, it.ID, notifyentity.MaxAttempts, now, "failed", "decrypt recipient failed")
+			continue
+		}
+		payBytes, err := s.cipher.Decrypt(notifyentity.OutboxPurpose, aad, it.PayloadEnc)
+		if err != nil {
+			_ = s.repo.MarkRetryOrFailed(ctx, it.ID, notifyentity.MaxAttempts, now, "failed", "decrypt payload failed")
+			continue
+		}
+
+		var payload map[string]any
+		_ = json.Unmarshal(payBytes, &payload)
+		subject, body := notifyentity.RenderTemplate(it.Template, payload)
+
+		sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err = s.sender.SendSMTP(sendCtx, string(recBytes), subject, body)
+		cancel()
+		if err != nil {
+			attempts := it.Attempts + 1
+			status := "pending"
+			next := now.Add(notifyentity.BackoffDuration(attempts))
+			if attempts >= notifyentity.MaxAttempts {
+				status = "failed"
+			}
+			_ = s.repo.MarkRetryOrFailed(ctx, it.ID, attempts, next, status, notifyentity.TruncateErr(err.Error()))
+			continue
+		}
+
+		if err := s.repo.MarkSent(ctx, it.ID, now); err == nil {
+			sentCount++
+		}
+	}
+	return sentCount, nil
+}

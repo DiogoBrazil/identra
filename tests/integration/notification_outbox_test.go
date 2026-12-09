@@ -10,11 +10,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/DiogoBrazil/identra/internal/audit"
-	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/notify"
-	"github.com/DiogoBrazil/identra/internal/platform/database"
-	"github.com/DiogoBrazil/identra/internal/realm"
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	notifyusecase "github.com/DiogoBrazil/identra/internal/application/usecase/notify"
+	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
 type recordingSender struct {
@@ -48,23 +50,25 @@ func TestPostgreSQL19OutboxWorkerDeliversRealmJobs(t *testing.T) {
 	}
 	defer pool.Close()
 
-	cipher, err := crypto.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	txManager := postgres.NewTxManager(pool)
+	cipher, err := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := audit.NewService(audit.NewPostgresRepository(pool))
-	realms := realm.NewService(realm.NewPostgresRepository(pool, events), cipher)
-	rlA, err := realms.Create(ctx, nil, realm.CreateParams{Slug: "outbox-a-" + uuid.NewString()[:8], DisplayName: "Outbox A"})
+	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
+	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
+	rlA, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "outbox-a-" + uuid.NewString()[:8], DisplayName: "Outbox A"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rlB, err := realms.Create(ctx, nil, realm.CreateParams{Slug: "outbox-b-" + uuid.NewString()[:8], DisplayName: "Outbox B"})
+	rlB, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "outbox-b-" + uuid.NewString()[:8], DisplayName: "Outbox B"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	sender := &recordingSender{}
-	svc := notify.NewService(notify.NewPostgresOutboxRepository(pool), cipher, sender)
+	svc := notifyusecase.NewService(postgres.NewOutboxRepository(pool), cipher, sender)
 	recipient := "outbox-" + uuid.NewString()[:8] + "@example.test"
 	if err := svc.EnqueueEmailVerification(ctx, rlA.ID, recipient, "https://id.example.test/verify", "Outbox A", "pt-BR", true); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,25 @@
+package outbound
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
+)
+
+// AdminRepository defines persistence for the separated administrative domain.
+type AdminRepository interface {
+	HasAnyGlobalAdmin(ctx context.Context) (bool, error)
+	CreateInitialGlobalAdmin(ctx context.Context, admin adminentity.Administrator) (adminentity.Administrator, error)
+	GetByEmail(ctx context.Context, email string) (adminentity.Administrator, error)
+	GetByID(ctx context.Context, id uuid.UUID) (adminentity.Administrator, error)
+	ListRealmMemberships(ctx context.Context, adminID uuid.UUID) ([]uuid.UUID, error)
+	AssignRealmAdmin(ctx context.Context, adminID, realmID uuid.UUID) error
+	DisableOrDemoteAdmin(ctx context.Context, targetID uuid.UUID, disable, demoteGlobal bool) (adminentity.Administrator, error)
+	CreateSession(ctx context.Context, session adminentity.Session) error
+	GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (adminentity.Session, adminentity.Administrator, []uuid.UUID, error)
+	TouchSession(ctx context.Context, sessionID uuid.UUID, newIdleExpiry time.Time) error
+	RevokeSession(ctx context.Context, sessionID uuid.UUID) error
+}

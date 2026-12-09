@@ -1,0 +1,316 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+)
+
+var _ inbound.MFAUseCase = (*MFAService)(nil)
+
+// MFAService handles TOTP enrollment, activation, anti-replay verification, and recovery codes.
+type MFAService struct {
+	repo   outbound.MFARepository
+	cipher outbound.EnvelopeCipher
+	totp   outbound.TOTPProvider
+	tx     outbound.TxManager
+	audit  inbound.AuditUseCase
+	now    func() time.Time
+}
+
+// NewMFAService constructs an MFAService with explicit dependencies.
+func NewMFAService(
+	repo outbound.MFARepository,
+	cipher outbound.EnvelopeCipher,
+	totp outbound.TOTPProvider,
+	tx outbound.TxManager,
+	audit inbound.AuditUseCase,
+) *MFAService {
+	return &MFAService{
+		repo:   repo,
+		cipher: cipher,
+		totp:   totp,
+		tx:     tx,
+		audit:  audit,
+		now:    func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (s *MFAService) EnrollTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error) {
+	if s.cipher == nil || s.totp == nil {
+		return authentity.TOTPEnrollment{}, errors.New("envelope cipher and TOTP provider required")
+	}
+	if accountName == "" {
+		accountName = userID.String()
+	}
+	secret, uri, err := s.totp.Generate(rl.DisplayName, accountName)
+	if err != nil {
+		return authentity.TOTPEnrollment{}, fmt.Errorf("generate totp key: %w", err)
+	}
+
+	enc, err := s.cipher.Encrypt(authentity.UserTOTPPurpose, totpAAD(rl.ID, userID), []byte(secret))
+	if err != nil {
+		return authentity.TOTPEnrollment{}, err
+	}
+	encB64 := base64.StdEncoding.EncodeToString(enc)
+
+	run := func(txCtx context.Context) error {
+		if err := s.repo.SavePendingTOTP(txCtx, rl.ID, userID, encB64); err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit.Record(txCtx, auditentity.Event{
+				RealmID:      &rl.ID,
+				EventType:    "auth.mfa.totp.enrolled",
+				ActorType:    "user",
+				ActorID:      &userID,
+				ResourceType: "user_credential",
+				ResourceID:   userID.String(),
+				Outcome:      auditentity.OutcomeSuccess,
+			})
+		}
+		return nil
+	}
+	if s.tx != nil {
+		err = s.tx.WithinRealm(ctx, rl.ID, run)
+	} else {
+		err = run(ctx)
+	}
+	if err != nil {
+		return authentity.TOTPEnrollment{}, err
+	}
+	return authentity.TOTPEnrollment{
+		Secret:          secret,
+		ProvisioningURI: uri,
+	}, nil
+}
+
+func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string) ([]string, error) {
+	var matchedStep int64
+	err := s.repo.GetTOTPForUpdate(ctx, rl.ID, userID, func(secretEncB64 string, _ authentity.TOTPMetadata) (*authentity.TOTPMetadata, error) {
+		secret, err := s.decryptSecret(rl.ID, userID, secretEncB64)
+		if err != nil {
+			return nil, err
+		}
+		step, ok := s.totp.ValidateAt(strings.TrimSpace(code), secret, s.now())
+		if !ok {
+			return nil, authentity.ErrInvalidMFACode
+		}
+		matchedStep = step
+		return nil, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	rawCodes := make([]string, authentity.RecoveryCodeCount)
+	hashes := make([]string, authentity.RecoveryCodeCount)
+	for i := range authentity.RecoveryCodeCount {
+		raw, err := generateRecoveryCode()
+		if err != nil {
+			return nil, err
+		}
+		rawCodes[i] = raw
+		hashes[i] = hashRecoveryCode(raw)
+	}
+
+	meta := authentity.TOTPMetadata{Enabled: true, LastTimestep: matchedStep}
+	run := func(txCtx context.Context) error {
+		if err := s.repo.ActivateTOTPAndSaveRecoveryCodes(txCtx, rl.ID, userID, meta, hashes); err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit.Record(txCtx, auditentity.Event{
+				RealmID:      &rl.ID,
+				EventType:    "auth.mfa.totp.enabled",
+				ActorType:    "user",
+				ActorID:      &userID,
+				ResourceType: "user_credential",
+				ResourceID:   userID.String(),
+				Outcome:      auditentity.OutcomeSuccess,
+			})
+		}
+		return nil
+	}
+	if s.tx != nil {
+		err = s.tx.WithinRealm(ctx, rl.ID, run)
+	} else {
+		err = run(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rawCodes, nil
+}
+
+func (s *MFAService) VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, code string) error {
+	return s.repo.GetTOTPForUpdate(ctx, realmID, userID, func(secretEncB64 string, meta authentity.TOTPMetadata) (*authentity.TOTPMetadata, error) {
+		if !meta.Enabled {
+			return nil, authentity.ErrMFANotConfigured
+		}
+		secret, err := s.decryptSecret(realmID, userID, secretEncB64)
+		if err != nil {
+			return nil, err
+		}
+		step, ok := s.totp.ValidateAt(strings.TrimSpace(code), secret, s.now())
+		if !ok {
+			return nil, authentity.ErrInvalidMFACode
+		}
+		if step <= meta.LastTimestep {
+			return nil, authentity.ErrMFACodeReused
+		}
+		updated := authentity.TOTPMetadata{Enabled: true, LastTimestep: step}
+		return &updated, nil
+	})
+}
+
+func (s *MFAService) ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, rawCode string) error {
+	run := func(txCtx context.Context) error {
+		if err := s.repo.ConsumeRecoveryCode(txCtx, realmID, userID, hashRecoveryCode(rawCode)); err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit.Record(txCtx, auditentity.Event{
+				RealmID:      &realmID,
+				EventType:    "auth.mfa.recovery_code.used",
+				ActorType:    "user",
+				ActorID:      &userID,
+				ResourceType: "mfa_recovery_code",
+				ResourceID:   userID.String(),
+				Outcome:      auditentity.OutcomeSuccess,
+			})
+		}
+		return nil
+	}
+	if s.tx != nil {
+		return s.tx.WithinRealm(ctx, realmID, run)
+	}
+	return run(ctx)
+}
+
+func (s *MFAService) Status(ctx context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error) {
+	return s.repo.GetTOTPStatus(ctx, realmID, userID)
+}
+
+func (s *MFAService) PendingEnrollment(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error) {
+	if s.cipher == nil {
+		return authentity.TOTPEnrollment{}, errors.New("envelope cipher required")
+	}
+	encB64, err := s.repo.GetPendingTOTPSecret(ctx, rl.ID, userID)
+	if err != nil {
+		return authentity.TOTPEnrollment{}, err
+	}
+	secret, err := s.decryptSecret(rl.ID, userID, encB64)
+	if err != nil {
+		return authentity.TOTPEnrollment{}, err
+	}
+	if accountName == "" {
+		accountName = userID.String()
+	}
+	issuer := rl.DisplayName
+	if issuer == "" {
+		issuer = rl.Slug
+	}
+	q := url.Values{}
+	q.Set("secret", secret)
+	q.Set("issuer", issuer)
+	q.Set("algorithm", "SHA1")
+	q.Set("digits", "6")
+	q.Set("period", "30")
+	uri := fmt.Sprintf("otpauth://totp/%s:%s?%s",
+		url.PathEscape(issuer),
+		url.PathEscape(accountName),
+		q.Encode(),
+	)
+	return authentity.TOTPEnrollment{
+		Secret:          secret,
+		ProvisioningURI: uri,
+	}, nil
+}
+
+func (s *MFAService) DisableTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID) error {
+	run := func(txCtx context.Context) error {
+		if err := s.repo.DisableTOTP(txCtx, rl.ID, userID); err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit.Record(txCtx, auditentity.Event{
+				RealmID:      &rl.ID,
+				EventType:    "auth.mfa.totp.disabled",
+				ActorType:    "user",
+				ActorID:      &userID,
+				ResourceType: "user_credential",
+				ResourceID:   userID.String(),
+				Outcome:      auditentity.OutcomeSuccess,
+			})
+		}
+		return nil
+	}
+	if s.tx != nil {
+		return s.tx.WithinRealm(ctx, rl.ID, run)
+	}
+	return run(ctx)
+}
+
+func (s *MFAService) RenderQRPNG(provisioningURI string, size int) ([]byte, error) {
+	if size <= 0 || size > 512 {
+		size = 200
+	}
+	return s.totp.RenderQRPNG(provisioningURI, size, size)
+}
+
+func (s *MFAService) decryptSecret(realmID, userID uuid.UUID, encB64 string) (string, error) {
+	rawEnc, err := base64.StdEncoding.DecodeString(encB64)
+	if err != nil {
+		return "", fmt.Errorf("decode totp secret: %w", err)
+	}
+	plain, err := s.cipher.Decrypt(authentity.UserTOTPPurpose, totpAAD(realmID, userID), rawEnc)
+	if err != nil {
+		return "", fmt.Errorf("decrypt totp secret: %w", err)
+	}
+	return string(plain), nil
+}
+
+func totpAAD(realmID, userID uuid.UUID) []byte {
+	return []byte("realm:" + realmID.String() + ":user:" + userID.String())
+}
+
+func generateRecoveryCode() (string, error) {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	var out [14]byte
+	pos := 0
+	for i, b := range buf {
+		if i > 0 && i%4 == 0 {
+			out[pos] = '-'
+			pos++
+		}
+		out[pos] = alphabet[int(b)%len(alphabet)]
+		pos++
+	}
+	return string(out[:]), nil
+}
+
+func hashRecoveryCode(raw string) string {
+	normalized := strings.ToUpper(strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(raw), "-", ""), " ", ""))
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
+}
