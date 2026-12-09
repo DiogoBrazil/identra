@@ -366,6 +366,10 @@ select:disabled {
   border-color: #a8a69c;
 }
 
+.inline-form {
+  margin: -0.25rem 0 1.25rem;
+}
+
 .btn-danger-outline {
   background: var(--surface);
   color: var(--danger-text);

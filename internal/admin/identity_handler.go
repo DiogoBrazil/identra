@@ -3,11 +3,13 @@ package admin
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 
 	"github.com/google/uuid"
 
+	"github.com/DiogoBrazil/identra/internal/auth"
 	"github.com/DiogoBrazil/identra/internal/identity"
 	"github.com/DiogoBrazil/identra/internal/realm"
 )
@@ -22,6 +24,7 @@ func (h *Handler) registerIdentityRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/realms/{id}/users/{user_id}", h.requireAuth(false, h.handleGetUser))
 	mux.Handle("PATCH /api/v1/admin/realms/{id}/users/{user_id}", h.requireAuth(true, h.handleUpdateUser))
 	mux.Handle("DELETE /api/v1/admin/realms/{id}/users/{user_id}", h.requireAuth(true, h.handleDeleteUser))
+	mux.Handle("POST /api/v1/admin/realms/{id}/users/{user_id}/send-verification", h.requireAuth(true, h.handleSendVerification))
 }
 
 func (h *Handler) authorizeRealmAccess(w http.ResponseWriter, r *http.Request, actor SessionActor, action string) (uuid.UUID, bool) {
@@ -114,6 +117,14 @@ func (h *Handler) handlePublishSchema(w http.ResponseWriter, r *http.Request, ac
 type createUserRequest struct {
 	Attributes map[string]any `json:"attributes"`
 	Password   string         `json:"password,omitempty"`
+	// EmailVerified creates the user with the e-mail already verified. Otherwise a verification
+	// link is e-mailed when the instance can deliver it, and the user signs in only after using it.
+	EmailVerified bool `json:"email_verified"`
+}
+
+type createUserResponse struct {
+	identity.User
+	VerificationEmailSent bool `json:"verification_email_sent"`
 }
 
 func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request, actor SessionActor) {
@@ -147,13 +158,75 @@ func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request, actor
 		}
 	}
 
-	created, err := h.identitySvc.CreateUser(r.Context(), realmID, "administrator", &actor.AdminID, req.Attributes, req.Password)
+	created, err := h.identitySvc.CreateUserWithOptions(r.Context(), realmID, "administrator", &actor.AdminID, req.Attributes, req.Password,
+		identity.CreateUserOptions{EmailVerified: req.EmailVerified})
 	if err != nil {
 		h.writeIdentityError(w, r, err)
 		return
 	}
+	resp := createUserResponse{User: created}
+	if !created.EmailVerified() {
+		resp.VerificationEmailSent = h.sendVerification(r, realmID, created, actor)
+	}
 	w.Header().Set("ETag", formatVersionETag(created.Version))
-	writeJSON(w, http.StatusCreated, created)
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+// sendVerification e-mails a verification link to u when the realm and instance allow it. Failures
+// are logged: the user exists either way and the administrator can resend the link later.
+func (h *Handler) sendVerification(r *http.Request, realmID uuid.UUID, u identity.User, actor SessionActor) bool {
+	if h.verifySvc == nil || h.realmSvc == nil {
+		return false
+	}
+	rl, err := h.realmSvc.GetByID(r.Context(), realmID)
+	if err != nil || !h.verifySvc.CanSend(rl) || identity.EmailAddress(u, rl.Settings.RecoveryEmailAttribute) == "" {
+		return false
+	}
+	if err := h.verifySvc.SendVerification(r.Context(), rl, u, "administrator", &actor.AdminID, ""); err != nil {
+		slog.ErrorContext(r.Context(), "send verification e-mail failed", "realm_id", realmID, "error", err)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) handleSendVerification(w http.ResponseWriter, r *http.Request, actor SessionActor) {
+	realmID, ok := h.authorizeRealmAccess(w, r, actor, "send_user_verification")
+	if !ok {
+		return
+	}
+	userID, err := uuid.Parse(r.PathValue("user_id"))
+	if err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid user UUID")
+		return
+	}
+	u, err := h.identitySvc.GetUser(r.Context(), realmID, userID)
+	if err != nil {
+		h.writeIdentityError(w, r, err)
+		return
+	}
+	if u.EmailVerified() {
+		writeProblem(w, r, http.StatusConflict, "already_verified", "User e-mail is already verified")
+		return
+	}
+	if h.verifySvc == nil || h.realmSvc == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "verification_unavailable", "E-mail delivery is not configured")
+		return
+	}
+	rl, err := h.realmSvc.GetByID(r.Context(), realmID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to load realm")
+		return
+	}
+	switch err := h.verifySvc.SendVerification(r.Context(), rl, u, "administrator", &actor.AdminID, ""); {
+	case errors.Is(err, auth.ErrVerificationUnavailable):
+		writeProblem(w, r, http.StatusPreconditionFailed, "verification_unavailable", "Realm has no e-mail attribute or the instance has no SMTP configured")
+	case errors.Is(err, auth.ErrNoEmailAddress):
+		writeProblem(w, r, http.StatusUnprocessableEntity, "no_email_address", "User has no e-mail address")
+	case err != nil:
+		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to send verification e-mail")
+	default:
+		w.WriteHeader(http.StatusAccepted)
+	}
 }
 
 func (h *Handler) handleListUsers(w http.ResponseWriter, r *http.Request, actor SessionActor) {
@@ -193,6 +266,8 @@ func (h *Handler) handleGetUser(w http.ResponseWriter, r *http.Request, actor Se
 type updateUserRequest struct {
 	Version    *int           `json:"version"`
 	Attributes map[string]any `json:"attributes"`
+	// EmailVerified, when present, marks the e-mail verified or unverified.
+	EmailVerified *bool `json:"email_verified,omitempty"`
 }
 
 func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request, actor SessionActor) {
@@ -216,10 +291,42 @@ func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 
-	updated, err := h.identitySvc.UpdateUserProfile(r.Context(), realmID, "administrator", &actor.AdminID, userID, expectedVersion, req.Attributes, false)
+	before, err := h.identitySvc.GetUser(r.Context(), realmID, userID)
 	if err != nil {
 		h.writeIdentityError(w, r, err)
 		return
+	}
+	updated := before
+	if len(req.Attributes) > 0 || req.EmailVerified == nil {
+		updated, err = h.identitySvc.UpdateUserProfile(r.Context(), realmID, "administrator", &actor.AdminID, userID, expectedVersion, req.Attributes, false)
+		if err != nil {
+			h.writeIdentityError(w, r, err)
+			return
+		}
+	} else if before.Version != expectedVersion {
+		h.writeIdentityError(w, r, identity.ErrUserConflict)
+		return
+	}
+
+	// A new e-mail address must be verified again, unless the administrator vouches for it now.
+	emailChanged := false
+	if h.realmSvc != nil {
+		if rl, err := h.realmSvc.GetByID(r.Context(), realmID); err == nil {
+			emailChanged = identity.EmailChanged(before, updated, rl.Settings.RecoveryEmailAttribute)
+		}
+	}
+	verified := updated.EmailVerified() && !emailChanged
+	if req.EmailVerified != nil {
+		verified = *req.EmailVerified
+	}
+	if verified != updated.EmailVerified() {
+		if updated, err = h.identitySvc.SetEmailVerified(r.Context(), realmID, "administrator", &actor.AdminID, userID, verified); err != nil {
+			h.writeIdentityError(w, r, err)
+			return
+		}
+	}
+	if emailChanged && !verified {
+		h.sendVerification(r, realmID, updated, actor)
 	}
 	w.Header().Set("ETag", formatVersionETag(updated.Version))
 	writeJSON(w, http.StatusOK, updated)

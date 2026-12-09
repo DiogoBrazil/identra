@@ -16,6 +16,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/audit"
 	"github.com/DiogoBrazil/identra/internal/crypto"
+	"github.com/DiogoBrazil/identra/internal/identity"
 	"github.com/DiogoBrazil/identra/internal/realm"
 )
 
@@ -98,10 +99,7 @@ func TestMFASSRFlowsAccountPortalThemeAndFriendlyFallbacks(t *testing.T) {
 	}
 
 	// 4. Register user and exercise Account Portal self-service TOTP enroll/QR/confirm & password mismatch
-	reg, err := authSvc.RegisterSelf(ctx, rlOpt, map[string]any{"name": "Carol Silva", "email": "carol@example.com"}, "carol-strong-password-15", "10.0.0.1", "ua")
-	if err != nil {
-		t.Fatalf("RegisterSelf: %v", err)
-	}
+	reg := seedUserSession(t, authSvc, rlOpt, map[string]any{"name": "Carol Silva", "email": "carol@example.com"}, "carol-strong-password-15")
 	ssoCookie := &http.Cookie{Name: UserSessionCookieName, Value: reg.RawSessionToken}
 	csrfCookie := &http.Cookie{Name: AuthCSRFCookieName, Value: reg.RawCSRFToken}
 
@@ -252,19 +250,22 @@ func TestMFASSRFlowsAccountPortalThemeAndFriendlyFallbacks(t *testing.T) {
 	muxReq := http.NewServeMux()
 	hReq.RegisterRoutes(muxReq)
 
-	// Self-register new user in mfa_policy=required realm redirects straight to /mfa/setup
+	// A verified user signing in to an mfa_policy=required realm goes straight to /mfa/setup
+	if _, err := idSvc.CreateUserWithOptions(ctx, rlReq.ID, "administrator", nil, map[string]any{"name": "Dana Costa", "email": "dana@example.com"},
+		"dana-strong-password-15", identity.CreateUserOptions{EmailVerified: true}); err != nil {
+		t.Fatal(err)
+	}
 	wSetupLogin := httptest.NewRecorder()
-	muxReq.ServeHTTP(wSetupLogin, httptest.NewRequest(http.MethodGet, "/realms/acme/register", nil))
+	muxReq.ServeHTTP(wSetupLogin, httptest.NewRequest(http.MethodGet, "/realms/acme/login", nil))
 	var reqCSRF *http.Cookie
 	for _, c := range wSetupLogin.Result().Cookies() {
 		if c.Name == AuthCSRFCookieName {
 			reqCSRF = c
 		}
 	}
-	reqRegSetup := httptest.NewRequest(http.MethodPost, "/realms/acme/register", strings.NewReader(url.Values{
+	reqRegSetup := httptest.NewRequest(http.MethodPost, "/realms/acme/login", strings.NewReader(url.Values{
 		"_csrf":      {reqCSRF.Value},
-		"attr_name":  {"Dana Costa"},
-		"attr_email": {"dana@example.com"},
+		"identifier": {"dana@example.com"},
 		"password":   {"dana-strong-password-15"},
 	}.Encode()))
 	reqRegSetup.Header.Set("Content-Type", "application/x-www-form-urlencoded")

@@ -931,17 +931,19 @@ func (r *PostgresRepository) loadClaimSubject(ctx context.Context, realmID uuid.
 		return ClaimSubject{}, client.Client{}, err
 	}
 	var rawAttrs, rawSchema, rawRealm []byte
+	var emailVerified bool
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT u.attributes, s.definition, rl.settings FROM users u
+			SELECT u.attributes, s.definition, rl.settings, u.email_verified_at IS NOT NULL FROM users u
 			JOIN realms rl ON rl.id = u.realm_id
 			LEFT JOIN user_schema_versions s ON s.realm_id = u.realm_id AND s.status = 'published'
-			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema, &rawRealm)
+			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema, &rawRealm, &emailVerified)
 	})
 	if err != nil {
 		return ClaimSubject{}, client.Client{}, err
 	}
 	sub, err := decodeClaimSubject(subUUID, rawAttrs, rawSchema, rawRealm)
+	sub.EmailVerified = emailVerified
 	return sub, c, err
 }
 

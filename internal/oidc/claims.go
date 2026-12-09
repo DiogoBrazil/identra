@@ -20,6 +20,8 @@ type ClaimSubject struct {
 	// Schema is the realm's published schema. Without one no attribute is released.
 	Schema *identity.SchemaDefinition
 	Realm  realm.Settings
+	// EmailVerified is released as email_verified alongside the email claim.
+	EmailVerified bool
 }
 
 // BuildClaims returns the attribute-derived claims for destination (client.DestinationAccessToken,
@@ -55,6 +57,10 @@ func BuildClaims(sub ClaimSubject, c client.Client, scopes []string, destination
 			}
 			if v, ok := sub.Attributes[attr.Name]; ok && v != nil && v != "" {
 				out[claimName] = v
+				if claimName == "email" {
+					// Only meaningful when the claim is the address the realm verifies.
+					out["email_verified"] = sub.EmailVerified && attr.Name == sub.Realm.RecoveryEmailAttribute
+				}
 			}
 		}
 	}

@@ -34,9 +34,7 @@ func TestRecoveryPagesAntiEnumerationContextAndRealmIsolation(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 
-	if _, err := authSvc.RegisterSelf(t.Context(), rlA, map[string]any{"name": "Ana", "email": "ana@example.com"}, "ana-strong-password-15", "10.0.0.1", "ua"); err != nil {
-		t.Fatal(err)
-	}
+	seedUserSession(t, authSvc, rlA, map[string]any{"name": "Ana", "email": "ana@example.com"}, "ana-strong-password-15")
 
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()

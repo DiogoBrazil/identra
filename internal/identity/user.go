@@ -28,7 +28,13 @@ type User struct {
 	Version       int            `json:"version"`
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
+	// EmailVerifiedAt is set once the user proved access to the realm e-mail attribute
+	// (verification link, password reset) or an administrator marked it verified.
+	EmailVerifiedAt *time.Time `json:"email_verified_at"`
 }
+
+// EmailVerified reports whether the user's e-mail has been verified.
+func (u User) EmailVerified() bool { return u.EmailVerifiedAt != nil }
 
 // UniqueAttributeEntry represents an atomic uniqueness & login lookup index row.
 type UniqueAttributeEntry struct {

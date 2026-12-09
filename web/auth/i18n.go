@@ -62,6 +62,18 @@ type Messages struct {
 	ResetInvalid            string
 	ResetDone               string
 	PasswordMismatch        string
+	VerifyTitle             string
+	VerifySubtitlePassword  string
+	VerifySubtitleConfirm   string
+	VerifyButton            string
+	VerifyPasswordButton    string
+	VerifyInvalid           string
+	VerifyDone              string
+	VerifySentTitle         string
+	VerifySent              string
+	EmailNotVerified        string
+	VerifyResendButton      string
+	VerifyResent            string
 	RevokeAllButton         string
 	RevokeAllHint           string
 	RegistrationDisabled    string
@@ -169,6 +181,18 @@ var translations = map[string]Messages{
 		ResetInvalid:            "O link de redefinição é inválido, expirou ou já foi utilizado. Solicite um novo link.",
 		ResetDone:               "Senha redefinida. Todas as sessões foram encerradas; entre novamente.",
 		PasswordMismatch:        "As senhas informadas não coincidem.",
+		VerifyTitle:             "Confirmar e-mail",
+		VerifySubtitlePassword:  "Defina sua senha para confirmar o e-mail e ativar sua conta.",
+		VerifySubtitleConfirm:   "Confirme seu e-mail para liberar o acesso à sua conta.",
+		VerifyButton:            "Confirmar e-mail",
+		VerifyPasswordButton:    "Salvar senha e confirmar",
+		VerifyInvalid:           "O link de confirmação é inválido, expirou ou já foi utilizado. Entre com sua conta ou peça ao administrador um novo link.",
+		VerifyDone:              "E-mail confirmado. Agora você já pode entrar.",
+		VerifySentTitle:         "Confirme seu e-mail",
+		VerifySent:              "Enviamos um link de confirmação para o seu e-mail. Abra-o em até 24 horas para definir sua senha e ativar a conta.",
+		EmailNotVerified:        "Seu e-mail ainda não foi confirmado. Abra o link que enviamos ou solicite um novo abaixo.",
+		VerifyResendButton:      "Reenviar link de confirmação",
+		VerifyResent:            "Se o seu e-mail ainda não foi confirmado, um novo link foi enviado.",
 		RevokeAllButton:         "Encerrar todas as sessões",
 		RevokeAllHint:           "Sai de todos os dispositivos e aplicações, incluindo este navegador.",
 		RegistrationDisabled:    "O autocadastro está desabilitado para este realm. Contate o administrador para obter acesso.",
@@ -274,6 +298,18 @@ var translations = map[string]Messages{
 		ResetInvalid:            "The reset link is invalid, expired or already used. Request a new link.",
 		ResetDone:               "Password reset. Every session was signed out; please sign in again.",
 		PasswordMismatch:        "The passwords do not match.",
+		VerifyTitle:             "Confirm e-mail",
+		VerifySubtitlePassword:  "Choose your password to confirm your e-mail and activate your account.",
+		VerifySubtitleConfirm:   "Confirm your e-mail to unlock access to your account.",
+		VerifyButton:            "Confirm e-mail",
+		VerifyPasswordButton:    "Save password and confirm",
+		VerifyInvalid:           "The confirmation link is invalid, expired or already used. Sign in or ask an administrator for a new link.",
+		VerifyDone:              "E-mail confirmed. You can sign in now.",
+		VerifySentTitle:         "Check your e-mail",
+		VerifySent:              "We sent a confirmation link to your e-mail. Open it within 24 hours to choose your password and activate your account.",
+		EmailNotVerified:        "Your e-mail is not confirmed yet. Open the link we sent or request a new one below.",
+		VerifyResendButton:      "Resend confirmation link",
+		VerifyResent:            "If your e-mail is still unconfirmed, a new link has been sent.",
 		RevokeAllButton:         "Sign out of all sessions",
 		RevokeAllHint:           "Signs out of every device and application, including this browser.",
 		RegistrationDisabled:    "Self-registration is disabled for this realm. Contact an administrator to request an account.",

@@ -27,6 +27,7 @@ func (m mapRealmReader) GetBySlug(_ context.Context, slug string) (realm.Realm, 
 
 func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 	authSvc, idSvc, _, _, rlA := setupAuthTestService(t, true)
+	verify, notifier := enableVerification(authSvc, &rlA)
 	rlB := realm.Realm{
 		ID:          uuid.New(),
 		Slug:        "beta",
@@ -42,6 +43,7 @@ func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
+	h.SetVerificationService(verify)
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 
@@ -72,6 +74,9 @@ func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 	if wRegGet.Code != http.StatusOK || !strings.Contains(wRegGet.Body.String(), `name="attr_email"`) {
 		t.Fatalf("expected dynamic attr_email field on register page, status=%d", wRegGet.Code)
 	}
+	if strings.Contains(wRegGet.Body.String(), `name="password"`) {
+		t.Fatal("register page must not ask for a password: it is chosen through the e-mail link")
+	}
 
 	// 3. GET /realms/beta/register returns 403 when self-registration is disabled
 	wBetaReg := httptest.NewRecorder()
@@ -94,23 +99,55 @@ func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 		t.Fatalf("expected 403 without CSRF token, got %d", wNoCSRF.Code)
 	}
 
-	// 5. Valid POST /realms/acme/register sets realm-isolated SSO cookie (Path=/realms/acme)
+	// 5. Valid POST /realms/acme/register opens no session: it e-mails the verification link.
 	formValid := url.Values{
 		"_csrf":      {csrfCookie.Value},
 		"attr_name":  {"Bob"},
 		"attr_email": {"bob@example.com"},
-		"password":   {"bob-strong-password-15"},
 	}
-	reqReg := httptest.NewRequest(http.MethodPost, "/realms/acme/register", strings.NewReader(formValid.Encode()))
-	reqReg.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqReg.AddCookie(csrfCookie)
-	wReg := httptest.NewRecorder()
-	mux.ServeHTTP(wReg, reqReg)
-	if wReg.Code != http.StatusSeeOther {
-		t.Fatalf("expected 303 redirect to account after register, got %d: %s", wReg.Code, wReg.Body.String())
+	post := func(path string, form url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(csrfCookie)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	wReg := post("/realms/acme/register", formValid)
+	if wReg.Code != http.StatusOK || !strings.Contains(wReg.Body.String(), "24") {
+		t.Fatalf("expected the check-your-e-mail page after register, got %d: %s", wReg.Code, wReg.Body.String())
+	}
+	for _, c := range wReg.Result().Cookies() {
+		if c.Name == UserSessionCookieName {
+			t.Fatal("registration must not open a session before the e-mail is verified")
+		}
+	}
+
+	// 5b. The link shows the password form; mismatched passwords are rejected; then it verifies.
+	token := notifier.lastToken(t)
+	wVerifyPage := httptest.NewRecorder()
+	mux.ServeHTTP(wVerifyPage, httptest.NewRequest(http.MethodGet, "/realms/acme/verify-email?token="+url.QueryEscape(token), nil))
+	if wVerifyPage.Code != http.StatusOK || !strings.Contains(wVerifyPage.Body.String(), `name="confirm_password"`) {
+		t.Fatalf("expected set-password form on verification link, got %d", wVerifyPage.Code)
+	}
+	if w := post("/realms/acme/verify-email", url.Values{"_csrf": {csrfCookie.Value}, "token": {token}, "new_password": {"bob-strong-password-15"}, "confirm_password": {"other-password-15"}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on password mismatch, got %d", w.Code)
+	}
+	if w := post("/realms/acme/verify-email", url.Values{"_csrf": {csrfCookie.Value}, "token": {token}, "new_password": {"bob-strong-password-15"}, "confirm_password": {"bob-strong-password-15"}}); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "alert-success") {
+		t.Fatalf("expected login page with success after verification, got %d", w.Code)
+	}
+	wBadLink := httptest.NewRecorder()
+	mux.ServeHTTP(wBadLink, httptest.NewRequest(http.MethodGet, "/realms/acme/verify-email?token="+url.QueryEscape(token), nil))
+	if wBadLink.Code != http.StatusBadRequest {
+		t.Fatalf("a used verification link must be rejected, got %d", wBadLink.Code)
+	}
+
+	wLogin := post("/realms/acme/login", url.Values{"_csrf": {csrfCookie.Value}, "identifier": {"bob@example.com"}, "password": {"bob-strong-password-15"}})
+	if wLogin.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 after login of verified user, got %d: %s", wLogin.Code, wLogin.Body.String())
 	}
 	var ssoCookie, newCSRFCookie *http.Cookie
-	for _, c := range wReg.Result().Cookies() {
+	for _, c := range wLogin.Result().Cookies() {
 		switch c.Name {
 		case UserSessionCookieName:
 			ssoCookie = c
@@ -175,4 +212,56 @@ func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 		t.Fatalf("unexpected user profile after update: %+v err=%v", u, err)
 	}
 	_ = identity.ErrUserNotFound
+}
+
+func TestLoginOfUnverifiedUserOffersResend(t *testing.T) {
+	authSvc, idSvc, _, _, rl := setupAuthTestService(t, false)
+	verify, notifier := enableVerification(authSvc, &rl)
+	h, err := NewHandler(authSvc, idSvc, mapRealmReader{rl.Slug: rl}, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetVerificationService(verify)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	if _, err := idSvc.CreateUser(context.Background(), rl.ID, "administrator", nil, map[string]any{"name": "Rui", "email": "rui@example.com"}, "rui-strong-password-15"); err != nil {
+		t.Fatal(err)
+	}
+
+	wGet := httptest.NewRecorder()
+	mux.ServeHTTP(wGet, httptest.NewRequest(http.MethodGet, "/realms/acme/login", nil))
+	var csrf *http.Cookie
+	for _, c := range wGet.Result().Cookies() {
+		if c.Name == AuthCSRFCookieName {
+			csrf = c
+		}
+	}
+	login := url.Values{"_csrf": {csrf.Value}, "identifier": {"rui@example.com"}, "password": {"rui-strong-password-15"}}
+	req := httptest.NewRequest(http.MethodPost, "/realms/acme/login", strings.NewReader(login.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(csrf)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "/verify-email/resend") {
+		t.Fatalf("expected 403 with resend form for unverified user, got %d", w.Code)
+	}
+	var challenge *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == MFAChallengeCookieName {
+			challenge = c
+		}
+	}
+	if challenge == nil {
+		t.Fatal("expected signed resend cookie")
+	}
+
+	resend := httptest.NewRequest(http.MethodPost, "/realms/acme/verify-email/resend", strings.NewReader(url.Values{"_csrf": {csrf.Value}}.Encode()))
+	resend.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resend.AddCookie(csrf)
+	resend.AddCookie(challenge)
+	wResend := httptest.NewRecorder()
+	mux.ServeHTTP(wResend, resend)
+	if wResend.Code != http.StatusOK || len(notifier.links) != 1 || notifier.recipients[0] != "rui@example.com" {
+		t.Fatalf("expected one verification e-mail after resend, got %d %+v", wResend.Code, notifier.recipients)
+	}
 }

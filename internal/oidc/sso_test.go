@@ -919,3 +919,19 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 		t.Fatalf("expected realm-b to force separate login instead of sharing realm-a SSO, got %s", respB.Request.URL.String())
 	}
 }
+
+func (m *ssoHarness) SetEmailVerified(_ context.Context, realmID, userID uuid.UUID, verified bool, _ audit.Event) (identity.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[realmID][userID]
+	if !ok {
+		return identity.User{}, identity.ErrUserNotFound
+	}
+	u.EmailVerifiedAt = nil
+	if verified {
+		now := time.Now().UTC()
+		u.EmailVerifiedAt = &now
+	}
+	m.users[realmID][userID] = u
+	return u, nil
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -42,6 +43,7 @@ type Handler struct {
 	realms         RealmReader
 	flowStore      AuthFlowStore
 	recovery       *RecoveryService
+	verify         *VerificationService
 	mfaSvc         *MFAService
 	mfaCookieKey   []byte
 	templates      map[string]*template.Template
@@ -77,6 +79,11 @@ func NewHandler(
 // SetAuthFlowStore attaches the OIDC auth-request and consent store for SSO flows.
 func (h *Handler) SetAuthFlowStore(store AuthFlowStore) {
 	h.flowStore = store
+}
+
+// SetVerificationService enables e-mail verification pages and the resend action.
+func (h *Handler) SetVerificationService(svc *VerificationService) {
+	h.verify = svc
 }
 
 // SetRecoveryService enables the self-service password reset pages.
@@ -119,6 +126,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/forgot-password", h.handleForgotPasswordSubmit)
 	mux.HandleFunc("GET /realms/{slug}/reset-password", h.handleResetPasswordPage)
 	mux.HandleFunc("POST /realms/{slug}/reset-password", h.handleResetPasswordSubmit)
+	mux.HandleFunc("GET /realms/{slug}/verify-email", h.handleVerifyEmailPage)
+	mux.HandleFunc("POST /realms/{slug}/verify-email", h.handleVerifyEmailSubmit)
+	mux.HandleFunc("POST /realms/{slug}/verify-email/resend", h.handleVerifyEmailResend)
 	mux.HandleFunc("POST /realms/{slug}/account/logout", h.handleLogout)
 	mux.HandleFunc("GET /realms/{slug}/oidc/login", h.handleOIDCLogin)
 	mux.HandleFunc("GET /realms/{slug}/consent", h.handleConsentPage)
@@ -150,6 +160,8 @@ func IsAuthUIPath(path string) bool {
 		sub == "/consent" ||
 		sub == "/forgot-password" ||
 		sub == "/reset-password" ||
+		sub == "/verify-email" ||
+		sub == "/verify-email/resend" ||
 		sub == "/mfa" ||
 		strings.HasPrefix(sub, "/mfa/") ||
 		strings.HasPrefix(sub, "/account/") ||
@@ -288,6 +300,16 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 		data.PrefillIdentifier = identifier
+		if errors.Is(err, ErrEmailNotVerified) && res.User.ID != uuid.Nil {
+			// The password was proven: a short-lived signed cookie lets this browser ask for a new link.
+			data.Error = msg.EmailNotVerified
+			if h.verify.CanSend(rl) {
+				h.issueMFAChallengeCookie(w, rl, res.User.ID, mfaPurposeVerifyEmail, authReqID)
+				data.EmailUnverified = true
+			}
+			h.render(w, http.StatusForbidden, "login.html", data)
+			return
+		}
 
 		status := http.StatusUnauthorized
 		if errors.Is(err, ErrRateLimited) {
@@ -309,7 +331,7 @@ func (h *Handler) loginPageData(r *http.Request, rl realm.Realm, msg authweb.Mes
 	data := h.basePageData(rl, msg, msg.SignInTitle, false, csrfToken)
 	data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
 	data.AuthRequestID = authReqID
-	data.SelfRegistrationEnabled = rl.Settings.SelfRegistrationEnabled
+	data.SelfRegistrationEnabled = h.selfRegistrationAvailable(rl)
 	data.PasswordResetAvailable = h.recovery.Available(rl)
 	return data
 }
@@ -338,7 +360,7 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
-	if !rl.Settings.SelfRegistrationEnabled {
+	if !h.selfRegistrationAvailable(rl) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationDisabled)
 		return
 	}
@@ -368,7 +390,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
-	if !rl.Settings.SelfRegistrationEnabled {
+	if !h.selfRegistrationAvailable(rl) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationDisabled)
 		return
 	}
@@ -400,14 +422,14 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	password := r.FormValue("password")
-	res, err := h.authSvc.RegisterSelf(r.Context(), rl, attrs, password, h.clientIP(r), r.UserAgent())
+	created, err := h.authSvc.RegisterSelf(r.Context(), rl, attrs, h.clientIP(r), authReqID)
+	if err != nil && created.ID != uuid.Nil {
+		// The account exists but the e-mail could not be queued; "forgot password" or a later
+		// sign-in attempt can still deliver a link, so the user gets the same confirmation page.
+		slog.ErrorContext(r.Context(), "verification e-mail after self-registration failed", "realm", rl.Slug, "error", err)
+		err = nil
+	}
 	if err != nil {
-		if errors.Is(err, ErrMFASetupRequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil {
-			h.issueMFAChallengeCookie(w, rl, res.User.ID, mfaPurposeSetup, authReqID)
-			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/mfa/setup", http.StatusSeeOther)
-			return
-		}
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
@@ -419,8 +441,6 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrRateLimited):
 			status = http.StatusTooManyRequests
 			data.Error = msg.RateLimited
-		case errors.Is(err, ErrWeakPassword):
-			data.Error = msg.WeakPassword
 		default:
 			// Anti-enumeration: ErrDuplicateAttribute and schema validation return the same generic error.
 			data.Error = msg.RegistrationGeneric
@@ -429,8 +449,37 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.setRealmSessionCookies(w, rl, res.RawSessionToken, res.RawCSRFToken)
-	h.redirectAfterAuthentication(w, r, rl, authReqID)
+	data := h.basePageData(rl, msg, msg.VerifySentTitle, false, "")
+	data.VerifySent = true
+	data.AuthRequestID = authReqID
+	h.render(w, http.StatusOK, "verify_email.html", data)
+}
+
+// reverifyChangedEmail clears the verification when the user changed the realm e-mail attribute
+// and sends a link to the new address. The next sign-in requires that link.
+func (h *Handler) reverifyChangedEmail(r *http.Request, rl realm.Realm, before, after identity.User) identity.User {
+	attr := rl.Settings.RecoveryEmailAttribute
+	if !EmailVerificationRequired(rl) || !after.EmailVerified() || !identity.EmailChanged(before, after, attr) {
+		return after
+	}
+	ctx := r.Context()
+	cleared, err := h.identitySvc.SetEmailVerified(ctx, rl.ID, "user", &after.ID, after.ID, false)
+	if err != nil {
+		slog.ErrorContext(ctx, "clear e-mail verification after change failed", "realm", rl.Slug, "error", err)
+		return after
+	}
+	if identity.EmailAddress(cleared, attr) != "" && h.verify.CanSend(rl) {
+		if err := h.verify.SendVerification(ctx, rl, cleared, "user", &cleared.ID, ""); err != nil {
+			slog.ErrorContext(ctx, "verification e-mail after change failed", "realm", rl.Slug, "error", err)
+		}
+	}
+	return cleared
+}
+
+// selfRegistrationAvailable reports whether the realm accepts sign-ups: enabled by the realm and
+// able to e-mail the verification link that sets the first password.
+func (h *Handler) selfRegistrationAvailable(rl realm.Realm) bool {
+	return rl.Settings.SelfRegistrationEnabled && h.verify.CanSend(rl)
 }
 
 func (h *Handler) handleAccountPage(w http.ResponseWriter, r *http.Request) {
@@ -479,6 +528,7 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 		h.renderAccountWithTab(w, r, rl, sess, user, "profile", err.Error(), "", nil)
 		return
 	}
+	updated = h.reverifyChangedEmail(r, rl, user, updated)
 	h.renderAccountWithTab(w, r, rl, sess, updated, "profile", "", msg.SuccessSaved, nil)
 }
 
@@ -775,6 +825,9 @@ type pageData struct {
 	ConsentScopes            []string
 	Error                    string
 	Success                  string
+	EmailUnverified          bool
+	VerifySent               bool
+	VerifyNeedsPassword      bool
 }
 
 type fieldView struct {

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -133,6 +135,17 @@ func (s *Service) GetPublishedSchema(ctx context.Context, realmID uuid.UUID) (Sc
 // CreateUser validates attrs against the realm's published schema, extracts unique index entries,
 // hashes optional password via Argon2id, and creates the user atomically.
 func (s *Service) CreateUser(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, attrs map[string]any, password string) (User, error) {
+	return s.CreateUserWithOptions(ctx, realmID, actorType, actorID, attrs, password, CreateUserOptions{})
+}
+
+// CreateUserOptions carries optional state for a new user.
+type CreateUserOptions struct {
+	// EmailVerified creates the user with the e-mail already verified (administrator decision).
+	EmailVerified bool
+}
+
+// CreateUserWithOptions is CreateUser with explicit initial state.
+func (s *Service) CreateUserWithOptions(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, attrs map[string]any, password string, opts CreateUserOptions) (User, error) {
 	schemaVer, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
 	if err != nil {
 		return User{}, err
@@ -175,6 +188,10 @@ func (s *Service) CreateUser(ctx context.Context, realmID uuid.UUID, actorType s
 		Attributes:    clonedAttrs,
 		SchemaVersion: schemaVer.VersionNumber,
 		Version:       1,
+	}
+	if opts.EmailVerified {
+		now := time.Now().UTC()
+		u.EmailVerifiedAt = &now
 	}
 
 	ev := audit.Event{
@@ -290,6 +307,35 @@ func (s *Service) UpdateUserProfile(ctx context.Context, realmID uuid.UUID, acto
 		Outcome:      audit.OutcomeSuccess,
 	}
 	return s.repo.UpdateUser(ctx, realmID, userID, expectedVersion, merged, schemaVer.VersionNumber, uniqueEntries, ev)
+}
+
+// SetEmailVerified marks the user's e-mail as verified or unverified.
+func (s *Service) SetEmailVerified(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, verified bool) (User, error) {
+	eventType := "user.email_verification.revoked"
+	if verified {
+		eventType = "user.email_verification.verified"
+	}
+	return s.repo.SetEmailVerified(ctx, realmID, userID, verified, audit.Event{
+		EventType:    eventType,
+		ActorType:    actorType,
+		ActorID:      actorID,
+		ResourceType: "user",
+		Outcome:      audit.OutcomeSuccess,
+	})
+}
+
+// EmailAddress returns the trimmed value of the e-mail attribute attr, or "" when absent.
+func EmailAddress(u User, attr string) string {
+	if attr == "" {
+		return ""
+	}
+	v, _ := u.Attributes[attr].(string)
+	return strings.TrimSpace(v)
+}
+
+// EmailChanged reports whether the e-mail attribute attr differs between before and after.
+func EmailChanged(before, after User, attr string) bool {
+	return !strings.EqualFold(EmailAddress(before, attr), EmailAddress(after, attr))
 }
 
 // DisableUser disables a user account within realmID.

@@ -146,6 +146,12 @@ func (r *PostgresActionTokenRepository) ResetPassword(ctx context.Context, realm
 			DO UPDATE SET secret_data = EXCLUDED.secret_data, updated_at = NOW()`, realmID, userID, newHash); err != nil {
 			return fmt.Errorf("update password credential: %w", err)
 		}
+		// The reset link reached the realm e-mail address, which proves the user controls it.
+		if _, err := tx.Exec(ctx, `
+			UPDATE users SET email_verified_at = COALESCE(email_verified_at, clock_timestamp())
+			WHERE realm_id = $1 AND id = $2`, realmID, userID); err != nil {
+			return fmt.Errorf("mark e-mail verified: %w", err)
+		}
 		_, t, err := RevokeSessionsTx(ctx, tx, realmID, SessionScope{UserID: userID})
 		if err != nil {
 			return err

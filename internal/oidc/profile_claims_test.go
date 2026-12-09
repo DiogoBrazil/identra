@@ -119,3 +119,25 @@ func TestBuildClaimsLegacyRealmMappingAndMissingSchema(t *testing.T) {
 		t.Fatalf("without a published schema nothing is released, got %v", got)
 	}
 }
+
+func TestBuildClaimsReleasesEmailVerifiedWithEmail(t *testing.T) {
+	sub := claimTestSubject(map[string]string{"email": "email"})
+	sub.Realm.RecoveryEmailAttribute = "email"
+	c := client.Client{}
+
+	got := BuildClaims(sub, c, []string{"openid", "email"}, client.DestinationUserInfo)
+	if got["email_verified"] != false {
+		t.Fatalf("unverified user must carry email_verified=false, got %v", got)
+	}
+	sub.EmailVerified = true
+	if got := BuildClaims(sub, c, []string{"openid", "email"}, client.DestinationUserInfo); got["email_verified"] != true {
+		t.Fatalf("verified user must carry email_verified=true, got %v", got)
+	}
+	if got := BuildClaims(sub, c, []string{"openid", "profile"}, client.DestinationUserInfo); got["email_verified"] != nil {
+		t.Fatalf("email_verified requires the email scope, got %v", got)
+	}
+	sub.Realm.RecoveryEmailAttribute = "other_email"
+	if got := BuildClaims(sub, c, []string{"openid", "email"}, client.DestinationUserInfo); got["email_verified"] != false {
+		t.Fatalf("an address other than the verified one is never reported verified, got %v", got)
+	}
+}

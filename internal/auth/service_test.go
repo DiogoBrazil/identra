@@ -379,16 +379,16 @@ func TestAuthenticateSelfRegRehashAndChangePassword(t *testing.T) {
 	authSvc, idSvc, _, idRepo, rl := setupAuthTestService(t, false)
 
 	// 1. Self-registration rejected when disabled
-	if _, err := authSvc.RegisterSelf(ctx, rl, map[string]any{"name": "A", "email": "a@example.com"}, "long-enough-password-15", "10.0.0.1", "ua"); !errors.Is(err, ErrRegistrationDisabled) {
+	if _, err := authSvc.RegisterSelf(ctx, rl, map[string]any{"name": "A", "email": "a@example.com"}, "10.0.0.1", ""); !errors.Is(err, ErrRegistrationDisabled) {
 		t.Fatalf("expected ErrRegistrationDisabled, got %v", err)
 	}
 
-	// Enable self-reg and register user
+	// Without e-mail delivery, enabling self-registration is still not enough.
 	rl.Settings.SelfRegistrationEnabled = true
-	regRes, err := authSvc.RegisterSelf(ctx, rl, map[string]any{"name": "Alice", "email": "alice@example.com"}, "alice-strong-password-15", "10.0.0.1", "ua-1")
-	if err != nil {
-		t.Fatalf("RegisterSelf: %v", err)
+	if _, err := authSvc.RegisterSelf(ctx, rl, map[string]any{"name": "A", "email": "a@example.com"}, "10.0.0.1", ""); !errors.Is(err, ErrRegistrationDisabled) {
+		t.Fatalf("expected ErrRegistrationDisabled without verification e-mail, got %v", err)
 	}
+	regRes := seedUserSession(t, authSvc, rl, map[string]any{"name": "Alice", "email": "alice@example.com"}, "alice-strong-password-15")
 
 	// 2. Anti-enumeration: non-existent user vs wrong password return identical ErrInvalidCredentials
 	if _, err := authSvc.AuthenticatePassword(ctx, rl, "nobody@example.com", "any-password-here", "10.0.0.2", "ua"); !errors.Is(err, ErrInvalidCredentials) {
@@ -436,16 +436,10 @@ func TestRequiredMFARealmRejectsPasswordOnlySessions(t *testing.T) {
 	rl.Settings.SelfRegistrationEnabled = true
 	attrs := map[string]any{"name": "Test User", "email": "mfa-check@example.test"}
 	const password = "synthetic-password-for-test"
-	previous, err := authSvc.RegisterSelf(ctx, rl, attrs, password, "192.0.2.1", "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	previous := seedUserSession(t, authSvc, rl, attrs, password)
 	rl.Settings.MFAPolicy = "required"
 	if _, err := authSvc.AuthenticatePassword(ctx, rl, "mfa-check@example.test", password, "192.0.2.2", "test"); !errors.Is(err, ErrMFARequired) {
 		t.Errorf("MFA-required realm accepted a password-only login: %v", err)
-	}
-	if _, err := authSvc.RegisterSelf(ctx, rl, map[string]any{"name": "Another User", "email": "another@example.test"}, password, "192.0.2.3", "test"); !errors.Is(err, ErrMFARequired) {
-		t.Errorf("MFA-required realm accepted a password-only registration: %v", err)
 	}
 	if _, _, err := authSvc.ValidateSession(ctx, rl, previous.RawSessionToken); !errors.Is(err, ErrSessionInvalid) {
 		t.Errorf("MFA-required realm accepted a legacy password-only session: %v", err)
@@ -453,4 +447,36 @@ func TestRequiredMFARealmRejectsPasswordOnlySessions(t *testing.T) {
 	if count := len(repo.sessions[rl.ID]); count != 1 {
 		t.Fatalf("MFA-required flows created unexpected sessions: %d", count)
 	}
+}
+
+func (m *memIdentityRepo) SetEmailVerified(_ context.Context, realmID, userID uuid.UUID, verified bool, _ audit.Event) (identity.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[realmID][userID]
+	if !ok {
+		return identity.User{}, identity.ErrUserNotFound
+	}
+	u.EmailVerifiedAt = nil
+	if verified {
+		now := time.Now().UTC()
+		u.EmailVerifiedAt = &now
+	}
+	m.users[realmID][userID] = u
+	return u, nil
+}
+
+// seedUserSession creates a user with a password and a verified e-mail and opens an SSO session,
+// standing in for the former password-based self-registration in tests that need a signed-in user.
+func seedUserSession(t *testing.T, authSvc *Service, rl realm.Realm, attrs map[string]any, password string) AuthResult {
+	t.Helper()
+	ctx := context.Background()
+	user, err := authSvc.identitySvc.CreateUserWithOptions(ctx, rl.ID, "test", nil, attrs, password, identity.CreateUserOptions{EmailVerified: true})
+	if err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	res, err := authSvc.issueSessionWithAMR(ctx, rl, user, "ua", "", "", []string{"pwd"}, "1")
+	if err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	return res
 }

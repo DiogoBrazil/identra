@@ -39,7 +39,13 @@ type Handler struct {
 	cipher       *crypto.EnvelopeCipher
 	cookieSecure bool
 	authSvc      *auth.Service
+	verifySvc    *auth.VerificationService
 	serverInfo   ServerInfo
+}
+
+// SetVerificationService enables verification e-mails for users created or changed by administrators.
+func (h *Handler) SetVerificationService(svc *auth.VerificationService) {
+	h.verifySvc = svc
 }
 
 // NewHandler constructs the admin API HTTP handler.

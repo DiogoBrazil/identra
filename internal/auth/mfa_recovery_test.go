@@ -215,10 +215,7 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
 	mfaSvc.now = func() time.Time { return fixedNow }
 
-	reg, err := authSvc.RegisterSelf(ctx, rl, map[string]any{"name": "MFA User", "email": "mfa@example.com"}, "mfa-strong-password-15", "10.0.0.1", "ua")
-	if err != nil {
-		t.Fatalf("RegisterSelf: %v", err)
-	}
+	reg := seedUserSession(t, authSvc, rl, map[string]any{"name": "MFA User", "email": "mfa@example.com"}, "mfa-strong-password-15")
 
 	// 1. Enroll & Confirm TOTP
 	enrollment, err := mfaSvc.EnrollTOTP(ctx, rl, reg.User.ID, "mfa@example.com")

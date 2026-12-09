@@ -38,6 +38,7 @@ type Repository interface {
 	DisableUser(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, auditEvent audit.Event) (User, error)
 	DeleteUser(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, auditEvent audit.Event) error
 	FindByLoginIdentifier(ctx context.Context, realmID uuid.UUID, version int, candidates []LoginCandidate) (User, error)
+	SetEmailVerified(ctx context.Context, realmID, userID uuid.UUID, verified bool, auditEvent audit.Event) (User, error)
 }
 
 // PostgresRepository implements Repository using WithinRealmTx and PostgreSQL RLS.
@@ -176,7 +177,7 @@ func (r *PostgresRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 
 		if reindex != nil {
 			rows, err := tx.Query(ctx, `
-				SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
+				SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
 				FROM users WHERE realm_id = $1 FOR UPDATE
 			`, realmID)
 			if err != nil {
@@ -186,7 +187,7 @@ func (r *PostgresRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 			for rows.Next() {
 				var u User
 				var rawAttrs []byte
-				if err := rows.Scan(&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt); err != nil {
+				if err := rows.Scan(&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt); err != nil {
 					rows.Close()
 					return err
 				}
@@ -245,12 +246,12 @@ func (r *PostgresRepository) CreateUser(ctx context.Context, realmID uuid.UUID, 
 		}
 		var rawAttrs []byte
 		err := tx.QueryRow(ctx, `
-			INSERT INTO users (id, realm_id, enabled, attributes, schema_version)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
-		`, user.ID, realmID, user.Enabled, attrBytes, user.SchemaVersion).Scan(
+			INSERT INTO users (id, realm_id, enabled, attributes, schema_version, email_verified_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+		`, user.ID, realmID, user.Enabled, attrBytes, user.SchemaVersion, user.EmailVerifiedAt).Scan(
 			&created.ID, &created.RealmID, &created.Enabled, &created.LockedUntil,
-			&rawAttrs, &created.SchemaVersion, &created.Version, &created.CreatedAt, &created.UpdatedAt,
+			&rawAttrs, &created.SchemaVersion, &created.Version, &created.CreatedAt, &created.UpdatedAt, &created.EmailVerifiedAt,
 		)
 		if err != nil {
 			return fmt.Errorf("insert user: %w", err)
@@ -288,7 +289,7 @@ func (r *PostgresRepository) GetUserByID(ctx context.Context, realmID, userID uu
 	var out User
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return scanUser(tx.QueryRow(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
 			FROM users WHERE realm_id = $1 AND id = $2
 		`, realmID, userID), &out)
 	})
@@ -300,7 +301,7 @@ func (r *PostgresRepository) ListUsers(ctx context.Context, realmID uuid.UUID, l
 	var out []User
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
 			FROM users
 			WHERE realm_id = $1
 			ORDER BY created_at DESC
@@ -317,7 +318,7 @@ func (r *PostgresRepository) ListUsers(ctx context.Context, realmID uuid.UUID, l
 			var rawAttrs []byte
 			if err := rows.Scan(
 				&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil,
-				&rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt,
+				&rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt,
 			); err != nil {
 				return err
 			}
@@ -343,7 +344,7 @@ func (r *PostgresRepository) UpdateUser(ctx context.Context, realmID, userID uui
 		}
 		var current User
 		if err := scanUser(tx.QueryRow(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
 			FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
 		`, realmID, userID), &current); err != nil {
 			return err
@@ -357,10 +358,10 @@ func (r *PostgresRepository) UpdateUser(ctx context.Context, realmID, userID uui
 			UPDATE users
 			SET attributes = $1, schema_version = $2, version = version + 1, updated_at = NOW()
 			WHERE realm_id = $3 AND id = $4 AND version = $5
-			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
 		`, attrBytes, schemaVersion, realmID, userID, expectedVersion).Scan(
 			&updated.ID, &updated.RealmID, &updated.Enabled, &updated.LockedUntil,
-			&rawAttrs, &updated.SchemaVersion, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt,
+			&rawAttrs, &updated.SchemaVersion, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt, &updated.EmailVerifiedAt,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -387,13 +388,36 @@ func (r *PostgresRepository) UpdateUser(ctx context.Context, realmID, userID uui
 	return updated, err
 }
 
+// SetEmailVerified marks the user's e-mail as verified (now) or unverified without touching the
+// profile version, and records auditEvent in the same transaction.
+func (r *PostgresRepository) SetEmailVerified(ctx context.Context, realmID, userID uuid.UUID, verified bool, auditEvent audit.Event) (User, error) {
+	var out User
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if err := scanUser(tx.QueryRow(ctx, `
+			UPDATE users
+			SET email_verified_at = CASE WHEN $3 THEN COALESCE(email_verified_at, clock_timestamp()) END
+			WHERE realm_id = $1 AND id = $2
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+		`, realmID, userID, verified), &out); err != nil {
+			return err
+		}
+		if r.auditSvc != nil {
+			auditEvent.RealmID = &realmID
+			auditEvent.ResourceID = userID.String()
+			return r.auditSvc.RecordTx(ctx, tx, auditEvent)
+		}
+		return nil
+	})
+	return out, err
+}
+
 // DisableUser sets enabled=false with optimistic locking.
 func (r *PostgresRepository) DisableUser(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, auditEvent audit.Event) (User, error) {
 	var updated User
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var current User
 		if err := scanUser(tx.QueryRow(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
 			FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
 		`, realmID, userID), &current); err != nil {
 			return err
@@ -407,10 +431,10 @@ func (r *PostgresRepository) DisableUser(ctx context.Context, realmID, userID uu
 			UPDATE users
 			SET enabled = FALSE, version = version + 1, updated_at = NOW()
 			WHERE realm_id = $1 AND id = $2 AND version = $3
-			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
 		`, realmID, userID, expectedVersion).Scan(
 			&updated.ID, &updated.RealmID, &updated.Enabled, &updated.LockedUntil,
-			&rawAttrs, &updated.SchemaVersion, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt,
+			&rawAttrs, &updated.SchemaVersion, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt, &updated.EmailVerifiedAt,
 		)
 		if err != nil {
 			return err
@@ -432,7 +456,7 @@ func (r *PostgresRepository) DeleteUser(ctx context.Context, realmID, userID uui
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var current User
 		if err := scanUser(tx.QueryRow(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
 			FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
 		`, realmID, userID), &current); err != nil {
 			return err
@@ -475,7 +499,7 @@ func (r *PostgresRepository) FindByLoginIdentifier(ctx context.Context, realmID 
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at
+			SELECT u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at, u.email_verified_at
 			FROM (
 				SELECT DISTINCT a.user_id
 				FROM unnest($2::uuid[], $3::text[]) AS candidate(id, value)
@@ -563,7 +587,7 @@ func scanUser(row pgx.Row, out *User) error {
 	var rawAttrs []byte
 	err := row.Scan(
 		&out.ID, &out.RealmID, &out.Enabled, &out.LockedUntil,
-		&rawAttrs, &out.SchemaVersion, &out.Version, &out.CreatedAt, &out.UpdatedAt,
+		&rawAttrs, &out.SchemaVersion, &out.Version, &out.CreatedAt, &out.UpdatedAt, &out.EmailVerifiedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

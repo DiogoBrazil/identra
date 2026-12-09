@@ -375,3 +375,19 @@ func TestMultiRealmDynamicSchemasConcurrencyAndSensitiveLookup(t *testing.T) {
 		t.Fatalf("expected cpf masked in ListUsers, got %+v err=%v", listed, err)
 	}
 }
+
+func (m *memoryIdentityRepo) SetEmailVerified(_ context.Context, realmID, userID uuid.UUID, verified bool, _ audit.Event) (User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[realmID][userID]
+	if !ok {
+		return User{}, ErrUserNotFound
+	}
+	u.EmailVerifiedAt = nil
+	if verified {
+		now := time.Now().UTC()
+		u.EmailVerifiedAt = &now
+	}
+	m.users[realmID][userID] = u
+	return u, nil
+}

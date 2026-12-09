@@ -212,7 +212,7 @@ func SchemaReferenceGuard(realmSvc *realm.Service, clientSvc *client.Service) fu
 				ok = ok || (d.Name == a && d.Type == identity.TypeEmail)
 			}
 			if !ok {
-				return fmt.Errorf("password recovery still uses e-mail attribute %q", a)
+				return fmt.Errorf("e-mail verification and password recovery still use e-mail attribute %q", a)
 			}
 		}
 		const page = 100

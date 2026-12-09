@@ -70,7 +70,8 @@ type Settings struct {
 	StandardClaims map[string]string `json:"standard_claims"`
 	// PasswordResetEnabled exposes self-service password reset by e-mail (requires SMTP).
 	PasswordResetEnabled bool `json:"password_reset_enabled"`
-	// RecoveryEmailAttribute names the e-mail attribute that receives password reset links.
+	// RecoveryEmailAttribute names the realm e-mail attribute: it receives password reset and
+	// verification links, and users must verify it before signing in.
 	RecoveryEmailAttribute string `json:"recovery_email_attribute,omitempty"`
 }
 
@@ -115,6 +116,10 @@ func (s Settings) Validate() error {
 	}
 	if s.PasswordResetEnabled && s.RecoveryEmailAttribute == "" {
 		return fmtError(ErrInvalidSettings, "password_reset_enabled requires recovery_email_attribute")
+	}
+	// Self-registered users choose their password through the e-mail verification link.
+	if s.SelfRegistrationEnabled && s.RecoveryEmailAttribute == "" {
+		return fmtError(ErrInvalidSettings, "self_registration_enabled requires recovery_email_attribute")
 	}
 	return nil
 }

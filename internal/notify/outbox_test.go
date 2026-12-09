@@ -223,3 +223,19 @@ func TestSMTPSenderPlaintextRelayUsesBareEnvelopeAddress(t *testing.T) {
 		t.Fatalf("no AUTH expected without credentials:\n%s", got)
 	}
 }
+
+func TestRenderEmailVerificationTemplateLocalizesAndAdaptsToPassword(t *testing.T) {
+	link := "https://id.example.test/realms/acme/verify-email?token=abc"
+	subject, body := renderTemplate("email_verification", map[string]any{"link": link, "realm": "Acme", "locale": "pt-BR", "set_password": true})
+	if !strings.Contains(subject, "Confirme seu e-mail") || !strings.Contains(body, link) || !strings.Contains(body, "definir sua senha") {
+		t.Fatalf("unexpected pt-BR set-password template: %q / %q", subject, body)
+	}
+	_, body = renderTemplate("email_verification", map[string]any{"link": link, "realm": "Acme", "locale": "pt-BR", "set_password": false})
+	if strings.Contains(body, "senha") {
+		t.Fatalf("confirm-only template must not mention a password: %q", body)
+	}
+	subject, body = renderTemplate("email_verification", map[string]any{"link": link, "realm": "Acme", "locale": "en", "set_password": true})
+	if !strings.Contains(subject, "Confirm your e-mail") || !strings.Contains(body, "choose your password") {
+		t.Fatalf("unexpected en template: %q / %q", subject, body)
+	}
+}

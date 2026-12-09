@@ -27,6 +27,8 @@ type mfaChallengePurpose string
 const (
 	mfaPurposeVerify mfaChallengePurpose = "verify"
 	mfaPurposeSetup  mfaChallengePurpose = "setup"
+	// mfaPurposeVerifyEmail lets a browser that proved the password request a new verification link.
+	mfaPurposeVerifyEmail mfaChallengePurpose = "verify_email"
 )
 
 type mfaChallengeState struct {

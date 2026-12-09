@@ -285,6 +285,34 @@ func TestAdminIdentitySchemaAndUserEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 on valid user patch, got %d: %s", recPatch.Code, recPatch.Body.String())
 	}
 
+	// 5b. E-mail verification state: created unverified, toggled by PATCH, resend refused when verified.
+	if createdUser.EmailVerified() {
+		t.Fatal("user created without email_verified must start unverified")
+	}
+	userPath := "/api/v1/admin/realms/" + realmA.ID.String() + "/users/" + createdUser.ID.String()
+	if rec := doReq(http.MethodPost, userPath+"/send-verification", "", cookie, loginRes.RawCSRFToken, ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 without e-mail delivery, got %d: %s", rec.Code, rec.Body.String())
+	}
+	recVerify := doReq(http.MethodPatch, userPath, `{"email_verified":true}`, cookie, loginRes.RawCSRFToken, `"2"`)
+	var verifiedUser identity.User
+	_ = json.Unmarshal(recVerify.Body.Bytes(), &verifiedUser)
+	if recVerify.Code != http.StatusOK || !verifiedUser.EmailVerified() || verifiedUser.Version != 2 {
+		t.Fatalf("expected PATCH email_verified to verify without a new version, got %d: %s", recVerify.Code, recVerify.Body.String())
+	}
+	if rec := doReq(http.MethodPost, userPath+"/send-verification", "", cookie, loginRes.RawCSRFToken, ""); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 resending to a verified user, got %d", rec.Code)
+	}
+	recVerifiedUser := doReq(http.MethodPost, "/api/v1/admin/realms/"+realmA.ID.String()+"/users",
+		`{"attributes":{"name":"Bia","cpf":"000.000.002-72"},"email_verified":true}`, cookie, loginRes.RawCSRFToken, "")
+	var created2 struct {
+		identity.User
+		VerificationEmailSent bool `json:"verification_email_sent"`
+	}
+	_ = json.Unmarshal(recVerifiedUser.Body.Bytes(), &created2)
+	if recVerifiedUser.Code != http.StatusCreated || !created2.EmailVerified() || created2.VerificationEmailSent {
+		t.Fatalf("expected verified user without e-mail, got %d: %s", recVerifiedUser.Code, recVerifiedUser.Body.String())
+	}
+
 	// 6. Realm Admin of Realm A gets 403 on Realm B users endpoint
 	raHash, _ := hasher.Hash(ctx, "realm-admin-strong-password-1")
 	raID := uuid.New()
@@ -297,4 +325,20 @@ func TestAdminIdentitySchemaAndUserEndpoints(t *testing.T) {
 	if recCross.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 cross-realm access for realm_admin, got %d", recCross.Code)
 	}
+}
+
+func (m *testIdentityRepo) SetEmailVerified(_ context.Context, realmID, userID uuid.UUID, verified bool, _ audit.Event) (identity.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[realmID][userID]
+	if !ok {
+		return identity.User{}, identity.ErrUserNotFound
+	}
+	u.EmailVerifiedAt = nil
+	if verified {
+		now := time.Now().UTC()
+		u.EmailVerifiedAt = &now
+	}
+	m.users[realmID][userID] = u
+	return u, nil
 }

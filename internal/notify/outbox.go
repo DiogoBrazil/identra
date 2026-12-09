@@ -202,6 +202,17 @@ func (s *Service) EnqueuePasswordReset(ctx context.Context, realmID uuid.UUID, r
 	})
 }
 
+// EnqueueEmailVerification implements auth.VerificationNotifier. setPassword selects the wording
+// for users who still have to choose a password through the link.
+func (s *Service) EnqueueEmailVerification(ctx context.Context, realmID uuid.UUID, recipientEmail, link, realmName, locale string, setPassword bool) error {
+	return s.Enqueue(ctx, &realmID, recipientEmail, "email_verification", map[string]any{
+		"link":         link,
+		"realm":        realmName,
+		"locale":       locale,
+		"set_password": setPassword,
+	})
+}
+
 // Run processes the outbox every interval until ctx ends.
 func (s *Service) Run(ctx context.Context, interval time.Duration, logger interface {
 	Error(msg string, args ...any)
@@ -302,6 +313,29 @@ func renderTemplate(name string, payload map[string]any) (string, string) {
 			"Recebemos uma solicitação para redefinir a senha da sua conta em " + realmName + ".\r\n\r\n" +
 				"Abra o link abaixo em até 15 minutos para escolher uma nova senha:\r\n" + link + "\r\n\r\n" +
 				"O link pode ser usado uma única vez. Se você não fez esta solicitação, ignore este e-mail: sua senha continua a mesma.\r\n"
+	case "email_verification":
+		link, _ := payload["link"].(string)
+		realmName, _ := payload["realm"].(string)
+		locale, _ := payload["locale"].(string)
+		setPassword, _ := payload["set_password"].(bool)
+		if locale == "en" {
+			action := "Open the link below within 24 hours to confirm your e-mail address:"
+			if setPassword {
+				action = "Open the link below within 24 hours to confirm your e-mail address and choose your password:"
+			}
+			return "Confirm your e-mail — " + realmName,
+				"Your " + realmName + " account needs a confirmed e-mail address before you can sign in.\r\n\r\n" +
+					action + "\r\n" + link + "\r\n\r\n" +
+					"The link works only once. If you did not expect this e-mail, ignore it.\r\n"
+		}
+		action := "Abra o link abaixo em até 24 horas para confirmar seu e-mail:"
+		if setPassword {
+			action = "Abra o link abaixo em até 24 horas para confirmar seu e-mail e definir sua senha:"
+		}
+		return "Confirme seu e-mail — " + realmName,
+			"Sua conta em " + realmName + " precisa de um e-mail confirmado antes do primeiro acesso.\r\n\r\n" +
+				action + "\r\n" + link + "\r\n\r\n" +
+				"O link pode ser usado uma única vez. Se você não esperava este e-mail, ignore-o.\r\n"
 	default:
 		return "Identra security notification", "Notification: " + name
 	}

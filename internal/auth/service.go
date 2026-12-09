@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,7 +29,13 @@ type Service struct {
 	rateLimiter *MultiDimRateLimiter
 	notifier    LogoutNotifier
 	mfaSvc      *MFAService
+	verify      *VerificationService
 	now         func() time.Time
+}
+
+// SetVerificationService attaches e-mail verification, used by self-registration.
+func (s *Service) SetVerificationService(svc *VerificationService) {
+	s.verify = svc
 }
 
 // SetMFAService attaches TOTP MFA verification and enrollment checks during login.
@@ -98,6 +105,11 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realm.Realm, rawI
 		s.recordFailure(ctx, rl.ID, &user.ID, "account_disabled_or_locked")
 		return AuthResult{}, ErrInvalidCredentials
 	}
+	// Reported only after the password was proven, so it does not reveal which accounts exist.
+	if EmailVerificationRequired(rl) && !user.EmailVerified() {
+		s.recordFailure(ctx, rl.ID, &user.ID, "email_not_verified")
+		return AuthResult{User: user}, ErrEmailNotVerified
+	}
 
 	var newHash string
 	if s.hasher.NeedsRehash(storedHash) {
@@ -128,32 +140,28 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realm.Realm, rawI
 	return s.issueSessionWithAMR(ctx, rl, user, userAgent, storedHash, newHash, []string{"pwd"}, "1")
 }
 
-// RegisterSelf registers a new user when self_registration_enabled is true for rl,
-// enforces password policy, and opens an initial SSO session (or requires MFA setup when mandatory).
-func (s *Service) RegisterSelf(ctx context.Context, rl realm.Realm, attrs map[string]any, password, clientIP, userAgent string) (AuthResult, error) {
-	if !rl.Settings.SelfRegistrationEnabled {
-		return AuthResult{}, ErrRegistrationDisabled
-	}
-	if rl.Settings.MFAPolicy == "required" && s.mfaSvc == nil {
-		return AuthResult{}, ErrMFARequired
+// RegisterSelf registers a new user when self_registration_enabled is true for rl. The user has no
+// password and no session yet: a verification link is e-mailed, and opening it sets the password
+// and verifies the e-mail. Registration needs the realm e-mail attribute and SMTP delivery.
+func (s *Service) RegisterSelf(ctx context.Context, rl realm.Realm, attrs map[string]any, clientIP, authRequestID string) (identity.User, error) {
+	if !rl.Settings.SelfRegistrationEnabled || !s.verify.CanSend(rl) {
+		return identity.User{}, ErrRegistrationDisabled
 	}
 	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "") {
-		return AuthResult{}, ErrRateLimited
+		return identity.User{}, ErrRateLimited
+	}
+	if email, _ := attrs[rl.Settings.RecoveryEmailAttribute].(string); strings.TrimSpace(email) == "" {
+		return identity.User{}, ErrNoEmailAddress
 	}
 
-	minLen := effectiveMinPasswordLength(rl)
-	if len([]rune(password)) < minLen {
-		return AuthResult{}, fmt.Errorf("%w: minimum length is %d", ErrWeakPassword, minLen)
-	}
-
-	user, err := s.identitySvc.CreateUser(ctx, rl.ID, "self_registration", nil, attrs, password)
+	user, err := s.identitySvc.CreateUser(ctx, rl.ID, "self_registration", nil, attrs, "")
 	if err != nil {
-		return AuthResult{}, err
+		return identity.User{}, err
 	}
-	if rl.Settings.MFAPolicy == "required" {
-		return AuthResult{User: user}, ErrMFASetupRequired
+	if err := s.verify.SendVerification(ctx, rl, user, "user", &user.ID, authRequestID); err != nil {
+		return user, fmt.Errorf("send verification e-mail: %w", err)
 	}
-	return s.issueSessionWithAMR(ctx, rl, user, userAgent, "", "", []string{"pwd"}, "1")
+	return user, nil
 }
 
 // CompleteMFALogin mints an SSO session after successful MFA verification or setup.

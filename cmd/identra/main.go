@@ -302,6 +302,7 @@ func runServe() error {
 
 	// Password reset by e-mail is available only when SMTP is configured for the instance.
 	var recoveryNotifier auth.RecoveryNotifier
+	var verificationNotifier auth.VerificationNotifier
 	if cfg.SMTP.Enabled() {
 		sender, err := notify.NewSMTPSender(notify.SMTPConfig{
 			Host:             cfg.SMTP.Host,
@@ -317,6 +318,7 @@ func runServe() error {
 		}
 		notifySvc := notify.NewService(notify.NewPostgresOutboxRepository(pool), cipher, sender)
 		recoveryNotifier = notifySvc
+		verificationNotifier = notifySvc
 		go notifySvc.Run(ctx, 5*time.Second, logger)
 		logger.Info("password reset e-mail delivery enabled", "smtp_host", cfg.SMTP.Host, "smtp_tls", cfg.SMTP.TLSMode)
 	}
@@ -326,6 +328,15 @@ func runServe() error {
 	)
 	recoverySvc.SetLogoutNotifier(oidcRepo)
 	authHandler.SetRecoveryService(recoverySvc)
+
+	// E-mail verification: required to sign in whenever the realm has an e-mail attribute.
+	verificationSvc := auth.NewVerificationService(
+		auth.NewPostgresVerificationTokenRepository(pool, auditSvc),
+		identitySvc, hasher, verificationNotifier, rateLimiter, cfg.PublicBaseURL,
+	)
+	authSvc.SetVerificationService(verificationSvc)
+	authHandler.SetVerificationService(verificationSvc)
+	adminHandler.SetVerificationService(verificationSvc)
 	adminHandler.SetAuthService(authSvc)
 	adminHandler.SetServerInfo(admin.ServerInfo{
 		PublicBaseURL:         cfg.PublicBaseURL,

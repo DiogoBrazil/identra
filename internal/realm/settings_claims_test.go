@@ -19,6 +19,7 @@ func TestSettingsValidateStandardClaimsAndRecovery(t *testing.T) {
 		"invalid attribute name":  func(s *Settings) { s.StandardClaims = map[string]string{"email": "Work-Email"} },
 		"reset without attribute": func(s *Settings) { s.PasswordResetEnabled = true; s.RecoveryEmailAttribute = "" },
 		"invalid recovery name":   func(s *Settings) { s.RecoveryEmailAttribute = "1email" },
+		"signup without e-mail":   func(s *Settings) { s.SelfRegistrationEnabled = true; s.RecoveryEmailAttribute = "" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
