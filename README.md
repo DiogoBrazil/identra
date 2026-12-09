@@ -43,11 +43,10 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
    ```bash
    cd web/admin && npm ci && npm run build && cd ../..
    ```
-4. Apply migrations, bootstrap the initial global administrator, and run the server:
+4. Apply migrations and run the server. On startup, `serve` creates the initial global administrator from `ADMIN_EMAIL` / `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`, 15+ characters) when none exists yet:
    ```bash
    set -a && source .env && set +a
    go run ./cmd/identra migrate
-   IDENTRA_BOOTSTRAP_PASSWORD='your-strong-admin-password-15+' go run ./cmd/identra bootstrap-admin --email admin@example.com
    go run ./cmd/identra serve
    ```
 5. Open `http://localhost:18080/admin/` to access the Admin Console.
@@ -60,7 +59,7 @@ Use [compose.prod.yml](compose.prod.yml) and [Dockerfile](Dockerfile) with Docke
 
 ## CLI Subcommands
 
-- `identra serve` — Run the HTTP/OIDC/Admin server (and optional internal metrics listener if `METRICS_ADDR` is set)
+- `identra serve` — Run the HTTP/OIDC/Admin server (and optional internal metrics listener if `METRICS_ADDR` is set); creates the first global administrator from `ADMIN_EMAIL` / `ADMIN_PASSWORD[_FILE]` when none exists
 - `identra migrate` — Execute embedded Goose PostgreSQL migrations using `MIGRATOR_DATABASE_URL` (or `DATABASE_URL`)
 - `identra bootstrap-admin --email <email> [--password-file <path>]` — Create the first global administrator once when none exists
 - `identra rotate-master-key --old-key-file <path> --new-key-file <path>` — Re-encrypt envelope-encrypted signing keys and TOTP secrets under a new 32-byte Master Key

@@ -38,7 +38,13 @@ The security migrations change runtime grants, introduce persistent refresh fami
 
 ## 3. Initial Global Administrator Bootstrap
 
-Once migrations have succeeded on a fresh database, create the initial global administrator from a password file or `IDENTRA_BOOTSTRAP_PASSWORD`:
+### Automatic (at startup)
+
+When `ADMIN_EMAIL` and `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`, which takes precedence) are set, `identra serve` creates the initial global administrator on startup if none exists yet. Once any global administrator exists the variables are ignored, so they can stay configured. Startup fails if only one of them is set, the password file cannot be read, the e-mail is invalid or the password has fewer than 15 characters. In production, prefer a Docker Secret (see the commented `identra_admin_password` secret in `compose.prod.yml`) and remove the variables after the first start.
+
+### Manual (CLI)
+
+Alternatively, once migrations have succeeded on a fresh database, create the initial global administrator from a password file or `IDENTRA_BOOTSTRAP_PASSWORD`:
 
 ```bash
 identra bootstrap-admin --email security-admin@example.com --password-file /run/secrets/bootstrap_pw
