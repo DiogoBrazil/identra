@@ -72,13 +72,13 @@ services:
       mailpit:
         condition: service_healthy
     ports:
-      - "127.0.0.1:18080:18080"
+      - "127.0.0.1:28080:18080"
       - "127.0.0.1:9090:9090"
     environment:
       ENV: ${ENV:-development}
       HTTP_ADDR: ":18080"
       METRICS_ADDR: ":9090"
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:18080}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:28080}
       DATABASE_URL: ${DATABASE_URL_DOCKER:-postgres://identra_app:identra_app_dev_password@postgres:5432/identra?sslmode=disable}
       MASTER_KEY: ${MASTER_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
