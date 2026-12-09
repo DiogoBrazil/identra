@@ -31,10 +31,10 @@ var (
 	hexColorRegexp = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 	reservedSlugs  = []string{"admin", "api", "healthz", "readyz", ".well-known", "static", "assets"}
 
-	ErrInvalidSlug     = errors.New("invalid realm slug")
-	ErrSlugReserved    = errors.New("realm slug is reserved")
-	ErrInvalidTheme    = errors.New("invalid realm theme")
-	ErrInvalidLogo     = errors.New("invalid realm logo: must be PNG or WebP <= 256 KiB")
+	ErrInvalidSlug          = errors.New("invalid realm slug")
+	ErrSlugReserved         = errors.New("realm slug is reserved")
+	ErrInvalidTheme         = errors.New("invalid realm theme")
+	ErrInvalidLogo          = errors.New("invalid realm logo: must be PNG or WebP <= 256 KiB")
 	ErrInvalidSettings      = errors.New("invalid realm settings")
 	ErrRealmNotFound        = errors.New("realm not found")
 	ErrRealmConflict        = errors.New("realm version conflict or duplicate slug")
