@@ -51,6 +51,10 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
    ```
 5. Open `http://localhost:18080/admin/` to access the Admin Console.
 
+### Running the full stack with Docker Compose
+
+`make up` (or `docker compose up -d --build`) builds and starts PostgreSQL, migrations, Mailpit and Identra. Identra is published on `http://localhost:${IDENTRA_PORT}` (default `28080`, set in `.env`); the container's `PUBLIC_BASE_URL`, and with it every OIDC issuer, login URL and e-mail link, follows that port automatically. Set `PUBLIC_BASE_URL_DOCKER` only when Identra is reached through a different URL, such as a reverse proxy. After changing either value, recreate the container with `docker compose up -d identra`.
+
 With `docker compose up`, a Mailpit container catches outgoing e-mail (password reset): `.env.example` points Identra at it, and messages are visible at `http://localhost:8027`. Enable password reset per realm in the Admin Console.
 
 ## Production Deployment

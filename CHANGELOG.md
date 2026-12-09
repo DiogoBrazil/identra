@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `IDENTRA_PORT` sets the host port published by Docker Compose and the default `PUBLIC_BASE_URL` inside the container.
 - Configurable token claims (ADR-0008):
   - Realm mapping of OIDC standard claims to schema attributes.
   - Per-client delivery of standard claims to the ID and access tokens.

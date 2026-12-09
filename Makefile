@@ -3,6 +3,9 @@
 POSTGRES_PORT ?= 5435
 export POSTGRES_PORT
 
+# Host port published by compose.yml; read from .env (not exported, so compose keeps reading .env itself).
+IDENTRA_PORT ?= $(or $(shell sed -n 's/^IDENTRA_PORT=\([0-9]*\).*/\1/p' .env 2>/dev/null),28080)
+
 ADMIN_EMAIL ?= admin@example.com
 ADMIN_PASSWORD ?= identra-dev-admin-password-15+
 
@@ -23,8 +26,8 @@ up: ## Build and start full stack (PostgreSQL 19 + migrations + Identra)
 	docker compose up -d --build
 	@echo ""
 	@echo "Identra is starting:"
-	@echo "  Admin UI: http://localhost:28080/admin/"
-	@echo "  Health:   http://localhost:28080/healthz"
+	@echo "  Admin UI: http://localhost:$(IDENTRA_PORT)/admin/"
+	@echo "  Health:   http://localhost:$(IDENTRA_PORT)/healthz"
 	@echo "  Metrics:  http://127.0.0.1:9090/metrics"
 	@echo "  E-mails:  http://127.0.0.1:8027 (Mailpit)"
 	@echo ""
@@ -66,8 +69,8 @@ psql: ## Open interactive psql shell in the PostgreSQL container
 	docker compose exec postgres psql -U postgres -d identra
 
 health: ## Check HTTP healthz and readyz endpoints
-	curl -fsS http://127.0.0.1:28080/healthz && echo ""
-	curl -fsS http://127.0.0.1:28080/readyz && echo ""
+	curl -fsS http://127.0.0.1:$(IDENTRA_PORT)/healthz && echo ""
+	curl -fsS http://127.0.0.1:$(IDENTRA_PORT)/readyz && echo ""
 
 # --- Frontend & Go Build ---
 
