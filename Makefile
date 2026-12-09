@@ -28,7 +28,7 @@ up: ## Build and start full stack (PostgreSQL 19 + migrations + Identra)
 	@echo "  Metrics:  http://127.0.0.1:9090/metrics"
 	@echo "  E-mails:  http://127.0.0.1:8027 (Mailpit)"
 	@echo ""
-	@echo "First-time setup? Run: make bootstrap-admin"
+	@echo "The first admin is created at startup from ADMIN_EMAIL / ADMIN_PASSWORD in .env."
 
 down: ## Stop and remove containers (preserve database volume)
 	docker compose down
@@ -57,7 +57,7 @@ db-up: ## Start only PostgreSQL 19 (host port POSTGRES_PORT, default 5435)
 migrate: ## Run Goose database migrations via Docker
 	docker compose run --rm migrate
 
-bootstrap-admin: ## Create initial global admin (override ADMIN_EMAIL / ADMIN_PASSWORD)
+bootstrap-admin: ## Manually create initial global admin (alternative to the startup seed)
 	docker compose run --rm --no-deps \
 		-e IDENTRA_BOOTSTRAP_PASSWORD="$(ADMIN_PASSWORD)" \
 		identra bootstrap-admin --email "$(ADMIN_EMAIL)"

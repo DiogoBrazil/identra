@@ -61,6 +61,12 @@ services:
       LOG_FORMAT: json
       DATABASE_URL_FILE: /run/secrets/identra_app_dsn
       MASTER_KEY_FILE: /run/secrets/identra_master_key
+      # First global administrator, created at startup only when none exists yet.
+      # Prefer a secret file: add the identra_admin_password secret below and set
+      # ADMIN_PASSWORD_FILE=/run/secrets/identra_admin_password.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_PASSWORD_FILE: ${ADMIN_PASSWORD_FILE:-}
     secrets:
       - identra_app_dsn
       - identra_master_key
@@ -101,3 +107,5 @@ secrets:
     file: ./secrets/identra_app_dsn.txt
   identra_master_key:
     file: ./secrets/identra_master_key.txt
+  # identra_admin_password:
+  #   file: ./secrets/identra_admin_password.txt
