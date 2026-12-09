@@ -88,7 +88,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Internal probes use the listener address. All other requests must
 			// use the configured host as supplied by the TLS ingress.
-			if r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
+			if isHealthProbe(r) {
 				mux.ServeHTTP(w, r)
 				return
 			}
@@ -142,7 +142,13 @@ func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metr
 		}
 
 		if logger != nil {
-			logger.Info("http_request",
+			// Successful health probes run every few seconds (container healthchecks,
+			// orchestrators); keep them at debug so they do not drown real traffic.
+			level := slog.LevelInfo
+			if rw.status < http.StatusBadRequest && isHealthProbe(r) {
+				level = slog.LevelDebug
+			}
+			logger.Log(r.Context(), level, "http_request",
 				"request_id", reqID,
 				"method", r.Method,
 				"path", r.URL.Path,
@@ -151,6 +157,10 @@ func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metr
 			)
 		}
 	})
+}
+
+func isHealthProbe(r *http.Request) bool {
+	return r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz")
 }
 
 func securityHeadersMiddleware(hsts bool, next http.Handler) http.Handler {

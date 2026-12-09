@@ -1,8 +1,10 @@
 package httpserver
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -89,5 +91,40 @@ func TestHealthzReadyzAndSecurityHeaders(t *testing.T) {
 	withAdmin.ServeHTTP(recUI, httptest.NewRequest(http.MethodGet, "/admin/", nil))
 	if recUI.Code != http.StatusOK || recUI.Body.String() != "admin-ui" {
 		t.Fatalf("expected AdminUIHandler response, got %d (%q)", recUI.Code, recUI.Body.String())
+	}
+}
+
+func TestHealthProbeLogLevels(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ready := true
+	router := NewRouter(Dependencies{
+		Logger: logger,
+		ReadyCheck: func(context.Context) error {
+			if ready {
+				return nil
+			}
+			return errors.New("db down")
+		},
+		OIDCHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
+	})
+	serve := func(path string) string {
+		buf.Reset()
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+		return buf.String()
+	}
+
+	if out := serve("/healthz"); out != "" {
+		t.Fatalf("successful /healthz must not log at info, got %q", out)
+	}
+	if out := serve("/readyz"); out != "" {
+		t.Fatalf("successful /readyz must not log at info, got %q", out)
+	}
+	ready = false
+	if out := serve("/readyz"); !bytes.Contains([]byte(out), []byte("status=503")) {
+		t.Fatalf("failed /readyz must log at info, got %q", out)
+	}
+	if out := serve("/realms/example/jwks"); !bytes.Contains([]byte(out), []byte("http_request")) {
+		t.Fatalf("regular requests must log at info, got %q", out)
 	}
 }
