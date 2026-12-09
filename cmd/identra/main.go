@@ -192,6 +192,54 @@ func runBootstrapAdmin(args []string) error {
 	return nil
 }
 
+// globalAdminBootstrapper is the part of admin.Service used by the startup seed.
+type globalAdminBootstrapper interface {
+	BootstrapGlobalAdmin(ctx context.Context, email, password string) (admin.Administrator, error)
+}
+
+// ensureBootstrapAdmin creates the first global administrator at startup from ADMIN_EMAIL and
+// ADMIN_PASSWORD (or ADMIN_PASSWORD_FILE) when no global administrator exists yet. It is a
+// no-op when neither variable is set or when an administrator already exists, and it fails
+// closed on partial or invalid configuration so a misconfigured instance does not start.
+func ensureBootstrapAdmin(ctx context.Context, svc globalAdminBootstrapper, logger *slog.Logger) error {
+	email := strings.TrimSpace(os.Getenv("ADMIN_EMAIL"))
+	password, err := readSecretEnv("ADMIN_PASSWORD")
+	if err != nil {
+		return err
+	}
+	if email == "" && password == "" {
+		return nil
+	}
+	if email == "" || password == "" {
+		return errors.New("startup admin bootstrap requires both ADMIN_EMAIL and ADMIN_PASSWORD (or ADMIN_PASSWORD_FILE)")
+	}
+
+	created, err := svc.BootstrapGlobalAdmin(ctx, email, password)
+	switch {
+	case errors.Is(err, admin.ErrBootstrapAlreadyDone):
+		logger.Info("global administrator already exists, skipping startup bootstrap")
+		return nil
+	case errors.Is(err, admin.ErrWeakPassword):
+		return fmt.Errorf("startup admin bootstrap: ADMIN_PASSWORD must have at least %d characters", admin.AdminMinPasswordLength)
+	case err != nil:
+		return fmt.Errorf("startup admin bootstrap: %w", err)
+	}
+	logger.Info("global administrator bootstrapped at startup", "admin_id", created.ID.String(), "email", created.Email)
+	return nil
+}
+
+// readSecretEnv reads KEY_FILE when set (failing if it cannot be read) and otherwise KEY.
+func readSecretEnv(key string) (string, error) {
+	if p := strings.TrimSpace(os.Getenv(key + "_FILE")); p != "" {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return "", fmt.Errorf("read %s_FILE: %w", key, err)
+		}
+		return strings.TrimRight(string(b), "\r\n"), nil
+	}
+	return os.Getenv(key), nil
+}
+
 func runServe() error {
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
@@ -222,6 +270,9 @@ func runServe() error {
 	realmSvc := realm.NewService(realmRepo, cipher)
 	adminRepo := admin.NewPostgresRepository(pool, auditSvc)
 	adminSvc := admin.NewService(adminRepo, hasher, cipher, auditSvc)
+	if err := ensureBootstrapAdmin(ctx, adminSvc, logger); err != nil {
+		return err
+	}
 	identityRepo := identity.NewPostgresRepository(pool, auditSvc)
 	identitySvc := identity.NewService(identityRepo, hasher, cfg.MasterKey)
 	clientRepo := client.NewPostgresRepository(pool, auditSvc)
