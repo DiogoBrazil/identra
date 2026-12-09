@@ -176,15 +176,19 @@ func (noopAuditRepo) List(context.Context, audit.ListFilter) ([]audit.Event, err
 }
 
 type memoryRealmRepo struct {
-	mu     sync.Mutex
-	realms map[uuid.UUID]realm.Realm
-	bySlug map[string]uuid.UUID
+	mu           sync.Mutex
+	realms       map[uuid.UUID]realm.Realm
+	bySlug       map[string]uuid.UUID
+	usersCount   map[uuid.UUID]int
+	clientsCount map[uuid.UUID]int
 }
 
 func newMemoryRealmRepo() *memoryRealmRepo {
 	return &memoryRealmRepo{
-		realms: make(map[uuid.UUID]realm.Realm),
-		bySlug: make(map[string]uuid.UUID),
+		realms:       make(map[uuid.UUID]realm.Realm),
+		bySlug:       make(map[string]uuid.UUID),
+		usersCount:   make(map[uuid.UUID]int),
+		clientsCount: make(map[uuid.UUID]int),
 	}
 }
 
@@ -275,6 +279,29 @@ func (r *memoryRealmRepo) Update(_ context.Context, p realm.UpdateParams, _ audi
 func (r *memoryRealmRepo) Disable(ctx context.Context, id uuid.UUID, expectedVersion int, ev audit.Event) (realm.Realm, error) {
 	disabled := realm.StatusDisabled
 	return r.Update(ctx, realm.UpdateParams{ID: id, ExpectedVersion: expectedVersion, Status: &disabled}, ev)
+}
+
+func (r *memoryRealmRepo) Delete(_ context.Context, id uuid.UUID, expectedVersion int, _ audit.Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rl, ok := r.realms[id]
+	if !ok {
+		return realm.ErrRealmNotFound
+	}
+	if rl.Version != expectedVersion {
+		return realm.ErrRealmConflict
+	}
+	if rl.Status != realm.StatusDisabled {
+		return realm.ErrRealmMustBeDisabled
+	}
+	uc := r.usersCount[id]
+	cc := r.clientsCount[id]
+	if uc > 0 || cc > 0 {
+		return &realm.DependencyError{UsersCount: uc, ClientsCount: cc}
+	}
+	delete(r.bySlug, rl.Slug)
+	delete(r.realms, id)
+	return nil
 }
 
 func TestBootstrapAndLastGlobalAdminProtection(t *testing.T) {

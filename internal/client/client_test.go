@@ -110,6 +110,21 @@ func (m *memClientRepo) Disable(ctx context.Context, realmID, id uuid.UUID, expe
 	return m.Update(ctx, realmID, UpdateParams{ID: id, ExpectedVersion: expectedVersion, Status: &d}, ev)
 }
 
+func (m *memClientRepo) Delete(_ context.Context, realmID, id uuid.UUID, expectedVersion int, _ audit.Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.clients[realmID][id]
+	if !ok {
+		return ErrClientNotFound
+	}
+	if c.Version != expectedVersion {
+		return ErrClientConflict
+	}
+	delete(m.clients[realmID], id)
+	delete(m.secrets[realmID], id)
+	return nil
+}
+
 func (m *memClientRepo) RotateSecret(_ context.Context, realmID, clientRefID uuid.UUID, newSecretHash, _ string, prevExpiresAt *time.Time, _ audit.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

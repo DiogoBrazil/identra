@@ -328,6 +328,9 @@ func (h *ssoHarness) Update(context.Context, uuid.UUID, client.UpdateParams, aud
 func (h *ssoHarness) Disable(context.Context, uuid.UUID, uuid.UUID, int, audit.Event) (client.Client, error) {
 	return client.Client{}, nil
 }
+func (h *ssoHarness) Delete(context.Context, uuid.UUID, uuid.UUID, int, audit.Event) error {
+	return nil
+}
 func (h *ssoHarness) RotateSecret(context.Context, uuid.UUID, uuid.UUID, string, string, *time.Time, audit.Event) error {
 	return nil
 }

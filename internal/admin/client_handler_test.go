@@ -110,6 +110,21 @@ func (m *testClientRepo) Disable(ctx context.Context, realmID, id uuid.UUID, exp
 	return m.Update(ctx, realmID, client.UpdateParams{ID: id, ExpectedVersion: expectedVersion, Status: &d}, ev)
 }
 
+func (m *testClientRepo) Delete(_ context.Context, realmID, id uuid.UUID, expectedVersion int, _ audit.Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.clients[realmID][id]
+	if !ok {
+		return client.ErrClientNotFound
+	}
+	if c.Version != expectedVersion {
+		return client.ErrClientConflict
+	}
+	delete(m.clients[realmID], id)
+	delete(m.secrets[realmID], id)
+	return nil
+}
+
 func (m *testClientRepo) RotateSecret(_ context.Context, realmID, clientRefID uuid.UUID, newSecretHash, _ string, _ *time.Time, _ audit.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -217,5 +232,40 @@ func TestAdminClientEndpointsSecretRotationAndCrossRealm(t *testing.T) {
 	recCross := doReq(http.MethodGet, "/api/v1/admin/realms/"+realmB.ID.String()+"/clients", "", raCookie, "", "")
 	if recCross.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 cross-realm access for realm_admin, got %d", recCross.Code)
+	}
+
+	// 6. Disable client via POST /disable -> 200, then reactivate via PATCH -> 200
+	clientPath := "/api/v1/admin/realms/" + realmA.ID.String() + "/clients/" + createResp.Client.ID.String()
+	recDisable := doReq(http.MethodPost, clientPath+"/disable", "", cookie, loginRes.RawCSRFToken, `"1"`)
+	if recDisable.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling client, got %d: %s", recDisable.Code, recDisable.Body.String())
+	}
+	var disabledClient client.Client
+	_ = json.Unmarshal(recDisable.Body.Bytes(), &disabledClient)
+	if disabledClient.Status != client.StatusDisabled || disabledClient.Version != 2 {
+		t.Fatalf("unexpected disabled client: %+v", disabledClient)
+	}
+
+	recEnable := doReq(http.MethodPatch, clientPath, `{"status":"active"}`, cookie, loginRes.RawCSRFToken, `"2"`)
+	if recEnable.Code != http.StatusOK {
+		t.Fatalf("expected 200 reactivating client, got %d: %s", recEnable.Code, recEnable.Body.String())
+	}
+
+	// 7. Cross-realm DELETE -> 403; stale If-Match DELETE -> 412; valid DELETE -> 204 & GET -> 404
+	recCrossDel := doReq(http.MethodDelete, "/api/v1/admin/realms/"+realmB.ID.String()+"/clients/"+createResp.Client.ID.String(), "", raCookie, raLogin.RawCSRFToken, `"3"`)
+	if recCrossDel.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 cross-realm delete for realm_admin, got %d", recCrossDel.Code)
+	}
+	recStaleDel := doReq(http.MethodDelete, clientPath, "", cookie, loginRes.RawCSRFToken, `"99"`)
+	if recStaleDel.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 stale If-Match delete, got %d", recStaleDel.Code)
+	}
+	recDel := doReq(http.MethodDelete, clientPath, "", cookie, loginRes.RawCSRFToken, `"3"`)
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 deleting client, got %d: %s", recDel.Code, recDel.Body.String())
+	}
+	recGet := doReq(http.MethodGet, clientPath, "", cookie, "", "")
+	if recGet.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after deleting client, got %d", recGet.Code)
 	}
 }
