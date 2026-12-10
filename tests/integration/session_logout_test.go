@@ -673,3 +673,30 @@ func TestPostgreSQL19PasswordResetVerifiesOnlyTheAddressItWasSentTo(t *testing.T
 		t.Fatal("a link mailed to the current address proves it and must verify it")
 	}
 }
+
+func TestPostgreSQL19RefreshDropsScopesWithdrawnFromTheClient(t *testing.T) {
+	f := newLifecycleFixture(t, cliententity.DefaultSettings(), realmentity.DefaultSettings(), "scopecut")
+	lr := f.realms["scopecut"]
+	observer := f.observer(lr.realm.ID)
+	if _, err := observer.Exec(f.ctx, `UPDATE clients SET allowed_scopes = ARRAY['openid','profile','offline_access'] WHERE id = $1`, lr.client.ID); err != nil {
+		t.Fatal(err)
+	}
+	sessionID, _ := f.newSession(lr, 20*time.Minute, 20*time.Minute)
+	tokens := f.issueTokens(lr, sessionID, "openid", "profile", "offline_access")
+	if at := jwtClaims(t, tokens.AccessToken); at["scope"] != "openid profile offline_access" {
+		t.Fatalf("initial access token scope = %v", at["scope"])
+	}
+
+	// The administrator withdraws "profile" from the client: refreshing must not grant it again.
+	if _, err := observer.Exec(f.ctx, `UPDATE clients SET allowed_scopes = ARRAY['openid','offline_access'] WHERE id = $1`, lr.client.ID); err != nil {
+		t.Fatal(err)
+	}
+	res := f.refresh(lr, tokens.RefreshToken)
+	var rotated zitadel.AccessTokenResponse
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &rotated) != nil {
+		t.Fatalf("refresh failed: HTTP %d %s", res.Code, res.Body.String())
+	}
+	if at := jwtClaims(t, rotated.AccessToken); at["scope"] != "openid offline_access" {
+		t.Fatalf("a withdrawn scope survived the refresh: scope = %v", at["scope"])
+	}
+}

@@ -554,11 +554,11 @@ func (*OIDCRepository) TokenRequestByRefreshToken(context.Context, uuid.UUID, st
 func (r *OIDCRepository) LockRefreshGrant(ctx context.Context, realmID uuid.UUID, refreshToken string) (op.RefreshTokenRequest, error) {
 	out := pgRefreshTokenRequest{repo: r}
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		var currentlyAllowed, originalAudiences []string
+		var currentlyAllowed, originalAudiences, allowedScopes []string
 		var familyRevokedAt *time.Time
 		tokenHash := sha256Bytes(refreshToken)
 		err := tx.QueryRow(ctx, `
-			SELECT f.id, f.user_id, f.client_ref_id, f.user_session_id, f.revoked_at, c.client_id, c.audiences, f.audiences
+			SELECT f.id, f.user_id, f.client_ref_id, f.user_session_id, f.revoked_at, c.client_id, c.audiences, f.audiences, c.allowed_scopes
 			FROM refresh_tokens rt
 			JOIN refresh_token_families f ON f.realm_id = rt.realm_id AND f.id = rt.family_id
 			JOIN clients c ON c.realm_id = f.realm_id AND c.id = f.client_ref_id
@@ -573,7 +573,7 @@ func (r *OIDCRepository) LockRefreshGrant(ctx context.Context, realmID uuid.UUID
 			FOR UPDATE OF f
 			FOR SHARE OF c, u, us, rl
 		`, realmID, tokenHash).Scan(
-			&out.familyID, &out.userID, &out.clientRefID, &out.userSessionID, &familyRevokedAt, &out.clientID, &currentlyAllowed, &originalAudiences)
+			&out.familyID, &out.userID, &out.clientRefID, &out.userSessionID, &familyRevokedAt, &out.clientID, &currentlyAllowed, &originalAudiences, &allowedScopes)
 		if errors.Is(err, pgx.ErrNoRows) || familyRevokedAt != nil {
 			return op.ErrInvalidRefreshToken
 		}
@@ -594,6 +594,10 @@ func (r *OIDCRepository) LockRefreshGrant(ctx context.Context, realmID uuid.UUID
 			return err
 		}
 		out.realmID = realmID
+		// A scope the administrator has since withdrawn from the client is not granted again.
+		out.scopes = slices.DeleteFunc(out.scopes, func(scope string) bool {
+			return !slices.Contains(allowedScopes, scope)
+		})
 		for _, resource := range originalAudiences {
 			if resource == out.clientID || slices.Contains(currentlyAllowed, resource) {
 				out.audiences = append(out.audiences, resource)
