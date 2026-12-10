@@ -45,6 +45,27 @@ Auditoria complementar encontrou e corrigiu, cada item com teste de regressão q
 | Tempo de resposta do esqueci-senha revelava contas | Lookup, token e envio rodam depois da resposta. |
 | Administradores sem cadastro de TOTP e sem anti-replay | Cadastro, confirmação e desativação pela console (migration `00012`), com senha e anti-replay por time step. |
 
+### Segunda rodada (mesma data)
+
+Auditoria automatizada sobre o commit `f937b66` (29 achados; os 6 dos scripts da skill em `.agents/` ficaram fora do escopo). Cada achado foi conferido no código antes da correção; as regressões novas falham sem a correção.
+
+| Achado | Correção |
+|---|---|
+| Cookie de setup de MFA obtido antes da ativação substituía o TOTP ativo e os códigos de recuperação | `/mfa/setup` (página, QR e envio) recusa e apaga o desafio quando já há fator ativo. |
+| Sessões administrativas e de usuário abertas antes da ativação do TOTP continuavam válidas | Sessão admin sem `mfa_verified_at` é recusada quando o admin tem MFA. Ativar ou trocar o fator revoga as demais sessões (usuário: com refresh/access tokens e back-channel logout), mantendo só a que confirmou. |
+| Troca ou desativação do TOTP ativo só com a senha (usuário e administrador) | Exige também código atual do fator ativo (usuário: ou código de recuperação), com consumo do time step. |
+| Desafio de MFA sem estado sobrevivia a troca ou redefinição de senha | O cookie assinado carrega um resumo da credencial de senha, conferido a cada leitura. |
+| `PATCH` de realm deixava realm admin alterar o `status` | Alterar `status` exige administrador global. |
+| Link de reset válido após mudança do e-mail de recuperação ou troca de senha | `ResetPassword` recusa token cujo destinatário não é mais o e-mail atual; `ChangePassword` consome os tokens pendentes. |
+| Refresh mantinha escopos removidos de `allowed_scopes` | `LockRefreshGrant` filtra os escopos pelos permitidos atuais do client. |
+| Login CSRF no login administrativo; POST de logout sem token quando falta `Sec-Fetch-Site` | Login exige `application/json` e recusa `cross-site`; a confirmação de logout envia token double-submit, exigido no POST sem `id_token_hint`. |
+| Sem limite em `/token` e `/introspect`, na verificação da senha atual e no `EnrollMFA` admin; variantes de CPF/telefone com buckets distintos | Limites por IP (600/min) e realm+IP (300/min) nos endpoints; orçamento por usuário na senha atual; `EnrollMFA` usa o limite de MFA; identificadores numéricos perdem separadores na chave. |
+| Mapa do rate limiter crescia além do teto dentro da janela | Ao passar do teto, remove os buckets vistos há mais tempo até 90% do limite. |
+| IPv6 com zone ID escapava do bloqueio SSRF | Endereço com zona é bloqueado. |
+| `ENV` ausente caía em `development` | A imagem Docker define `ENV=production`; o binário sem `ENV` continua em `development` (documentado no checklist). |
+
+Limitação conhecida: revogar todas as sessões sem trocar a senha não invalida um desafio de MFA já emitido; ele ainda exige um código TOTP novo, e quem o detém conhece a senha.
+
 O trabalho restante inclui a suíte oficial OIDC, restore integral, navegador, validação de múltiplas instâncias, benchmarks e reauditoria independente.
 
 As regressões de grants do Goose, bootstrap, consumo do código sob falha de assinatura, revogação de família após reuso, publicação de schema, troca de senha sob falha de auditoria e expiração de JWKS falharam na base anterior e passaram com a implementação desta etapa. A suíte completa com `-race`, SPA compilada e PostgreSQL 19 sob `identra_app` passou. Os PostgreSQL usados para essa verificação foram descartáveis e inicializados com dados sintéticos.

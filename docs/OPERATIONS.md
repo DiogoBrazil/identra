@@ -54,7 +54,7 @@ The command refuses to run once any global administrator already exists.
 
 ### Administrator MFA
 
-Each administrator enables TOTP in the console under *Segurança da conta* (current password, then a code from the new authenticator); the same screen changes the device or disables TOTP (password and a current code). Sign-in then asks for the code, and a code is accepted once. Sign-in attempts are limited to 20 per 5 minutes per client IP and 10 per 5 minutes per e-mail (each MFA sign-in spends two: password step and code step); the API answers `429 rate_limited`.
+Each administrator enables TOTP in the console under *Segurança da conta* (current password, then a code from the new authenticator); the same screen changes the device or disables TOTP (password and a current code of the active factor). Confirming a new factor keeps the current console session and signs out every other session of that administrator; a session opened before TOTP was enabled no longer works. Sign-in then asks for the code, and a code is accepted once. `POST /api/v1/admin/auth/login` accepts only `Content-Type: application/json` (other content types answer `415`), so scripts must send that header. Sign-in attempts are limited to 20 per 5 minutes per client IP and 10 per 5 minutes per e-mail (each MFA sign-in spends two: password step and code step); the API answers `429 rate_limited`.
 
 ## 4. Realm Signing Key Rotation
 
@@ -105,14 +105,16 @@ Every realm with an e-mail attribute (realm settings → *E-mail e recuperação
 
 - **Self-registration** needs the e-mail attribute and SMTP. The form no longer asks for a password: Identra e-mails a link where the user chooses and confirms the password, which also verifies the e-mail. No session is opened before that.
 - **Created by an administrator**: the *E-mail verificado* switch creates the user already verified. Otherwise Identra e-mails a link (choose a password, or only confirm when the administrator set one) and the user list offers *Reenviar e-mail de confirmação*. Without SMTP the user is created but can sign in only after an administrator marks the e-mail verified.
-- **Changing the address** (administrator or account page) clears the verification and sends a link to the new address. Completing a password reset also verifies the e-mail, but only when the reset link was mailed to the address the account has now.
+- **Changing the address** (administrator or account page) clears the verification and sends a link to the new address. A password reset link mailed to the previous address is refused; a link mailed to the current address also verifies it. Changing the password on the account page retires pending reset links.
 - Links are single use, expire after 24 hours, are bound to the address they were sent to and retire any earlier link. Opening a link never consumes it (mail scanners prefetch URLs): confirmation always takes a form submission.
 - Users that existed before migration `00009` are marked verified. The `email_verified` claim is released with `email`.
 
 ## 7. Sessions, Logout and Token Revocation
 
-- `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. Without `id_token_hint`, a `GET` redirects to `/realms/{slug}/logout/confirm` and the session ends only when that page's same-origin form is posted; RPs should always send `id_token_hint`. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
-- Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same.
+- `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. Without `id_token_hint`, a `GET` redirects to `/realms/{slug}/logout/confirm` and the session ends only when that page's same-origin form, with its anti-forgery token, is posted; RPs should always send `id_token_hint`. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
+- Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same, and so does activating or changing a TOTP factor (on the account page the session that confirmed the code stays). Changing or disabling the factor on the account page asks for the password and a current code (or a recovery code).
+- `/token` and `/introspect` allow 600 requests per minute per client IP and 300 per minute per realm and IP (`429 temporarily_unavailable`, `Retry-After: 60`). Keep `TRUSTED_PROXIES` accurate, or every client behind the proxy shares one budget.
+- A refresh grant drops scopes removed from the client's `allowed_scopes`; the narrowed scopes apply from the next refresh.
 - JWT access tokens validated locally by resource servers remain valid until they expire (60–900 s, per client). Use introspection or `access_token_format: "opaque"` for immediate revocation.
 
 ### Cross-origin calls (CORS)
