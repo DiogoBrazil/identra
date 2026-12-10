@@ -38,6 +38,10 @@ type Messages struct {
 	CurrentSession             string
 	RevokeSessionButton        string
 	LogoutButton               string
+	LogoutConfirmTitle         string
+	LogoutConfirmBody          string
+	LogoutConfirmButton        string
+	LogoutConfirmCancel        string
 	ErrorTitle                 string
 	BackToLogin                string
 	SuccessSaved               string
@@ -160,6 +164,10 @@ var translations = map[string]Messages{
 		CurrentSession:             "sessão atual",
 		RevokeSessionButton:        "Encerrar",
 		LogoutButton:               "Sair desta sessão",
+		LogoutConfirmTitle:         "Sair da conta?",
+		LogoutConfirmBody:          "Uma aplicação pediu para encerrar sua sessão. Ao confirmar, você sai desta sessão de login único e das aplicações conectadas a ela.",
+		LogoutConfirmButton:        "Sair",
+		LogoutConfirmCancel:        "Continuar conectado",
 		ErrorTitle:                 "Não foi possível concluir a solicitação",
 		BackToLogin:                "Voltar ao login",
 		SuccessSaved:               "Perfil atualizado com sucesso.",
@@ -280,6 +288,10 @@ var translations = map[string]Messages{
 		CurrentSession:             "current session",
 		RevokeSessionButton:        "Revoke",
 		LogoutButton:               "Sign out",
+		LogoutConfirmTitle:         "Sign out?",
+		LogoutConfirmBody:          "An application asked to end your session. If you confirm, you are signed out of this single sign-on session and the applications connected to it.",
+		LogoutConfirmButton:        "Sign out",
+		LogoutConfirmCancel:        "Stay signed in",
 		ErrorTitle:                 "Unable to complete request",
 		BackToLogin:                "Back to sign in",
 		SuccessSaved:               "Profile updated successfully.",

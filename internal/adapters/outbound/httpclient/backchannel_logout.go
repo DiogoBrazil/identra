@@ -83,27 +83,58 @@ func NewSafeHTTPClient(allowHTTP bool) *http.Client {
 	}
 }
 
+// blockedPrefixes are special-purpose ranges (RFC 6890 and IANA registries) that the stdlib
+// predicates below do not cover. NAT64 prefixes are listed because they reach IPv4 hosts, private
+// ones included, through a translator.
+var blockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),      // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"),  // carrier-grade NAT shared space
+	netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"),  // benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),    // reserved, includes broadcast
+	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 well-known prefix
+	netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 local-use prefix
+	netip.MustParsePrefix("2001:db8::/32"),  // documentation
+}
+
 func isBlockedAddr(addr netip.Addr) bool {
 	if addr.Is4In6() {
 		addr = addr.Unmap()
 	}
-	return addr.IsLoopback() ||
+	if addr.IsLoopback() ||
 		addr.IsPrivate() ||
 		addr.IsLinkLocalUnicast() ||
 		addr.IsLinkLocalMulticast() ||
 		addr.IsMulticast() ||
-		addr.IsUnspecified()
+		addr.IsUnspecified() {
+		return true
+	}
+	for _, p := range blockedPrefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
+
+const (
+	// logoutTokenType is the JWS "typ" recommended by OpenID Connect Back-Channel Logout 1.0 §2.4,
+	// so the token cannot be mistaken for an ID token.
+	logoutTokenType = "logout+jwt"
+	// logoutTokenTTL bounds how long a captured logout token could be replayed.
+	logoutTokenTTL = 2 * time.Minute
+)
 
 // LogoutTokenClaims implements OpenID Connect Back-Channel Logout 1.0 §2.4 (explicitly omitting nonce).
 type LogoutTokenClaims struct {
-	Issuer    string         `json:"iss"`
-	Subject   string         `json:"sub,omitempty"`
-	Audience  []string       `json:"aud"`
-	IssuedAt  int64          `json:"iat"`
-	JTI       string         `json:"jti"`
-	SessionID string         `json:"sid,omitempty"`
-	Events    map[string]any `json:"events"`
+	Issuer     string         `json:"iss"`
+	Subject    string         `json:"sub,omitempty"`
+	Audience   []string       `json:"aud"`
+	IssuedAt   int64          `json:"iat"`
+	Expiration int64          `json:"exp"`
+	JTI        string         `json:"jti"`
+	SessionID  string         `json:"sid,omitempty"`
+	Events     map[string]any `json:"events"`
 }
 
 // BackChannelLogoutDispatcher dispatches signed logout tokens to registered RP URIs safely.
@@ -124,18 +155,20 @@ func NewBackChannelLogoutDispatcher(allowHTTP bool) *BackChannelLogoutDispatcher
 func (d *BackChannelLogoutDispatcher) SignLogoutToken(issuer, clientID, subject, sid string, kid string, priv *ecdsa.PrivateKey) (string, error) {
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: jose.ES256, Key: priv},
-		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), kid),
+		(&jose.SignerOptions{}).WithType(logoutTokenType).WithHeader(jose.HeaderKey("kid"), kid),
 	)
 	if err != nil {
 		return "", err
 	}
+	now := time.Now().UTC()
 	claims := LogoutTokenClaims{
-		Issuer:    issuer,
-		Subject:   subject,
-		Audience:  []string{clientID},
-		IssuedAt:  time.Now().UTC().Unix(),
-		JTI:       uuid.NewString(),
-		SessionID: sid,
+		Issuer:     issuer,
+		Subject:    subject,
+		Audience:   []string{clientID},
+		IssuedAt:   now.Unix(),
+		Expiration: now.Add(logoutTokenTTL).Unix(),
+		JTI:        uuid.NewString(),
+		SessionID:  sid,
 		Events: map[string]any{
 			backChannelLogoutEventURI: map[string]any{},
 		},

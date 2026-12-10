@@ -163,9 +163,14 @@ func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, c
 		if err != nil {
 			return inbound.AdminLoginResult{}, fmt.Errorf("decrypt admin totp secret: %w", err)
 		}
-		if _, valid := s.totp.ValidateAt(strings.TrimSpace(totpCode), string(secretBytes), s.now()); !valid {
+		step, valid := s.totp.ValidateAt(strings.TrimSpace(totpCode), string(secretBytes), s.now())
+		if !valid {
 			s.recordAuthFailure(ctx, &adm.ID, normalizedEmail, "invalid_totp")
 			return inbound.AdminLoginResult{}, adminentity.ErrInvalidMFACode
+		}
+		if err := s.repo.ConsumeTOTPStep(ctx, adm.ID, step); err != nil {
+			s.recordAuthFailure(ctx, &adm.ID, normalizedEmail, "totp_reused")
+			return inbound.AdminLoginResult{}, err
 		}
 		now := s.now()
 		mfaVerifiedAt = &now

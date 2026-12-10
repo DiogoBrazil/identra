@@ -3,8 +3,10 @@ package auth
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,7 +47,12 @@ type RecoveryService struct {
 	audit       inbound.AuditUseCase
 	publicBase  string
 	now         func() time.Time
+	// inflight tracks reset deliveries running after the request was answered.
+	inflight sync.WaitGroup
 }
+
+// waitIdle blocks until background reset deliveries finish. Tests use it for determinism.
+func (s *RecoveryService) waitIdle() { s.inflight.Wait() }
 
 // NewRecoveryService constructs a RecoveryService with explicit dependencies.
 func NewRecoveryService(deps RecoveryDeps) *RecoveryService {
@@ -67,6 +74,12 @@ func (s *RecoveryService) Available(rl realmentity.Realm) bool {
 	return s != nil && s.notifier != nil && rl.Settings.PasswordResetEnabled && rl.Settings.RecoveryEmailAttribute != ""
 }
 
+// resetDeliveryTimeout bounds the background work of one reset request.
+const resetDeliveryTimeout = 10 * time.Second
+
+// RequestPasswordReset answers once the request is accepted and does the account work afterwards:
+// looking the account up, issuing the token and queueing the e-mail take measurably longer when
+// the account exists, so doing them before answering would let response times enumerate accounts.
 func (s *RecoveryService) RequestPasswordReset(ctx context.Context, rl realmentity.Realm, identifier, clientIP, authRequestID string) error {
 	if !s.Available(rl) {
 		return authentity.ErrRecoveryUnavailable
@@ -74,6 +87,21 @@ func (s *RecoveryService) RequestPasswordReset(ctx context.Context, rl realmenti
 	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "reset:"+rateLimitKey(identifier)) {
 		return authentity.ErrRateLimited
 	}
+	s.inflight.Add(1)
+	go func() {
+		defer s.inflight.Done()
+		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), resetDeliveryTimeout)
+		defer cancel()
+		if err := s.deliverPasswordReset(bg, rl, identifier, authRequestID); err != nil {
+			slog.ErrorContext(bg, "password reset delivery failed", "realm", rl.Slug, "error", err)
+		}
+	}()
+	return nil
+}
+
+// deliverPasswordReset issues a reset token for the account behind identifier, if there is an
+// enabled one with a recovery address, and queues the e-mail.
+func (s *RecoveryService) deliverPasswordReset(ctx context.Context, rl realmentity.Realm, identifier, authRequestID string) error {
 	user, err := s.identity.LookupByLoginIdentifier(ctx, rl.ID, identifier)
 	if err != nil || !user.Enabled {
 		return nil

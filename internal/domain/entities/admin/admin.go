@@ -24,6 +24,8 @@ var (
 	ErrBootstrapAlreadyDone = errors.New("global administrator already bootstrapped")
 	ErrInvalidCredentials   = errors.New("invalid credentials")
 	ErrRateLimited          = errors.New("too many administrator sign-in attempts")
+	ErrMFACodeReused        = errors.New("administrator TOTP code already used")
+	ErrMFANotPending        = errors.New("no administrator TOTP enrollment is pending")
 	ErrMFARequired          = errors.New("MFA code required")
 	ErrInvalidMFACode       = errors.New("invalid MFA code")
 	ErrLastGlobalAdmin      = errors.New("cannot disable or demote the last active global administrator")
@@ -40,12 +42,16 @@ type Administrator struct {
 	Email         string    `json:"email"`
 	PasswordHash  string    `json:"-"`
 	TOTPSecretEnc []byte    `json:"-"`
-	MFAEnabled    bool      `json:"mfa_enabled"`
-	IsGlobalAdmin bool      `json:"is_global_admin"`
-	Enabled       bool      `json:"enabled"`
-	Version       int       `json:"version"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	// TOTPPendingEnc is a candidate secret awaiting confirmation; TOTPSecretEnc stays active meanwhile.
+	TOTPPendingEnc []byte `json:"-"`
+	// TOTPLastTimestep is the last accepted TOTP time step, so a code cannot be replayed.
+	TOTPLastTimestep int64     `json:"-"`
+	MFAEnabled       bool      `json:"mfa_enabled"`
+	IsGlobalAdmin    bool      `json:"is_global_admin"`
+	Enabled          bool      `json:"enabled"`
+	Version          int       `json:"version"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // Membership links a realm administrator to a specific realm.

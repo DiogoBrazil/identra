@@ -128,6 +128,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/verify-email", h.handleVerifyEmailSubmit)
 	mux.HandleFunc("POST /realms/{slug}/verify-email/resend", h.handleVerifyEmailResend)
 	mux.HandleFunc("POST /realms/{slug}/account/logout", h.handleLogout)
+	mux.HandleFunc("GET /realms/{slug}/logout/confirm", h.handleLogoutConfirmPage)
 	mux.HandleFunc("GET /realms/{slug}/oidc/login", h.handleOIDCLogin)
 	mux.HandleFunc("GET /realms/{slug}/consent", h.handleConsentPage)
 	mux.HandleFunc("POST /realms/{slug}/consent", h.handleConsentSubmit)
@@ -160,6 +161,7 @@ func IsAuthUIPath(path string) bool {
 		sub == "/reset-password" ||
 		sub == "/verify-email" ||
 		sub == "/verify-email/resend" ||
+		sub == "/logout/confirm" ||
 		sub == "/mfa" ||
 		strings.HasPrefix(sub, "/mfa/") ||
 		strings.HasPrefix(sub, "/account/") ||
@@ -834,6 +836,13 @@ type pageData struct {
 	EmailUnverified          bool
 	VerifySent               bool
 	VerifyNeedsPassword      bool
+	LogoutParams             []hiddenParam
+}
+
+// hiddenParam is a name/value pair carried through a form as a hidden input.
+type hiddenParam struct {
+	Name  string
+	Value string
 }
 
 type fieldView struct {
@@ -875,6 +884,16 @@ func (h *Handler) basePageData(rl realmentity.Realm, msg authweb.Messages, title
 }
 
 func (h *Handler) render(w http.ResponseWriter, status int, name string, data pageData) {
+	h.renderWithFormAction(w, status, name, data, "")
+}
+
+// renderWithFormAction renders a page whose form submission may end in a redirect to extraOrigin.
+// Browsers apply CSP form-action to such redirects, so the origin must be allowed explicitly.
+func (h *Handler) renderWithFormAction(w http.ResponseWriter, status int, name string, data pageData, extraOrigin string) {
+	formAction := "'self'"
+	if extraOrigin != "" {
+		formAction += " " + extraOrigin
+	}
 	tmpl, ok := h.templates[name]
 	if !ok {
 		http.Error(w, "template not found", http.StatusInternalServerError)
@@ -883,7 +902,7 @@ func (h *Handler) render(w http.ResponseWriter, status int, name string, data pa
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action "+formAction)
 	w.WriteHeader(status)
 	_ = tmpl.ExecuteTemplate(w, "layout.html", data)
 }

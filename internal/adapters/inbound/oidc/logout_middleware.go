@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
@@ -42,4 +43,38 @@ func withLogoutState(w http.ResponseWriter, r *http.Request, cookieSecure bool) 
 	rc, _ := oidcentity.RealmFromContext(r.Context())
 	lw := &logoutResponseWriter{ResponseWriter: w, state: state, slug: rc.Slug, secure: cookieSecure}
 	return lw, r.WithContext(oidcentity.WithLogoutCookieState(r.Context(), state))
+}
+
+// logoutConfirmed decides whether an end-session request may proceed, writing the response itself
+// when it may not. A request with id_token_hint names the session through a token only its client
+// holds, so it proceeds as RP-Initiated Logout allows. Without a hint the session would be chosen by
+// the browser's cookie alone, letting any page log the user out with a link or an image. Such a GET
+// is redirected to a confirmation page, and only that page's same-origin POST ends the session.
+func logoutConfirmed(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		return true // zitadel answers other methods itself
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid logout request", http.StatusBadRequest)
+		return false
+	}
+	if r.Form.Get("id_token_hint") != "" {
+		return true
+	}
+	if r.Method == http.MethodGet {
+		rc, _ := oidcentity.RealmFromContext(r.Context())
+		target := "/realms/" + url.PathEscape(rc.Slug) + "/logout/confirm"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+		return true
+	default:
+		http.Error(w, "logout must be confirmed on the identity provider", http.StatusForbidden)
+		return false
+	}
 }

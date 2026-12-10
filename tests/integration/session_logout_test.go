@@ -243,6 +243,17 @@ func (f *lifecycleFixture) post(lr *lifecycleRealm, path string, form url.Values
 	return rec
 }
 
+// postWithCookie posts form as the browser would, with the SSO cookie and a Sec-Fetch-Site value.
+func (f *lifecycleFixture) postWithCookie(lr *lifecycleRealm, path string, form url.Values, cookie, fetchSite string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "https://sso.example.test/realms/"+lr.realm.Slug+path, strings.NewReader(form.Encode())).WithContext(f.ctx)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", fetchSite)
+	req.AddCookie(&http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: cookie})
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	return rec
+}
+
 func (f *lifecycleFixture) get(lr *lifecycleRealm, pathAndQuery, bearer, cookie string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, "https://sso.example.test/realms/"+lr.realm.Slug+pathAndQuery, nil).WithContext(f.ctx)
 	if bearer != "" {
@@ -335,10 +346,23 @@ func TestPostgreSQL19LogoutEndsOnlyTheHintedSessionAndItsTokens(t *testing.T) {
 		t.Fatal("access token of the other session must stay valid")
 	}
 
-	// Without id_token_hint the browser session cookie identifies the session; its cookie is cleared.
-	res = f.get(a, "/logout", "", cookie2)
+	// Without id_token_hint a plain link must not end the session: it asks for confirmation first.
+	res = f.get(a, "/logout?client_id="+a.client.ClientID+"&state=s2", "", cookie2)
+	if res.Code != http.StatusSeeOther || !strings.HasPrefix(res.Header().Get("Location"), "/realms/"+a.realm.Slug+"/logout/confirm?") ||
+		!strings.Contains(res.Header().Get("Location"), "state=s2") {
+		t.Fatalf("hint-less GET logout must redirect to the confirmation page: HTTP %d Location=%q", res.Code, res.Header().Get("Location"))
+	}
+	if active, _, _, _ := sessionGrantState(t, f.ctx, observer, s2); !active {
+		t.Fatal("a hint-less GET logout ended the session without confirmation")
+	}
+	// A cross-site form cannot confirm on the user's behalf.
+	if res := f.postWithCookie(a, "/logout", url.Values{}, cookie2, "cross-site"); res.Code != http.StatusForbidden {
+		t.Fatalf("cross-site hint-less POST logout: HTTP %d, want 403", res.Code)
+	}
+	// The confirmation form posts same-origin; the browser session cookie identifies the session.
+	res = f.postWithCookie(a, "/logout", url.Values{}, cookie2, "same-origin")
 	if res.Code != http.StatusFound {
-		t.Fatalf("cookie logout: HTTP %d", res.Code)
+		t.Fatalf("cookie logout: HTTP %d %s", res.Code, res.Body.String())
 	}
 	if active, at, rt, _ := sessionGrantState(t, f.ctx, observer, s2); active || at != 0 || rt != 0 {
 		t.Fatalf("cookie session not revoked: active=%v access=%d refresh=%d", active, at, rt)
@@ -484,7 +508,7 @@ func TestPostgreSQL19OpaqueAccessTokensAreRevokedImmediately(t *testing.T) {
 	if f.get(lr, "/userinfo", tokens.AccessToken, "").Code != http.StatusOK {
 		t.Fatal("opaque access token must work at userinfo")
 	}
-	if res := f.get(lr, "/logout", "", cookie); res.Code != http.StatusFound {
+	if res := f.postWithCookie(lr, "/logout", url.Values{}, cookie, "same-origin"); res.Code != http.StatusFound {
 		t.Fatalf("logout: HTTP %d", res.Code)
 	}
 	if f.get(lr, "/userinfo", tokens.AccessToken, "").Code == http.StatusOK {

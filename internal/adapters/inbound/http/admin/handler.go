@@ -85,6 +85,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/admin/auth/login", h.handleLogin)
 	mux.Handle("POST /api/v1/admin/auth/logout", h.requireAuth(true, h.handleLogout))
 	mux.Handle("GET /api/v1/admin/auth/me", h.requireAuth(false, h.handleMe))
+	mux.Handle("GET /api/v1/admin/auth/mfa", h.requireAuth(false, h.handleMFAStatus))
+	mux.Handle("GET /api/v1/admin/auth/mfa/qr", h.requireAuth(false, h.handleMFAQR))
+	mux.Handle("POST /api/v1/admin/auth/mfa/enroll", h.requireAuth(true, h.handleMFAEnroll))
+	mux.Handle("POST /api/v1/admin/auth/mfa/confirm", h.requireAuth(true, h.handleMFAConfirm))
+	mux.Handle("POST /api/v1/admin/auth/mfa/disable", h.requireAuth(true, h.handleMFADisable))
 
 	mux.Handle("POST /api/v1/admin/realms", h.requireAuth(true, h.handleCreateRealm))
 	mux.Handle("GET /api/v1/admin/realms", h.requireAuth(false, h.handleListRealms))
@@ -149,7 +154,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many sign-in attempts; try again later")
 		case errors.Is(err, adminentity.ErrMFARequired):
 			writeProblem(w, r, http.StatusUnauthorized, "mfa_required", "TOTP verification code required")
-		case errors.Is(err, adminentity.ErrInvalidMFACode), errors.Is(err, adminentity.ErrInvalidCredentials):
+		case errors.Is(err, adminentity.ErrInvalidMFACode), errors.Is(err, adminentity.ErrMFACodeReused), errors.Is(err, adminentity.ErrInvalidCredentials):
 			writeProblem(w, r, http.StatusUnauthorized, "invalid_credentials", "Invalid email, password, or MFA code")
 		default:
 			writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Authentication failed")

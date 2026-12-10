@@ -409,3 +409,55 @@ func TestAccountMFADeviceChangeRequiresCurrentPassword(t *testing.T) {
 		t.Fatalf("the current password must start the device change, got %d pending=%v", w.Code, pending())
 	}
 }
+
+func TestLogoutConfirmationPagePostsTheEndSessionParameters(t *testing.T) {
+	env := newTestEnv(true)
+	rl := env.realm
+	h, err := NewHandler(Deps{Auth: env, Identity: env, Realms: mapRealmReader{rl.Slug: rl}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	if !IsAuthUIPath("/realms/acme/logout/confirm") || IsAuthUIPath("/realms/acme/logout") {
+		t.Fatal("only the confirmation page belongs to the auth UI; /logout stays with the OIDC provider")
+	}
+
+	q := url.Values{"client_id": {"app"}, "post_logout_redirect_uri": {"https://app.example/bye"}, "state": {"st\"<x"}, "ui_locales": {"en"}, "extra": {"dropped"}}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/realms/acme/logout/confirm?"+q.Encode(), nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("confirmation page: HTTP %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`action="/realms/acme/logout"`, `method="post"`,
+		`name="client_id" value="app"`, `name="post_logout_redirect_uri" value="https://app.example/bye"`,
+		`name="state" value="st&#34;&lt;x"`, `name="ui_locales" value="en"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("confirmation page lacks %s:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "dropped") {
+		t.Fatal("only end-session parameters may be carried to the form")
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("the confirmation page must not be cached")
+	}
+	// Browsers apply form-action to the redirect that follows the POST, so the RP origin is allowed.
+	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' https://app.example") {
+		t.Fatalf("CSP must allow the post-logout redirect origin: %s", csp)
+	}
+	for raw, want := range map[string]string{
+		"https://app.example:8443/bye?x=1": "https://app.example:8443",
+		"javascript:alert(1)":              "",
+		"https://user@app.example/":        "",
+		"/relative":                        "",
+		"https://a.example;script-src*/":   "",
+	} {
+		if got := redirectOrigin(raw); got != want {
+			t.Errorf("redirectOrigin(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}

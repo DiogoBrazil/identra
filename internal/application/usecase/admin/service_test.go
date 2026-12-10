@@ -1,13 +1,16 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
@@ -149,6 +152,51 @@ func (m *memoryAdminRepo) GetSessionByTokenHash(_ context.Context, tokenHash []b
 
 func (m *memoryAdminRepo) TouchSession(context.Context, uuid.UUID, time.Time) error { return nil }
 
+func (m *memoryAdminRepo) SavePendingTOTP(_ context.Context, adminID uuid.UUID, secretEnc []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	adm, ok := m.admins[adminID]
+	if !ok {
+		return adminentity.ErrAdminNotFound
+	}
+	adm.TOTPPendingEnc = secretEnc
+	m.admins[adminID] = adm
+	return nil
+}
+
+func (m *memoryAdminRepo) ActivateTOTP(_ context.Context, adminID uuid.UUID, confirmedEnc []byte, step int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	adm, ok := m.admins[adminID]
+	if !ok || adm.TOTPPendingEnc == nil || string(adm.TOTPPendingEnc) != string(confirmedEnc) {
+		return adminentity.ErrMFANotPending
+	}
+	adm.TOTPSecretEnc, adm.TOTPPendingEnc, adm.MFAEnabled, adm.TOTPLastTimestep = confirmedEnc, nil, true, step
+	m.admins[adminID] = adm
+	return nil
+}
+
+func (m *memoryAdminRepo) DisableTOTP(_ context.Context, adminID uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	adm := m.admins[adminID]
+	adm.TOTPSecretEnc, adm.TOTPPendingEnc, adm.MFAEnabled, adm.TOTPLastTimestep = nil, nil, false, 0
+	m.admins[adminID] = adm
+	return nil
+}
+
+func (m *memoryAdminRepo) ConsumeTOTPStep(_ context.Context, adminID uuid.UUID, step int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	adm := m.admins[adminID]
+	if step <= adm.TOTPLastTimestep {
+		return adminentity.ErrMFACodeReused
+	}
+	adm.TOTPLastTimestep = step
+	m.admins[adminID] = adm
+	return nil
+}
+
 func (m *memoryAdminRepo) RevokeSession(_ context.Context, sessionID uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -210,4 +258,102 @@ func TestAdminLoginIsRateLimitedPerAccountAndIP(t *testing.T) {
 	if _, err := svc.Authenticate(ctx, "root@example.com", "very-strong-admin-passphrase-123", "", "198.51.100.1"); !errors.Is(err, adminentity.ErrRateLimited) {
 		t.Fatalf("expected ErrRateLimited once the account budget is spent (case variants count together), got %v", err)
 	}
+}
+
+func TestAdminMFAEnrollConfirmReplayAndDisable(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryAdminRepo()
+	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
+	cipher, _ := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewService(repo, hasher, cipher, cryptoadapter.NewOTPProvider(), nil, auditusecase.NewService(&fakes.AuditRepository{}), nil)
+	clock := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return clock }
+	const email, pw = "root@example.com", "very-strong-admin-passphrase-123"
+	if _, err := svc.BootstrapGlobalAdmin(ctx, email, pw); err != nil {
+		t.Fatal(err)
+	}
+	login, err := svc.Authenticate(ctx, email, pw, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := login.Actor
+	code := func() string {
+		t.Helper()
+		c, err := totp.GenerateCode(secretOf(t, svc, actor), clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	if _, err := svc.EnrollMFA(ctx, actor, "wrong-passphrase-0000"); !errors.Is(err, adminentity.ErrInvalidCredentials) {
+		t.Fatalf("enrolling must require the password, got %v", err)
+	}
+	enrollment, err := svc.EnrollMFA(ctx, actor, pw)
+	if err != nil || enrollment.Secret == "" || !strings.HasPrefix(enrollment.ProvisioningURI, "otpauth://totp/") {
+		t.Fatalf("EnrollMFA: %+v err=%v", enrollment, err)
+	}
+	if png, err := svc.MFAEnrollmentQR(ctx, actor); err != nil || !bytes.HasPrefix(png, []byte("\x89PNG")) {
+		t.Fatalf("pending enrollment QR must be a PNG, err=%v", err)
+	}
+	if _, err := svc.Authenticate(ctx, email, pw, "", ""); err != nil {
+		t.Fatalf("a pending enrollment must not yet require a code: %v", err)
+	}
+	if err := svc.ConfirmMFA(ctx, actor, "000000"); !errors.Is(err, adminentity.ErrInvalidMFACode) {
+		t.Fatalf("expected ErrInvalidMFACode, got %v", err)
+	}
+	if err := svc.ConfirmMFA(ctx, actor, totpCodeFor(t, enrollment.Secret, clock)); err != nil {
+		t.Fatalf("ConfirmMFA: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, email, pw, "", ""); !errors.Is(err, adminentity.ErrMFARequired) {
+		t.Fatalf("after confirmation the code is required, got %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, email, pw, code(), ""); !errors.Is(err, adminentity.ErrMFACodeReused) {
+		t.Fatalf("the code used to confirm must not sign in again, got %v", err)
+	}
+	clock = clock.Add(30 * time.Second)
+	fresh := code()
+	if _, err := svc.Authenticate(ctx, email, pw, fresh, ""); err != nil {
+		t.Fatalf("a fresh code must sign in: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, email, pw, fresh, ""); !errors.Is(err, adminentity.ErrMFACodeReused) {
+		t.Fatalf("a code must not be replayed within its window, got %v", err)
+	}
+
+	clock = clock.Add(30 * time.Second)
+	if err := svc.DisableMFA(ctx, actor, "wrong-passphrase-0000", code()); !errors.Is(err, adminentity.ErrInvalidCredentials) {
+		t.Fatalf("disabling must require the password, got %v", err)
+	}
+	if err := svc.DisableMFA(ctx, actor, pw, "000000"); !errors.Is(err, adminentity.ErrInvalidMFACode) {
+		t.Fatalf("disabling must require a valid code, got %v", err)
+	}
+	if err := svc.DisableMFA(ctx, actor, pw, code()); err != nil {
+		t.Fatalf("DisableMFA: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, email, pw, "", ""); err != nil {
+		t.Fatalf("after disabling no code is required: %v", err)
+	}
+}
+
+func totpCodeFor(t *testing.T, secret string, at time.Time) string {
+	t.Helper()
+	c, err := totp.GenerateCode(secret, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// secretOf decrypts the administrator's active TOTP secret straight from the repository.
+func secretOf(t *testing.T, svc *Service, actor adminentity.SessionActor) string {
+	t.Helper()
+	adm, err := svc.repo.GetByID(context.Background(), actor.AdminID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := svc.cipher.Decrypt(totpSecretPurpose, []byte("admin:"+adm.ID.String()), adm.TOTPSecretEnc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(plain)
 }

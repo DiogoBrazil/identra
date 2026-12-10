@@ -30,6 +30,7 @@ import (
 	clientusecase "github.com/DiogoBrazil/identra/internal/application/usecase/client"
 	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
 	keyusecase "github.com/DiogoBrazil/identra/internal/application/usecase/key"
+	maintenanceusecase "github.com/DiogoBrazil/identra/internal/application/usecase/maintenance"
 	notifyusecase "github.com/DiogoBrazil/identra/internal/application/usecase/notify"
 	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
@@ -143,6 +144,8 @@ func RunServe() error {
 		go notifyUC.Run(ctx, 5*time.Second, logger)
 		logger.Info("password reset e-mail delivery enabled", "smtp_host", cfg.SMTP.Host, "smtp_tls", cfg.SMTP.TLSMode)
 	}
+	// Retention janitor: removes expired grants, sessions, action tokens and finished e-mail jobs.
+	go maintenanceusecase.NewService(postgres.NewMaintenanceRepository(pool)).Run(ctx, 15*time.Minute, logger)
 
 	// Auth, MFA, Recovery, and Verification use cases (all explicit constructor DI)
 	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, mfaLimiter)

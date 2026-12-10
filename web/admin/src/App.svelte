@@ -2,6 +2,7 @@
   import { getMe, listRealms, logout } from './lib/api';
   import { actorInitials } from './lib/format';
   import type { Realm, SessionActor } from './lib/types';
+  import AccountSecurityView from './lib/components/AccountSecurityView.svelte';
   import AuditView from './lib/components/AuditView.svelte';
   import ClientsView from './lib/components/ClientsView.svelte';
   import KeysView from './lib/components/KeysView.svelte';
@@ -16,7 +17,7 @@
   import EmptyState from './lib/components/ui/EmptyState.svelte';
   import Icon, { type IconName } from './lib/components/ui/Icon.svelte';
 
-  type Section = 'realms' | 'clients' | 'users' | 'schema' | 'keys' | 'audit';
+  type Section = 'realms' | 'clients' | 'users' | 'schema' | 'keys' | 'audit' | 'security';
 
   interface NavItem {
     id: Section;
@@ -29,6 +30,7 @@
   const navItems: NavItem[] = [
     { id: 'realms', label: 'Realms', icon: 'layers', group: 'platform', requiresRealm: false },
     { id: 'audit', label: 'Registro de auditoria', icon: 'activity', group: 'platform', requiresRealm: false },
+    { id: 'security', label: 'Segurança da conta', icon: 'shield', group: 'platform', requiresRealm: false },
     { id: 'clients', label: 'Clientes OIDC', icon: 'apps', group: 'realm', requiresRealm: true },
     { id: 'users', label: 'Usuários', icon: 'users', group: 'realm', requiresRealm: true },
     { id: 'schema', label: 'Esquema de usuários', icon: 'braces', group: 'realm', requiresRealm: true },
@@ -336,7 +338,9 @@
           <Alert tone="error" message={shellError} dismissible onDismiss={() => { shellError = ''; }} />
         {/if}
 
-        {#if activeSection === 'audit'}
+        {#if activeSection === 'security'}
+          <AccountSecurityView />
+        {:else if activeSection === 'audit'}
           <AuditView {actor} realmID={selectedRealmID} realmName={selectedRealm?.display_name ?? ''} />
         {:else if activeSection === 'realms'}
           <RealmsView

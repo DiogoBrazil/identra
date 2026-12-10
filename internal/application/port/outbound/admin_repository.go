@@ -22,4 +22,13 @@ type AdminRepository interface {
 	GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (adminentity.Session, adminentity.Administrator, []uuid.UUID, error)
 	TouchSession(ctx context.Context, sessionID uuid.UUID, newIdleExpiry time.Time) error
 	RevokeSession(ctx context.Context, sessionID uuid.UUID) error
+	// SavePendingTOTP stores a candidate TOTP secret; an active secret keeps working until confirmation.
+	SavePendingTOTP(ctx context.Context, adminID uuid.UUID, secretEnc []byte) error
+	// ActivateTOTP promotes confirmedEnc, if it is still the pending secret, and records step as used.
+	// It returns ErrMFANotPending when the pending secret changed or is gone.
+	ActivateTOTP(ctx context.Context, adminID uuid.UUID, confirmedEnc []byte, step int64) error
+	// DisableTOTP removes the active and pending secrets.
+	DisableTOTP(ctx context.Context, adminID uuid.UUID) error
+	// ConsumeTOTPStep records step as used, or returns ErrMFACodeReused if it is not newer than the last one.
+	ConsumeTOTPStep(ctx context.Context, adminID uuid.UUID, step int64) error
 }

@@ -120,6 +120,35 @@ export async function getMe(): Promise<SessionActor> {
   return request<SessionActor>('/auth/me');
 }
 
+export interface AdminMFAStatus {
+  enabled: boolean;
+  pending: boolean;
+}
+
+export interface AdminMFAEnrollment {
+  secret: string;
+  otpauth_uri: string;
+}
+
+/** Path of the pending enrollment's QR code image, served with the admin session cookie. */
+export const ADMIN_MFA_QR_PATH = `${BASE}/auth/mfa/qr`;
+
+export async function getAdminMFAStatus(): Promise<AdminMFAStatus> {
+  return request<AdminMFAStatus>('/auth/mfa');
+}
+
+export async function enrollAdminMFA(password: string): Promise<AdminMFAEnrollment> {
+  return request<AdminMFAEnrollment>('/auth/mfa/enroll', { method: 'POST', body: JSON.stringify({ password }) });
+}
+
+export async function confirmAdminMFA(code: string): Promise<void> {
+  return request<void>('/auth/mfa/confirm', { method: 'POST', body: JSON.stringify({ code: code.trim() }) });
+}
+
+export async function disableAdminMFA(password: string, code: string): Promise<void> {
+  return request<void>('/auth/mfa/disable', { method: 'POST', body: JSON.stringify({ password, code: code.trim() }) });
+}
+
 export async function listRealms(limit = 100, offset = 0): Promise<Realm[]> {
   const res = await request<{ items: Realm[] }>(`/realms?limit=${limit}&offset=${offset}`);
   return res.items ?? [];

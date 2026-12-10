@@ -77,14 +77,14 @@ func (r *AdminRepository) CreateInitialGlobalAdmin(ctx context.Context, admin ad
 
 func (r *AdminRepository) GetByEmail(ctx context.Context, email string) (adminentity.Administrator, error) {
 	return scanAdmin(r.pool.QueryRow(ctx, `
-		SELECT id, email, password_hash, totp_secret_enc, mfa_enabled, is_global_admin, enabled, version, created_at, updated_at
+		SELECT `+adminColumns+`
 		FROM administrators WHERE email = $1
 	`, email))
 }
 
 func (r *AdminRepository) GetByID(ctx context.Context, id uuid.UUID) (adminentity.Administrator, error) {
 	return scanAdmin(r.pool.QueryRow(ctx, `
-		SELECT id, email, password_hash, totp_secret_enc, mfa_enabled, is_global_admin, enabled, version, created_at, updated_at
+		SELECT `+adminColumns+`
 		FROM administrators WHERE id = $1
 	`, id))
 }
@@ -126,7 +126,7 @@ func (r *AdminRepository) DisableOrDemoteAdmin(ctx context.Context, targetID uui
 			return fmt.Errorf("lock global administrator lifecycle: %w", err)
 		}
 		target, err := scanAdmin(tx.QueryRow(ctx, `
-			SELECT id, email, password_hash, totp_secret_enc, mfa_enabled, is_global_admin, enabled, version, created_at, updated_at
+			SELECT `+adminColumns+`
 			FROM administrators WHERE id = $1 FOR UPDATE
 		`, targetID))
 		if err != nil {
@@ -236,10 +236,14 @@ func (r *AdminRepository) RevokeSession(ctx context.Context, sessionID uuid.UUID
 	})
 }
 
+// adminColumns is the column list scanAdmin reads, in order.
+const adminColumns = `id, email, password_hash, totp_secret_enc, totp_pending_secret_enc, totp_last_timestep,
+	mfa_enabled, is_global_admin, enabled, version, created_at, updated_at`
+
 func scanAdmin(row pgx.Row) (adminentity.Administrator, error) {
 	var adm adminentity.Administrator
 	err := row.Scan(
-		&adm.ID, &adm.Email, &adm.PasswordHash, &adm.TOTPSecretEnc,
+		&adm.ID, &adm.Email, &adm.PasswordHash, &adm.TOTPSecretEnc, &adm.TOTPPendingEnc, &adm.TOTPLastTimestep,
 		&adm.MFAEnabled, &adm.IsGlobalAdmin, &adm.Enabled, &adm.Version, &adm.CreatedAt, &adm.UpdatedAt,
 	)
 	if err != nil {
@@ -249,4 +253,47 @@ func scanAdmin(row pgx.Row) (adminentity.Administrator, error) {
 		return adminentity.Administrator{}, fmt.Errorf("scan administrator: %w", err)
 	}
 	return adm, nil
+}
+
+func (r *AdminRepository) SavePendingTOTP(ctx context.Context, adminID uuid.UUID, secretEnc []byte) error {
+	return r.execOne(ctx, adminentity.ErrAdminNotFound, `
+		UPDATE administrators SET totp_pending_secret_enc = $2, updated_at = NOW() WHERE id = $1`, adminID, secretEnc)
+}
+
+func (r *AdminRepository) ActivateTOTP(ctx context.Context, adminID uuid.UUID, confirmedEnc []byte, step int64) error {
+	// Matching the confirmed bytes means an enrollment restarted meanwhile is never activated by a
+	// code from the older secret.
+	return r.execOne(ctx, adminentity.ErrMFANotPending, `
+		UPDATE administrators
+		SET totp_secret_enc = totp_pending_secret_enc, totp_pending_secret_enc = NULL, mfa_enabled = TRUE,
+		    totp_last_timestep = $3, version = version + 1, updated_at = NOW()
+		WHERE id = $1 AND totp_pending_secret_enc = $2`, adminID, confirmedEnc, step)
+}
+
+func (r *AdminRepository) DisableTOTP(ctx context.Context, adminID uuid.UUID) error {
+	return r.execOne(ctx, adminentity.ErrAdminNotFound, `
+		UPDATE administrators
+		SET totp_secret_enc = NULL, totp_pending_secret_enc = NULL, mfa_enabled = FALSE, totp_last_timestep = 0,
+		    version = version + 1, updated_at = NOW()
+		WHERE id = $1`, adminID)
+}
+
+func (r *AdminRepository) ConsumeTOTPStep(ctx context.Context, adminID uuid.UUID, step int64) error {
+	// One conditional UPDATE: two concurrent sign-ins with the same code cannot both succeed.
+	return r.execOne(ctx, adminentity.ErrMFACodeReused, `
+		UPDATE administrators SET totp_last_timestep = $2 WHERE id = $1 AND totp_last_timestep < $2`, adminID, step)
+}
+
+// execOne runs a statement inside the global audit scope and maps "no row changed" to notFound.
+func (r *AdminRepository) execOne(ctx context.Context, notFound error, sql string, args ...any) error {
+	return database.WithinGlobalAuditTx(ctx, r.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return notFound
+		}
+		return nil
+	})
 }

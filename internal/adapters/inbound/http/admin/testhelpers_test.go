@@ -42,13 +42,83 @@ type fakeAdminUseCase struct {
 	lastLoginIP string
 	// loginRateLimited makes Authenticate answer as an exhausted limiter does.
 	loginRateLimited bool
+	mfa              map[uuid.UUID]*inbound.AdminMFAStatus
 }
 
 func newFakeAdminUseCase() *fakeAdminUseCase {
 	return &fakeAdminUseCase{
 		admins:   make(map[string]*fakeAdminRecord),
 		sessions: make(map[string]adminentity.SessionActor),
+		mfa:      make(map[uuid.UUID]*inbound.AdminMFAStatus),
 	}
+}
+
+func (f *fakeAdminUseCase) passwordOf(adminID uuid.UUID) string {
+	for _, rec := range f.admins {
+		if rec.admin.ID == adminID {
+			return rec.password
+		}
+	}
+	return ""
+}
+
+func (f *fakeAdminUseCase) statusOf(adminID uuid.UUID) *inbound.AdminMFAStatus {
+	if f.mfa[adminID] == nil {
+		f.mfa[adminID] = &inbound.AdminMFAStatus{}
+	}
+	return f.mfa[adminID]
+}
+
+func (f *fakeAdminUseCase) MFAStatus(_ context.Context, actor adminentity.SessionActor) (inbound.AdminMFAStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return *f.statusOf(actor.AdminID), nil
+}
+
+func (f *fakeAdminUseCase) EnrollMFA(_ context.Context, actor adminentity.SessionActor, password string) (inbound.AdminMFAEnrollment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if password != f.passwordOf(actor.AdminID) {
+		return inbound.AdminMFAEnrollment{}, adminentity.ErrInvalidCredentials
+	}
+	f.statusOf(actor.AdminID).Pending = true
+	return inbound.AdminMFAEnrollment{Secret: "JBSWY3DPEHPK3PXP", ProvisioningURI: "otpauth://totp/Identra%20Admin:x?secret=JBSWY3DPEHPK3PXP"}, nil
+}
+
+func (f *fakeAdminUseCase) MFAEnrollmentQR(_ context.Context, actor adminentity.SessionActor) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.statusOf(actor.AdminID).Pending {
+		return nil, adminentity.ErrMFANotPending
+	}
+	return []byte("\x89PNG fake"), nil
+}
+
+func (f *fakeAdminUseCase) ConfirmMFA(_ context.Context, actor adminentity.SessionActor, code string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	st := f.statusOf(actor.AdminID)
+	if !st.Pending {
+		return adminentity.ErrMFANotPending
+	}
+	if code != "123456" {
+		return adminentity.ErrInvalidMFACode
+	}
+	st.Pending, st.Enabled = false, true
+	return nil
+}
+
+func (f *fakeAdminUseCase) DisableMFA(_ context.Context, actor adminentity.SessionActor, password, code string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if password != f.passwordOf(actor.AdminID) {
+		return adminentity.ErrInvalidCredentials
+	}
+	if code != "123456" {
+		return adminentity.ErrInvalidMFACode
+	}
+	*f.statusOf(actor.AdminID) = inbound.AdminMFAStatus{}
+	return nil
 }
 
 func (f *fakeAdminUseCase) BootstrapGlobalAdmin(_ context.Context, email, password string) (adminentity.Administrator, error) {

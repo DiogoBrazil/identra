@@ -80,6 +80,151 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProblemDetail"
 
+  /auth/mfa:
+    get:
+      tags: [Auth]
+      summary: TOTP state of the signed-in administrator
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Whether TOTP is active and whether an enrollment awaits confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, pending]
+                properties:
+                  enabled:
+                    type: boolean
+                  pending:
+                    type: boolean
+        "401":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/mfa/enroll:
+    post:
+      tags: [Auth]
+      summary: Start a TOTP enrollment (or a device change)
+      description: >-
+        Requires the current password. The new secret stays pending; an active factor keeps working
+        until the new one is confirmed. A wrong password answers 400 `invalid_password`, never 401.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+                  format: password
+      responses:
+        "200":
+          description: "Pending enrollment, shown once (`Cache-Control: no-store`)"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secret, otpauth_uri]
+                properties:
+                  secret:
+                    type: string
+                  otpauth_uri:
+                    type: string
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/mfa/qr:
+    get:
+      tags: [Auth]
+      summary: QR code of the pending TOTP enrollment
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: "PNG image (`Cache-Control: no-store`)"
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/mfa/confirm:
+    post:
+      tags: [Auth]
+      summary: Activate the pending TOTP enrollment
+      description: The code is consumed and cannot be reused to sign in. Attempts are rate limited.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+      responses:
+        "204":
+          description: TOTP active
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/mfa/disable:
+    post:
+      tags: [Auth]
+      summary: Turn TOTP off
+      description: Requires the current password and a current code. Attempts are rate limited.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, code]
+              properties:
+                password:
+                  type: string
+                  format: password
+                code:
+                  type: string
+      responses:
+        "204":
+          description: TOTP disabled
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/ProblemError"
+
   /auth/logout:
     post:
       tags: [Auth]

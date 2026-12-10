@@ -104,6 +104,9 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 				return
 			}
 			if req.URL.Path == "/logout" {
+				if !logoutConfirmed(w, req) {
+					return
+				}
 				lw, lr := withLogoutState(w, req, cfg.CookieSecure)
 				next.ServeHTTP(lw, lr)
 				return

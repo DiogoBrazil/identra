@@ -312,10 +312,14 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	rl.Settings.PasswordResetEnabled = true
 	rl.Settings.RecoveryEmailAttribute = "email"
 
-	if err := recSvc.RequestPasswordReset(ctx, rl, "nobody@example.com", "10.0.0.1", ""); err != nil || len(notifier.sent) != 0 {
+	err = recSvc.RequestPasswordReset(ctx, rl, "nobody@example.com", "10.0.0.1", "")
+	recSvc.waitIdle()
+	if err != nil || len(notifier.sent) != 0 {
 		t.Fatalf("unknown identifiers must succeed silently without e-mail: err=%v sent=%d", err, len(notifier.sent))
 	}
-	if err := recSvc.RequestPasswordReset(ctx, rl, "mfa@example.com", "10.0.0.1", "auth-req-1"); err != nil || len(notifier.sent) != 1 {
+	err = recSvc.RequestPasswordReset(ctx, rl, "mfa@example.com", "10.0.0.1", "auth-req-1")
+	recSvc.waitIdle()
+	if err != nil || len(notifier.sent) != 1 {
 		t.Fatalf("RequestPasswordReset: err=%v sent=%d", err, len(notifier.sent))
 	}
 	link, err := url.Parse(notifier.links[0])
@@ -373,5 +377,47 @@ func TestMFAVerificationAttemptsAreRateLimitedPerUser(t *testing.T) {
 	}
 	if err := mfaSvc.ConsumeRecoveryCode(ctx, rl.ID, reg.User.ID, "AAAA-BBBB-CCCC"); !errors.Is(err, authentity.ErrRateLimited) {
 		t.Fatalf("expected recovery codes to share the per-user budget, got %v", err)
+	}
+}
+
+// blockingNotifier holds every delivery until release is closed.
+type blockingNotifier struct {
+	captureNotifier
+	release chan struct{}
+}
+
+func (b *blockingNotifier) EnqueuePasswordReset(ctx context.Context, realmID uuid.UUID, recipient, link, name, locale string) error {
+	<-b.release
+	return b.captureNotifier.EnqueuePasswordReset(ctx, realmID, recipient, link, name, locale)
+}
+
+func TestPasswordResetRequestAnswersBeforeTheAccountWorkIsDone(t *testing.T) {
+	ctx := context.Background()
+	authSvc, idSvc, _, _, rl := setupAuthTestService(t, false)
+	if _, err := idSvc.CreateUser(ctx, rl.ID, "admin", nil, map[string]any{"name": "Rita", "email": "rita@example.com"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	rl.Settings.PasswordResetEnabled = true
+	rl.Settings.RecoveryEmailAttribute = "email"
+	notifier := &blockingNotifier{release: make(chan struct{})}
+	recSvc := NewRecoveryService(RecoveryDeps{
+		Tokens: newMemActionTokenRepo(), Identity: authSvc.identity, Hasher: authSvc.hasher,
+		Notifier: notifier, PublicBase: "https://id.example.test",
+	})
+
+	done := make(chan error, 1)
+	go func() { done <- recSvc.RequestPasswordReset(ctx, rl, "rita@example.com", "10.0.0.1", "") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request waited for the e-mail to be queued: response time reveals that the account exists")
+	}
+	close(notifier.release)
+	recSvc.waitIdle()
+	if len(notifier.sent) != 1 || notifier.sent[0] != "rita@example.com" {
+		t.Fatalf("the reset e-mail must still be queued in the background, sent=%v", notifier.sent)
 	}
 }

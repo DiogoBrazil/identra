@@ -290,3 +290,52 @@ func TestAdminLoginRateLimitAnswers429WithTheRealClientIP(t *testing.T) {
 		t.Fatalf("expected 429 rate_limited, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAdminMFAEndpointsEnrollConfirmAndDisable(t *testing.T) {
+	ctx := context.Background()
+	_, adminUC, _, mux := setupAdminHandlerTest(t)
+	const pw = "global-admin-strong-password-1"
+	_, _ = adminUC.BootstrapGlobalAdmin(ctx, "global@example.com", pw)
+	login, _ := adminUC.Authenticate(ctx, "global@example.com", pw, "", "")
+	cookie := &http.Cookie{Name: sessioncookie.AdminSessionCookieName, Value: login.RawSessionToken}
+	do := func(method, path, body string, csrf bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.AddCookie(cookie)
+		if csrf {
+			req.Header.Set("X-CSRF-Token", login.RawCSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := do(http.MethodPost, "/api/v1/admin/auth/mfa/enroll", `{"password":"`+pw+`"}`, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("enroll without CSRF: %d", rec.Code)
+	}
+	if rec := do(http.MethodPost, "/api/v1/admin/auth/mfa/enroll", `{"password":"wrong"}`, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_password") {
+		t.Fatalf("a wrong password must be 400 invalid_password (a 401 would end the SPA session): %d %s", rec.Code, rec.Body.String())
+	}
+	rec := do(http.MethodPost, "/api/v1/admin/auth/mfa/enroll", `{"password":"`+pw+`"}`, true)
+	var enrollment inbound.AdminMFAEnrollment
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &enrollment) != nil || enrollment.Secret == "" || enrollment.ProvisioningURI == "" {
+		t.Fatalf("enroll: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("the enrollment secret must not be cached")
+	}
+	if rec := do(http.MethodGet, "/api/v1/admin/auth/mfa/qr", "", false); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("qr: %d %v", rec.Code, rec.Header())
+	}
+	if rec := do(http.MethodPost, "/api/v1/admin/auth/mfa/confirm", `{"code":"000000"}`, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_mfa_code") {
+		t.Fatalf("wrong confirm code: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPost, "/api/v1/admin/auth/mfa/confirm", `{"code":"123456"}`, true); rec.Code != http.StatusNoContent {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "/api/v1/admin/auth/mfa", "", false); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":true`) {
+		t.Fatalf("status after confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPost, "/api/v1/admin/auth/mfa/disable", `{"password":"`+pw+`","code":"123456"}`, true); rec.Code != http.StatusNoContent {
+		t.Fatalf("disable: %d %s", rec.Code, rec.Body.String())
+	}
+}
