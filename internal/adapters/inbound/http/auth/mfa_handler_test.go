@@ -311,6 +311,19 @@ func TestMFASSRFlowsAccountPortalThemeAndFriendlyFallbacks(t *testing.T) {
 	if wSetupConfirm.Code != http.StatusOK || !strings.Contains(wSetupConfirm.Body.String(), "recovery-grid") {
 		t.Fatalf("expected recovery codes page on mfa/setup confirm, got %d", wSetupConfirm.Code)
 	}
+
+	// The setup challenge was obtained with the password alone: once a factor is active it must not
+	// start another enrollment that would replace it.
+	reqReplay := httptest.NewRequest(http.MethodGet, "/realms/acme/mfa/setup", nil)
+	reqReplay.AddCookie(setupCookie)
+	wReplay := httptest.NewRecorder()
+	muxReq.ServeHTTP(wReplay, reqReplay)
+	if wReplay.Code != http.StatusSeeOther || wReplay.Header().Get("Location") != "/realms/acme/login" {
+		t.Fatalf("a setup challenge must be refused once TOTP is active, got %d (%q)", wReplay.Code, wReplay.Header().Get("Location"))
+	}
+	if _, err := env.PendingEnrollment(ctx, rlReq, dana.ID, "dana@example.com"); err == nil {
+		t.Fatal("a refused setup challenge must not leave a pending enrollment")
+	}
 }
 
 func TestMFAChallengeRateLimitEndsTheChallenge(t *testing.T) {
@@ -332,7 +345,7 @@ func TestMFAChallengeRateLimitEndsTheChallenge(t *testing.T) {
 	userID := uuid.New()
 	env.mfaRateLimited = true
 	issue := httptest.NewRecorder()
-	h.issueMFAChallengeCookie(issue, rl, userID, mfaPurposeVerify, "")
+	h.issueMFAChallengeCookie(issue, httptest.NewRequest(http.MethodPost, "/realms/acme/login", nil), rl, userID, mfaPurposeVerify, "")
 	challenge := issue.Result().Cookies()[0]
 
 	form := url.Values{"_csrf": {"csrf-token-with-at-least-32-characters"}, "code": {"123456"}}
@@ -357,7 +370,7 @@ func TestMFAChallengeRateLimitEndsTheChallenge(t *testing.T) {
 	}
 }
 
-func TestAccountMFADeviceChangeRequiresCurrentPassword(t *testing.T) {
+func TestAccountMFADeviceChangeRequiresPasswordAndActiveFactor(t *testing.T) {
 	env := newTestEnv(true)
 	rl := env.realm
 	h, err := NewHandler(Deps{
@@ -373,18 +386,22 @@ func TestAccountMFADeviceChangeRequiresCurrentPassword(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 
+	const activeSecret = "JBSWY3DPEHPK3PXP"
 	reg := env.seedUserSession(t, rl, map[string]any{"name": "Dora", "email": "dora@example.com"}, "dora-strong-password-15")
 	env.mu.Lock()
 	env.mfaEnabled[reg.User.ID] = true
-	env.mfaSecrets[reg.User.ID] = "JBSWY3DPEHPK3PXP"
+	env.mfaSecrets[reg.User.ID] = activeSecret
 	env.mu.Unlock()
 
-	enroll := func(password string) *httptest.ResponseRecorder {
+	post := func(path, password, code string) *httptest.ResponseRecorder {
 		form := url.Values{"_csrf": {reg.RawCSRFToken}}
 		if password != "" {
 			form.Set("current_password", password)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/realms/acme/account/mfa/enroll", strings.NewReader(form.Encode()))
+		if code != "" {
+			form.Set("code", code)
+		}
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.AddCookie(&http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: reg.RawSessionToken})
 		req.AddCookie(&http.Cookie{Name: sessioncookie.AuthCSRFCookieName, Value: reg.RawCSRFToken})
@@ -392,21 +409,72 @@ func TestAccountMFADeviceChangeRequiresCurrentPassword(t *testing.T) {
 		mux.ServeHTTP(w, req)
 		return w
 	}
+	const enroll = "/realms/acme/account/mfa/enroll"
 	pending := func() bool {
 		env.mu.Lock()
 		defer env.mu.Unlock()
 		_, ok := env.mfaPending[reg.User.ID]
 		return ok
 	}
+	activeCode, _ := totp.GenerateCode(activeSecret, env.now())
 
-	if w := enroll(""); w.Code == http.StatusSeeOther || pending() {
+	if w := post(enroll, "", ""); w.Code == http.StatusSeeOther || pending() {
 		t.Fatalf("a session alone must not start a device change while MFA is active (status %d)", w.Code)
 	}
-	if w := enroll("wrong-password-123456"); w.Code == http.StatusSeeOther || pending() {
+	if w := post(enroll, "wrong-password-123456", activeCode); w.Code == http.StatusSeeOther || pending() {
 		t.Fatalf("a wrong password must not start a device change (status %d)", w.Code)
 	}
-	if w := enroll("dora-strong-password-15"); w.Code != http.StatusSeeOther || !pending() {
-		t.Fatalf("the current password must start the device change, got %d pending=%v", w.Code, pending())
+	if w := post(enroll, "dora-strong-password-15", ""); w.Code == http.StatusSeeOther || pending() {
+		t.Fatalf("the password alone must not start a device change (status %d)", w.Code)
+	}
+	if w := post(enroll, "dora-strong-password-15", "000000"); w.Code == http.StatusSeeOther || pending() {
+		t.Fatalf("a wrong code of the active factor must not start a device change (status %d)", w.Code)
+	}
+	if w := post("/realms/acme/account/mfa/disable", "dora-strong-password-15", ""); !env.mfaEnabledFor(reg.User.ID) {
+		t.Fatalf("the password alone must not disable the active factor (status %d)", w.Code)
+	}
+	if w := post(enroll, "dora-strong-password-15", activeCode); w.Code != http.StatusSeeOther || !pending() {
+		t.Fatalf("the password and a current code must start the device change, got %d pending=%v", w.Code, pending())
+	}
+}
+
+func TestMFAChallengeDiesWithThePassword(t *testing.T) {
+	env := newTestEnv(true)
+	rl := env.realm
+	h, err := NewHandler(Deps{
+		Auth:         env,
+		Identity:     env,
+		Realms:       mapRealmReader{rl.Slug: rl},
+		MFA:          env,
+		MFACookieKey: []byte("0123456789abcdef0123456789abcdef"),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	reg := env.seedUserSession(t, rl, map[string]any{"name": "Eve", "email": "eve@example.com"}, "eve-strong-password-15")
+	issue := httptest.NewRecorder()
+	if !h.issueMFAChallengeCookie(issue, httptest.NewRequest(http.MethodPost, "/realms/acme/login", nil), rl, reg.User.ID, mfaPurposeVerify, "") {
+		t.Fatal("issue challenge")
+	}
+	challenge := issue.Result().Cookies()[0]
+	page := func() int {
+		req := httptest.NewRequest(http.MethodGet, "/realms/acme/mfa", nil)
+		req.AddCookie(challenge)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := page(); code != http.StatusOK {
+		t.Fatalf("a fresh challenge must open the MFA page, got %d", code)
+	}
+	env.mu.Lock()
+	env.passwords[reg.User.ID] = "eve-new-password-after-reset"
+	env.mu.Unlock()
+	if code := page(); code != http.StatusSeeOther {
+		t.Fatalf("a challenge issued before a password change must be refused, got %d", code)
 	}
 }
 

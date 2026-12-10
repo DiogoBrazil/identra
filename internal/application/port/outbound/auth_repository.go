@@ -34,8 +34,9 @@ type MFARepository interface {
 	// to fn, or returns ErrMFANotConfigured when there is none.
 	GetPendingTOTPForUpdate(ctx context.Context, realmID, userID uuid.UUID, fn func(secretEncB64 string) error) error
 	// ActivateTOTPAndSaveRecoveryCodes promotes confirmedSecretEncB64 to the active factor, provided it is
-	// still the pending candidate, and replaces the recovery codes.
-	ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, confirmedSecretEncB64 string, meta authentity.TOTPMetadata, codeHashes []string) error
+	// still the pending candidate, and replaces the recovery codes. Every session of the user except
+	// keepSessionID (all of them when nil) is revoked with its grants; the logout targets are returned.
+	ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, confirmedSecretEncB64 string, meta authentity.TOTPMetadata, codeHashes []string, keepSessionID *uuid.UUID) ([]authentity.LogoutTarget, error)
 	ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, codeHash string) error
 	GetTOTPStatus(ctx context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error)
 	GetPendingTOTPSecret(ctx context.Context, realmID, userID uuid.UUID) (string, error)

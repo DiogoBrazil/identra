@@ -21,7 +21,7 @@ import (
 // enrollment never disables the factor already in use: the old secret keeps authenticating until
 // the new one is confirmed, and only then is it replaced.
 func TestPostgreSQL19TOTPRotationKeepsActiveFactorUntilConfirmed(t *testing.T) {
-	ctx, observer, _, userID, _, _, _ := newOAuthGrantFixture(t)
+	ctx, observer, _, userID, sessionID, _, _ := newOAuthGrantFixture(t)
 	var realmID uuid.UUID
 	if err := observer.QueryRow(ctx, `SELECT current_setting('identra.realm_id')::uuid`).Scan(&realmID); err != nil {
 		t.Fatal(err)
@@ -35,7 +35,7 @@ func TestPostgreSQL19TOTPRotationKeepsActiveFactorUntilConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := authusecase.NewMFAService(postgres.NewMFARepository(pool), cipher, cryptoadapter.NewOTPProvider(), postgres.NewTxManager(pool), nil, nil)
+	svc := authusecase.NewMFAService(postgres.NewMFARepository(pool), cipher, cryptoadapter.NewOTPProvider(), postgres.NewTxManager(pool), nil, nil, nil)
 	rl := realmentity.Realm{ID: realmID, Slug: "rotation", DisplayName: "Rotation"}
 
 	// Each check below reuses the current time step, so clear the anti-replay marker between them.
@@ -58,8 +58,27 @@ func TestPostgreSQL19TOTPRotationKeepsActiveFactorUntilConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ConfirmTOTP(ctx, rl, userID, code(first.Secret)); err != nil {
+	// A second session opened with the password alone, before the factor existed.
+	var preMFA uuid.UUID
+	if err := observer.QueryRow(ctx, `
+		INSERT INTO user_sessions (realm_id, user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
+		VALUES ($1,$2,$3,$4,NOW()+interval '5 minutes',NOW()+interval '5 minutes') RETURNING id`,
+		realmID, userID, []byte(uuid.NewString()), []byte(uuid.NewString())).Scan(&preMFA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ConfirmTOTP(ctx, rl, userID, code(first.Secret), &sessionID); err != nil {
 		t.Fatalf("confirm first factor: %v", err)
+	}
+	revoked := func(id uuid.UUID) bool {
+		t.Helper()
+		var r bool
+		if err := observer.QueryRow(ctx, `SELECT revoked_at IS NOT NULL FROM user_sessions WHERE id = $1`, id).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if revoked(sessionID) || !revoked(preMFA) {
+		t.Fatalf("activation must keep the confirming session and end the others: confirming revoked=%v other revoked=%v", revoked(sessionID), revoked(preMFA))
 	}
 
 	second, err := svc.EnrollTOTP(ctx, rl, userID, "rotation@example.test")
@@ -84,7 +103,7 @@ func TestPostgreSQL19TOTPRotationKeepsActiveFactorUntilConfirmed(t *testing.T) {
 		t.Fatalf("an unconfirmed factor must not authenticate, got %v", err)
 	}
 
-	if _, err := svc.ConfirmTOTP(ctx, rl, userID, code(second.Secret)); err != nil {
+	if _, err := svc.ConfirmTOTP(ctx, rl, userID, code(second.Secret), nil); err != nil {
 		t.Fatalf("confirm rotated factor: %v", err)
 	}
 	status, _ = svc.Status(ctx, realmID, userID)
@@ -99,7 +118,7 @@ func TestPostgreSQL19TOTPRotationKeepsActiveFactorUntilConfirmed(t *testing.T) {
 	if err := svc.VerifyTOTP(ctx, realmID, userID, code(second.Secret)); err != nil {
 		t.Fatalf("the confirmed factor must authenticate: %v", err)
 	}
-	if _, err := svc.ConfirmTOTP(ctx, rl, userID, code(second.Secret)); !errors.Is(err, authentity.ErrMFANotConfigured) {
+	if _, err := svc.ConfirmTOTP(ctx, rl, userID, code(second.Secret), nil); !errors.Is(err, authentity.ErrMFANotConfigured) {
 		t.Fatalf("confirming without a pending enrollment must fail, got %v", err)
 	}
 }

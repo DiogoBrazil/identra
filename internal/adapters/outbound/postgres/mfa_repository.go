@@ -102,9 +102,10 @@ func (r *MFARepository) GetPendingTOTPForUpdate(ctx context.Context, realmID, us
 	})
 }
 
-func (r *MFARepository) ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, confirmedSecretEncB64 string, meta authentity.TOTPMetadata, codeHashes []string) error {
+func (r *MFARepository) ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, confirmedSecretEncB64 string, meta authentity.TOTPMetadata, codeHashes []string, keepSessionID *uuid.UUID) ([]authentity.LogoutTarget, error) {
 	metaBytes, _ := json.Marshal(meta)
-	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+	var targets []authentity.LogoutTarget
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		// Promote only the candidate that was verified; a newer enrollment started meanwhile wins.
 		result, err := tx.Exec(ctx, `
 			UPDATE user_credentials
@@ -130,8 +131,15 @@ func (r *MFARepository) ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, re
 				return err
 			}
 		}
+		// Sessions opened before this factor was set never proved it: end them with their grants.
+		_, t, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{UserID: userID, ExceptID: keepSessionID})
+		if err != nil {
+			return err
+		}
+		targets = t
 		return nil
 	})
+	return targets, err
 }
 
 func (r *MFARepository) ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, codeHash string) error {

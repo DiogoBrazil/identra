@@ -32,7 +32,9 @@ type MFAService struct {
 	audit  inbound.AuditUseCase
 	// limiter caps code attempts per user so a stolen password cannot brute-force the second factor.
 	limiter outbound.AuthRateLimiter
-	now     func() time.Time
+	// notifier tells clients about the sessions ended when a factor is activated.
+	notifier outbound.LogoutNotifier
+	now      func() time.Time
 }
 
 // NewMFAService constructs an MFAService with explicit dependencies.
@@ -43,15 +45,17 @@ func NewMFAService(
 	tx outbound.TxManager,
 	audit inbound.AuditUseCase,
 	limiter outbound.AuthRateLimiter,
+	notifier outbound.LogoutNotifier,
 ) *MFAService {
 	return &MFAService{
-		repo:    repo,
-		cipher:  cipher,
-		totp:    totp,
-		tx:      tx,
-		audit:   audit,
-		limiter: limiter,
-		now:     func() time.Time { return time.Now().UTC() },
+		repo:     repo,
+		cipher:   cipher,
+		totp:     totp,
+		tx:       tx,
+		audit:    audit,
+		limiter:  limiter,
+		notifier: notifier,
+		now:      func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -112,7 +116,7 @@ func (s *MFAService) EnrollTOTP(ctx context.Context, rl realmentity.Realm, userI
 	}, nil
 }
 
-func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string) ([]string, error) {
+func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string, keepSessionID *uuid.UUID) ([]string, error) {
 	if err := s.allowAttempt(rl.ID, userID); err != nil {
 		return nil, err
 	}
@@ -146,8 +150,11 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 	}
 
 	meta := authentity.TOTPMetadata{Enabled: true, LastTimestep: matchedStep}
+	var targets []authentity.LogoutTarget
 	run := func(txCtx context.Context) error {
-		if err := s.repo.ActivateTOTPAndSaveRecoveryCodes(txCtx, rl.ID, userID, confirmedSecret, meta, hashes); err != nil {
+		var err error
+		targets, err = s.repo.ActivateTOTPAndSaveRecoveryCodes(txCtx, rl.ID, userID, confirmedSecret, meta, hashes, keepSessionID)
+		if err != nil {
 			return err
 		}
 		if s.audit != nil {
@@ -170,6 +177,9 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 	}
 	if err != nil {
 		return nil, err
+	}
+	if s.notifier != nil && len(targets) > 0 {
+		s.notifier.NotifyLogout(ctx, rl.ID, rl.Slug, targets)
 	}
 	return rawCodes, nil
 }

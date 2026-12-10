@@ -41,19 +41,32 @@ type mfaChallengeState struct {
 	ExpiresAt     int64
 }
 
+// mfaChallengeFields is the number of "|"-separated fields of a signed challenge payload:
+// realm, user, purpose, expiry, credential binding and the authorization request, which comes last
+// because it is the only free-form one.
+const mfaChallengeFields = 6
+
 func generateFallbackCookieKey() []byte {
 	buf := make([]byte, 32)
 	_, _ = rand.Read(buf)
 	return buf
 }
 
-func (h *Handler) issueMFAChallengeCookie(w http.ResponseWriter, rl realmentity.Realm, userID uuid.UUID, purpose mfaChallengePurpose, authReqID string) {
+// issueMFAChallengeCookie signs a short-lived challenge bound to the user's current password
+// credential, so a password change or reset voids challenges issued before it. It reports false when
+// the binding cannot be read, and then sets no cookie.
+func (h *Handler) issueMFAChallengeCookie(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, userID uuid.UUID, purpose mfaChallengePurpose, authReqID string) bool {
+	binding, err := h.authSvc.ChallengeBinding(r.Context(), rl.ID, userID)
+	if err != nil {
+		return false
+	}
 	exp := time.Now().UTC().Add(mfaChallengeTTL).Unix()
 	payload := strings.Join([]string{
 		rl.ID.String(),
 		userID.String(),
 		string(purpose),
 		strconv.FormatInt(exp, 10),
+		binding,
 		authReqID,
 	}, "|")
 	mac := hmac.New(sha256.New, h.mfaCookieKey)
@@ -70,6 +83,7 @@ func (h *Handler) issueMFAChallengeCookie(w http.ResponseWriter, rl realmentity.
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(mfaChallengeTTL.Seconds()),
 	})
+	return true
 }
 
 func (h *Handler) clearMFAChallengeCookie(w http.ResponseWriter, slug string) {
@@ -107,8 +121,8 @@ func (h *Handler) readMFAChallengeCookie(r *http.Request, rl realmentity.Realm, 
 		return mfaChallengeState{}, false
 	}
 
-	fields := strings.SplitN(string(payloadBytes), "|", 5)
-	if len(fields) != 5 {
+	fields := strings.SplitN(string(payloadBytes), "|", mfaChallengeFields)
+	if len(fields) != mfaChallengeFields {
 		return mfaChallengeState{}, false
 	}
 	realmID, err := uuid.Parse(fields[0])
@@ -127,13 +141,61 @@ func (h *Handler) readMFAChallengeCookie(r *http.Request, rl realmentity.Realm, 
 	if err != nil || time.Now().UTC().Unix() > expUnix {
 		return mfaChallengeState{}, false
 	}
+	// The password proven to obtain this challenge must still be the user's password.
+	current, err := h.authSvc.ChallengeBinding(r.Context(), realmID, userID)
+	if err != nil || !hmac.Equal([]byte(current), []byte(fields[4])) {
+		return mfaChallengeState{}, false
+	}
 	return mfaChallengeState{
 		RealmID:       realmID,
 		UserID:        userID,
 		Purpose:       purpose,
-		AuthRequestID: sanitizeAuthRequestID(fields[4]),
+		AuthRequestID: sanitizeAuthRequestID(fields[5]),
 		ExpiresAt:     expUnix,
 	}, true
+}
+
+// readSetupChallenge reads a first-enrollment challenge. Once the user has an active factor such a
+// challenge proves nothing (it was obtained with the password alone), so it is refused and cleared:
+// replacing an active factor goes through the account portal, which demands the current one.
+func (h *Handler) readSetupChallenge(w http.ResponseWriter, r *http.Request, rl realmentity.Realm) (mfaChallengeState, bool) {
+	st, valid := h.readMFAChallengeCookie(r, rl, mfaPurposeSetup)
+	if !valid {
+		return mfaChallengeState{}, false
+	}
+	status, err := h.mfaSvc.Status(r.Context(), rl.ID, st.UserID)
+	if err != nil || status.Enabled {
+		h.clearMFAChallengeCookie(w, rl.Slug)
+		return mfaChallengeState{}, false
+	}
+	return st, true
+}
+
+// verifyActiveFactor proves possession of the user's active factor with a current TOTP code (its
+// timestep is consumed) or a recovery code (spent).
+func (h *Handler) verifyActiveFactor(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string) error {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return authentity.ErrInvalidMFACode
+	}
+	if isSixDigits(code) {
+		return h.mfaSvc.VerifyTOTP(ctx, rl.ID, userID, code)
+	}
+	return h.mfaSvc.ConsumeRecoveryCode(ctx, rl.ID, userID, code)
+}
+
+// accountMFAError maps a failed password or factor proof to the message shown in the account portal.
+func accountMFAError(msg authweb.Messages, err error, fallback string) string {
+	switch {
+	case errors.Is(err, authentity.ErrRateLimited):
+		return msg.RateLimited
+	case errors.Is(err, authentity.ErrMFACodeReused):
+		return msg.MFACodeReused
+	case errors.Is(err, authentity.ErrInvalidMFACode), errors.Is(err, authentity.ErrInvalidRecovery), errors.Is(err, authentity.ErrMFANotConfigured):
+		return msg.MFAInvalidCode
+	default:
+		return fallback
+	}
 }
 
 func (h *Handler) accountNameForMFA(ctx context.Context, rl realmentity.Realm, userID uuid.UUID) string {
@@ -269,7 +331,7 @@ func (h *Handler) handleMFASetupPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
 		return
 	}
-	st, valid := h.readMFAChallengeCookie(r, rl, mfaPurposeSetup)
+	st, valid := h.readSetupChallenge(w, r, rl)
 	if !valid {
 		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
 		return
@@ -307,7 +369,7 @@ func (h *Handler) handleMFASetupQR(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	st, valid := h.readMFAChallengeCookie(r, rl, mfaPurposeSetup)
+	st, valid := h.readSetupChallenge(w, r, rl)
 	if !valid {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -340,7 +402,7 @@ func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
-	st, valid := h.readMFAChallengeCookie(r, rl, mfaPurposeSetup)
+	st, valid := h.readSetupChallenge(w, r, rl)
 	if !valid {
 		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
 		return
@@ -351,7 +413,8 @@ func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	code := strings.TrimSpace(r.FormValue("code"))
-	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, st.UserID, code)
+	// No session survives the activation: the one minted below is the first to have proved the factor.
+	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, st.UserID, code, nil)
 	if errors.Is(err, authentity.ErrRateLimited) {
 		h.clearMFAChallengeCookie(w, rl.Slug)
 		h.renderError(w, r, rl, msg, http.StatusTooManyRequests, msg.RateLimited)
@@ -406,7 +469,8 @@ func (h *Handler) handleAccountMFAEnroll(w http.ResponseWriter, r *http.Request)
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
 		return
 	}
-	// Changing the device of an active factor is as sensitive as disabling it: prove the password.
+	// Changing the device of an active factor is as sensitive as disabling it: prove the password and
+	// the factor being replaced, so a session and a password alone cannot take the second factor over.
 	if st, err := h.mfaSvc.Status(r.Context(), rl.ID, user.ID); err != nil {
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
 		return
@@ -416,7 +480,11 @@ func (h *Handler) handleAccountMFAEnroll(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if err := h.authSvc.VerifyCurrentPassword(r.Context(), rl, user.ID, r.FormValue("current_password")); err != nil {
-			h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidCredentials, "", nil)
+			h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err, msg.InvalidCredentials), "", nil)
+			return
+		}
+		if err := h.verifyActiveFactor(r.Context(), rl, user.ID, r.FormValue("code")); err != nil {
+			h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err, msg.MFAInvalidCode), "", nil)
 			return
 		}
 	}
@@ -469,7 +537,8 @@ func (h *Handler) handleAccountMFAConfirm(w http.ResponseWriter, r *http.Request
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidForm, "", nil)
 		return
 	}
-	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, user.ID, strings.TrimSpace(r.FormValue("code")))
+	// The session confirming the code stays; every other one is ended with its grants.
+	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, user.ID, strings.TrimSpace(r.FormValue("code")), &sess.ID)
 	if errors.Is(err, authentity.ErrRateLimited) {
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.RateLimited, "", nil)
 		return
@@ -504,7 +573,11 @@ func (h *Handler) handleAccountMFADisable(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.authSvc.VerifyCurrentPassword(r.Context(), rl, user.ID, r.FormValue("current_password")); err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidCredentials, "", nil)
+		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err, msg.InvalidCredentials), "", nil)
+		return
+	}
+	if err := h.verifyActiveFactor(r.Context(), rl, user.ID, r.FormValue("code")); err != nil {
+		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err, msg.MFAInvalidCode), "", nil)
 		return
 	}
 	if err := h.mfaSvc.DisableTOTP(r.Context(), rl, user.ID); err != nil {

@@ -148,7 +148,7 @@ func RunServe() error {
 	go maintenanceusecase.NewService(postgres.NewMaintenanceRepository(pool)).Run(ctx, 15*time.Minute, logger)
 
 	// Auth, MFA, Recovery, and Verification use cases (all explicit constructor DI)
-	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, mfaLimiter)
+	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, mfaLimiter, oidcRepo)
 	recoveryUC := authusecase.NewRecoveryService(authusecase.RecoveryDeps{
 		Tokens:      actionTokenRepo,
 		Identity:    identityUC,

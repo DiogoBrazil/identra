@@ -90,18 +90,18 @@ func (m *memMFARepo) GetTOTPForUpdate(_ context.Context, realmID, userID uuid.UU
 	return nil
 }
 
-func (m *memMFARepo) ActivateTOTPAndSaveRecoveryCodes(_ context.Context, realmID, userID uuid.UUID, confirmed string, meta authentity.TOTPMetadata, codeHashes []string) error {
+func (m *memMFARepo) ActivateTOTPAndSaveRecoveryCodes(_ context.Context, realmID, userID uuid.UUID, confirmed string, meta authentity.TOTPMetadata, codeHashes []string, _ *uuid.UUID) ([]authentity.LogoutTarget, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := keyRU(realmID, userID)
 	if sec, ok := m.candidateLocked(k); !ok || sec != confirmed {
-		return authentity.ErrMFANotConfigured
+		return nil, authentity.ErrMFANotConfigured
 	}
 	m.secrets[k] = confirmed
 	delete(m.pending, k)
 	m.metas[k] = meta
 	m.recovery[k] = slices.Clone(codeHashes)
-	return nil
+	return nil, nil
 }
 
 func (m *memMFARepo) ConsumeRecoveryCode(_ context.Context, realmID, userID uuid.UUID, codeHash string) error {
@@ -247,7 +247,7 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	auditSvc := auditusecase.NewService(&fakes.AuditRepository{})
 
 	mfaRepo := newMemMFARepo()
-	mfaSvc := NewMFAService(mfaRepo, cipher, totpProvider, nil, auditSvc, nil)
+	mfaSvc := NewMFAService(mfaRepo, cipher, totpProvider, nil, auditSvc, nil, nil)
 	fixedNow := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
 	mfaSvc.now = func() time.Time { return fixedNow }
 
@@ -262,7 +262,7 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("totp.GenerateCode: %v", err)
 	}
-	recoveryCodes, err := mfaSvc.ConfirmTOTP(ctx, rl, reg.User.ID, code1)
+	recoveryCodes, err := mfaSvc.ConfirmTOTP(ctx, rl, reg.User.ID, code1, nil)
 	if err != nil || len(recoveryCodes) != 10 {
 		t.Fatalf("ConfirmTOTP: len=%d err=%v", len(recoveryCodes), err)
 	}
@@ -351,7 +351,7 @@ func TestMFAVerificationAttemptsAreRateLimitedPerUser(t *testing.T) {
 	cipher, _ := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	totpProvider := cryptoadapter.NewOTPProvider()
 	limiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{MaxAttempts: 5, Window: 5 * time.Minute})
-	mfaSvc := NewMFAService(newMemMFARepo(), cipher, totpProvider, nil, nil, limiter)
+	mfaSvc := NewMFAService(newMemMFARepo(), cipher, totpProvider, nil, nil, limiter, nil)
 	fixedNow := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
 	mfaSvc.now = func() time.Time { return fixedNow }
 
@@ -361,7 +361,7 @@ func TestMFAVerificationAttemptsAreRateLimitedPerUser(t *testing.T) {
 		t.Fatalf("EnrollTOTP: %v", err)
 	}
 	code, _ := totp.GenerateCode(enrollment.Secret, fixedNow)
-	if _, err := mfaSvc.ConfirmTOTP(ctx, rl, reg.User.ID, code); err != nil {
+	if _, err := mfaSvc.ConfirmTOTP(ctx, rl, reg.User.ID, code, nil); err != nil {
 		t.Fatalf("ConfirmTOTP: %v", err)
 	}
 

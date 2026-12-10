@@ -173,7 +173,30 @@ func (s *Service) CompleteMFALogin(ctx context.Context, rl realmentity.Realm, us
 	return s.issueSessionWithAMR(ctx, rl, user, userAgent, "", "", []string{"pwd", "otp"}, "urn:identra:acr:mfa")
 }
 
+// allowPasswordCheck spends one attempt of the user's budget for re-proving the current password, so a
+// hijacked session cannot guess the password through the account portal.
+func (s *Service) allowPasswordCheck(realmID, userID uuid.UUID) error {
+	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(realmID, "", "pwd-check:"+userID.String()) {
+		return authentity.ErrRateLimited
+	}
+	return nil
+}
+
+// ChallengeBinding returns a digest of the user's current password credential. A sign-in challenge
+// carries it, so a password change or reset invalidates every challenge issued before it.
+func (s *Service) ChallengeBinding(ctx context.Context, realmID, userID uuid.UUID) (string, error) {
+	storedHash, err := s.repo.GetPasswordCredential(ctx, realmID, userID)
+	if err != nil {
+		return "", authentity.ErrInvalidCredentials
+	}
+	sum := sha256.Sum256([]byte("identra-mfa-challenge:" + storedHash))
+	return hex.EncodeToString(sum[:16]), nil
+}
+
 func (s *Service) VerifyCurrentPassword(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, password string) error {
+	if err := s.allowPasswordCheck(rl.ID, userID); err != nil {
+		return err
+	}
 	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, userID)
 	if err != nil {
 		return authentity.ErrInvalidCredentials
@@ -214,6 +237,9 @@ func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, raw
 }
 
 func (s *Service) ChangePassword(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, newPassword string) error {
+	if err := s.allowPasswordCheck(rl.ID, sess.UserID); err != nil {
+		return err
+	}
 	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, sess.UserID)
 	if err != nil {
 		return authentity.ErrInvalidCredentials

@@ -296,12 +296,18 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	res, err := h.authSvc.AuthenticatePassword(r.Context(), rl, identifier, password, h.clientIP(r), r.UserAgent())
 	if err != nil {
 		if errors.Is(err, authentity.ErrMFARequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil {
-			h.issueMFAChallengeCookie(w, rl, res.User.ID, mfaPurposeVerify, authReqID)
+			if !h.issueMFAChallengeCookie(w, r, rl, res.User.ID, mfaPurposeVerify, authReqID) {
+				h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
+				return
+			}
 			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/mfa", http.StatusSeeOther)
 			return
 		}
 		if errors.Is(err, authentity.ErrMFASetupRequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil {
-			h.issueMFAChallengeCookie(w, rl, res.User.ID, mfaPurposeSetup, authReqID)
+			if !h.issueMFAChallengeCookie(w, r, rl, res.User.ID, mfaPurposeSetup, authReqID) {
+				h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
+				return
+			}
 			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/mfa/setup", http.StatusSeeOther)
 			return
 		}
@@ -311,8 +317,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, authentity.ErrEmailNotVerified) && res.User.ID != uuid.Nil {
 			// The password was proven: a short-lived signed cookie lets this browser ask for a new link.
 			data.Error = msg.EmailNotVerified
-			if h.canSendVerification(rl) {
-				h.issueMFAChallengeCookie(w, rl, res.User.ID, mfaPurposeVerifyEmail, authReqID)
+			if h.canSendVerification(rl) && h.issueMFAChallengeCookie(w, r, rl, res.User.ID, mfaPurposeVerifyEmail, authReqID) {
 				data.EmailUnverified = true
 			}
 			h.render(w, http.StatusForbidden, "login.html", data)
@@ -564,8 +569,11 @@ func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) 
 	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.FormValue("current_password"), newPW)
 	if err != nil {
 		errMsg := msg.InvalidCredentials
-		if errors.Is(err, authentity.ErrWeakPassword) {
+		switch {
+		case errors.Is(err, authentity.ErrWeakPassword):
 			errMsg = msg.WeakPassword
+		case errors.Is(err, authentity.ErrRateLimited):
+			errMsg = msg.RateLimited
 		}
 		h.renderAccountWithTab(w, r, rl, sess, user, "security", errMsg, "", nil)
 		return

@@ -16,6 +16,8 @@ type AuthUseCase interface {
 	RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs map[string]any, clientIP, authRequestID string) (identityentity.User, error)
 	CompleteMFALogin(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, userAgent string) (authentity.AuthResult, error)
 	VerifyCurrentPassword(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword string) error
+	// ChallengeBinding digests the user's password credential; it changes whenever the password does.
+	ChallengeBinding(ctx context.Context, realmID, userID uuid.UUID) (string, error)
 	ValidateSession(ctx context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error)
 	ChangePassword(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, newPassword string) error
 	ListUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]authentity.Session, error)
@@ -27,7 +29,9 @@ type AuthUseCase interface {
 // MFAUseCase manages TOTP enrollment, confirmation, verification, recovery codes, and disabling.
 type MFAUseCase interface {
 	EnrollTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error)
-	ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string) ([]string, error)
+	// ConfirmTOTP activates the pending factor and ends every other session of the user, keeping only
+	// keepSessionID when it is not nil.
+	ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string, keepSessionID *uuid.UUID) ([]string, error)
 	VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, code string) error
 	ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, rawCode string) error
 	Status(ctx context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error)

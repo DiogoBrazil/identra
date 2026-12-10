@@ -438,6 +438,18 @@ func (e *testEnv) VerifyCurrentPassword(_ context.Context, _ realmentity.Realm, 
 	return nil
 }
 
+func (e *testEnv) mfaEnabledFor(userID uuid.UUID) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.mfaEnabled[userID]
+}
+
+func (e *testEnv) ChallengeBinding(_ context.Context, _, userID uuid.UUID) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return "pwd:" + e.passwords[userID], nil
+}
+
 func (e *testEnv) ValidateSession(_ context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -537,7 +549,7 @@ func (e *testEnv) PendingEnrollment(_ context.Context, rl realmentity.Realm, use
 	}, nil
 }
 
-func (e *testEnv) ConfirmTOTP(_ context.Context, _ realmentity.Realm, userID uuid.UUID, code string) ([]string, error) {
+func (e *testEnv) ConfirmTOTP(_ context.Context, _ realmentity.Realm, userID uuid.UUID, code string, _ *uuid.UUID) ([]string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	secret, ok := e.mfaPending[userID]
