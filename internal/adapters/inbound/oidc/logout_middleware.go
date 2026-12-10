@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"net/url"
 
@@ -49,7 +50,9 @@ func withLogoutState(w http.ResponseWriter, r *http.Request, cookieSecure bool) 
 // when it may not. A request with id_token_hint names the session through a token only its client
 // holds, so it proceeds as RP-Initiated Logout allows. Without a hint the session would be chosen by
 // the browser's cookie alone, letting any page log the user out with a link or an image. Such a GET
-// is redirected to a confirmation page, and only that page's same-origin POST ends the session.
+// is redirected to a confirmation page, and only that page's same-origin POST ends the session: the
+// POST must carry the page's anti-forgery token (double-submit against the auth UI CSRF cookie), so
+// a browser that sends no Sec-Fetch-Site header is protected as well.
 func logoutConfirmed(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return true // zitadel answers other methods itself
@@ -72,9 +75,23 @@ func logoutConfirmed(w http.ResponseWriter, r *http.Request) bool {
 	}
 	switch r.Header.Get("Sec-Fetch-Site") {
 	case "", "same-origin", "none":
-		return true
 	default:
 		http.Error(w, "logout must be confirmed on the identity provider", http.StatusForbidden)
 		return false
 	}
+	if !logoutCSRFValid(r) {
+		http.Error(w, "logout must be confirmed on the identity provider", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+// logoutCSRFValid compares the form's _csrf field with the auth UI CSRF cookie the confirmation page set.
+func logoutCSRFValid(r *http.Request) bool {
+	formToken := r.PostForm.Get("_csrf")
+	c, err := r.Cookie(sessioncookie.AuthCSRFCookieName)
+	if err != nil || len(c.Value) < 32 || formToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(formToken), []byte(c.Value)) == 1
 }

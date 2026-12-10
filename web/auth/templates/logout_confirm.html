@@ -3,6 +3,7 @@
 <p class="subtitle">{{.Msg.LogoutConfirmBody}}</p>
 
 <form method="post" action="/realms/{{.RealmSlug}}/logout">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   {{range .LogoutParams}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
   {{end}}<button class="btn" type="submit" autofocus>{{.Msg.LogoutConfirmButton}}</button>
 </form>

@@ -243,11 +243,22 @@ func (f *lifecycleFixture) post(lr *lifecycleRealm, path string, form url.Values
 	return rec
 }
 
+// lifecycleCSRF stands for the token the logout confirmation page sets as a cookie and in its form.
+const lifecycleCSRF = "logout-confirmation-csrf-token-0123456789"
+
 // postWithCookie posts form as the browser would, with the SSO cookie and a Sec-Fetch-Site value.
+// The confirmation page's anti-forgery token is sent too, unless fetchSite is "" (a browser without
+// Fetch Metadata posting from a page that never received the token).
 func (f *lifecycleFixture) postWithCookie(lr *lifecycleRealm, path string, form url.Values, cookie, fetchSite string) *httptest.ResponseRecorder {
+	if fetchSite != "" {
+		form.Set("_csrf", lifecycleCSRF)
+	}
 	req := httptest.NewRequest(http.MethodPost, "https://sso.example.test/realms/"+lr.realm.Slug+path, strings.NewReader(form.Encode())).WithContext(f.ctx)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Sec-Fetch-Site", fetchSite)
+	if fetchSite != "" {
+		req.Header.Set("Sec-Fetch-Site", fetchSite)
+		req.AddCookie(&http.Cookie{Name: sessioncookie.AuthCSRFCookieName, Value: lifecycleCSRF})
+	}
 	req.AddCookie(&http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: cookie})
 	rec := httptest.NewRecorder()
 	f.handler.ServeHTTP(rec, req)
@@ -358,6 +369,10 @@ func TestPostgreSQL19LogoutEndsOnlyTheHintedSessionAndItsTokens(t *testing.T) {
 	// A cross-site form cannot confirm on the user's behalf.
 	if res := f.postWithCookie(a, "/logout", url.Values{}, cookie2, "cross-site"); res.Code != http.StatusForbidden {
 		t.Fatalf("cross-site hint-less POST logout: HTTP %d, want 403", res.Code)
+	}
+	// Nor can a form from a browser that sends no Fetch Metadata, lacking the page's token.
+	if res := f.postWithCookie(a, "/logout", url.Values{}, cookie2, ""); res.Code != http.StatusForbidden {
+		t.Fatalf("hint-less POST logout without the confirmation token: HTTP %d, want 403", res.Code)
 	}
 	// The confirmation form posts same-origin; the browser session cookie identifies the session.
 	res = f.postWithCookie(a, "/logout", url.Values{}, cookie2, "same-origin")
