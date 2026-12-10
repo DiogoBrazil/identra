@@ -238,7 +238,11 @@
         </div>
         <div>
           <label for="ec-aud" class="field-label">Audiências adicionais</label>
-          <input id="ec-aud" class="input-field font-mono text-xs" placeholder="api://pedidos" bind:value={audiences} />
+          <input id="ec-aud" class="input-field font-mono text-xs" placeholder="orders-api" bind:value={audiences} />
+          <span class="field-hint">
+            APIs que recebem os access tokens deste client. Para a API usar a introspecção, cadastre-a como client
+            confidencial e informe aqui o client_id dela: só o client emissor e os listados aqui podem introspectar o token.
+          </span>
         </div>
       </div>
     </section>

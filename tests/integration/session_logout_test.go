@@ -506,11 +506,11 @@ func TestPostgreSQL19PasswordResetIsAtomicAndSingleUse(t *testing.T) {
 	if err := tokens.CreateActionToken(f.ctx, lr.realm.ID, lr.userID, authentity.PurposePasswordReset, nil, "", hash, time.Now().Add(15*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	userID, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, hash, "$argon2id$synthetic")
+	userID, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, hash, "$argon2id$synthetic", "email")
 	if err != nil || userID != lr.userID {
 		t.Fatalf("ResetPassword: user=%s err=%v", userID, err)
 	}
-	if _, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, hash, "$argon2id$other"); err == nil {
+	if _, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, hash, "$argon2id$other", "email"); err == nil {
 		t.Fatal("reset token accepted twice")
 	}
 	if active, at, rt, fam := sessionGrantState(t, f.ctx, observer, sessionID); active || at != 0 || rt != 0 || fam != 0 {
@@ -576,5 +576,55 @@ func TestPostgreSQL19SchemaPublishProtectsClaimAndRecoveryReferences(t *testing.
 		d.Attributes = append(d.Attributes, identityentity.AttributeDefinition{Name: "nickname", Label: "Apelido", Type: identityentity.TypeString})
 	}); err != nil {
 		t.Fatalf("an unrelated additive change must publish: %v", err)
+	}
+}
+
+// TestPostgreSQL19PasswordResetVerifiesOnlyTheAddressItWasSentTo checks that completing a reset
+// proves ownership only of the address the link was mailed to: once the account's e-mail changed,
+// the old link still resets the password but does not mark the new address verified.
+func TestPostgreSQL19PasswordResetVerifiesOnlyTheAddressItWasSentTo(t *testing.T) {
+	f := newLifecycleFixture(t, cliententity.DefaultSettings(), realmentity.DefaultSettings(), "resetmail")
+	lr := f.realms["resetmail"]
+	observer := f.observer(lr.realm.ID)
+	tokens := postgres.NewActionTokenRepository(f.pool)
+	original := "user@" + lr.realm.Slug + ".test"
+
+	verified := func() bool {
+		t.Helper()
+		var at *time.Time
+		if err := observer.QueryRow(f.ctx, `SELECT email_verified_at FROM users WHERE id = $1`, lr.userID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at != nil
+	}
+	issue := func(target string) []byte {
+		t.Helper()
+		hash := authentity.HashSessionToken("reset-" + uuid.NewString())
+		if err := tokens.CreateActionToken(f.ctx, lr.realm.ID, lr.userID, authentity.PurposePasswordReset, nil, target, hash, time.Now().Add(15*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	if _, err := observer.Exec(f.ctx, `UPDATE users SET email_verified_at = NULL WHERE id = $1`, lr.userID); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := issue(original)
+	if _, err := observer.Exec(f.ctx, `UPDATE users SET attributes = jsonb_set(attributes, '{email}', '"attacker@example.test"') WHERE id = $1`, lr.userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, stale, "$argon2id$synthetic", "email"); err != nil {
+		t.Fatalf("the reset itself must still succeed: %v", err)
+	}
+	if verified() {
+		t.Fatal("a link mailed to the previous address must not verify the current one")
+	}
+
+	current := issue("attacker@example.test")
+	if _, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, current, "$argon2id$synthetic2", "email"); err != nil {
+		t.Fatal(err)
+	}
+	if !verified() {
+		t.Fatal("a link mailed to the current address proves it and must verify it")
 	}
 }

@@ -79,15 +79,18 @@ func (r *ActionTokenRepository) ActionTokenValid(ctx context.Context, realmID uu
 	return ok, err
 }
 
-func (r *ActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash string) (uuid.UUID, []authentity.LogoutTarget, error) {
+// ResetPassword consumes a reset token, replaces the password and ends every session. The e-mail is
+// marked verified only when emailAttr still holds the address the link was mailed to.
+func (r *ActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash, emailAttr string) (uuid.UUID, []authentity.LogoutTarget, error) {
 	var userID uuid.UUID
 	var targets []authentity.LogoutTarget
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var target *string
 		err := tx.QueryRow(ctx, `
 			UPDATE action_tokens SET consumed_at = clock_timestamp()
 			WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3
 			  AND consumed_at IS NULL AND expires_at > clock_timestamp()
-			RETURNING user_id`, realmID, authentity.PurposePasswordReset, tokenHash).Scan(&userID)
+			RETURNING user_id, target_value`, realmID, authentity.PurposePasswordReset, tokenHash).Scan(&userID, &target)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return authentity.ErrActionTokenInvalid
 		}
@@ -107,10 +110,14 @@ func (r *ActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.
 			DO UPDATE SET secret_data = EXCLUDED.secret_data, updated_at = NOW()`, realmID, userID, newHash); err != nil {
 			return fmt.Errorf("update password credential: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE users SET email_verified_at = COALESCE(email_verified_at, clock_timestamp())
-			WHERE realm_id = $1 AND id = $2`, realmID, userID); err != nil {
-			return fmt.Errorf("mark e-mail verified: %w", err)
+		// Tokens issued before target_value was recorded carry none and verify nothing.
+		if target != nil && *target != "" && emailAttr != "" {
+			if _, err := tx.Exec(ctx, `
+				UPDATE users SET email_verified_at = COALESCE(email_verified_at, clock_timestamp())
+				WHERE realm_id = $1 AND id = $2 AND lower(btrim(COALESCE(attributes ->> $3, ''))) = lower($4)`,
+				realmID, userID, emailAttr, *target); err != nil {
+				return fmt.Errorf("mark e-mail verified: %w", err)
+			}
 		}
 		_, t, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{UserID: userID})
 		if err != nil {

@@ -43,6 +43,9 @@ import (
 
 // RunServe loads configuration, wires all dependencies, seeds the initial global admin if configured,
 // starts background workers and HTTP/metrics listeners, and blocks until graceful shutdown.
+// The CORS policy of the protocol endpoints fails closed when the repository cannot answer it.
+var _ inboundoidc.OriginPolicy = (*postgres.OIDCRepository)(nil)
+
 func RunServe() error {
 	cfg, err := config.LoadFromEnv()
 	if err != nil {

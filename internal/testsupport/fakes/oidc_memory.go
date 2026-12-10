@@ -49,6 +49,7 @@ type MemoryPoCRepository struct {
 	keys         map[uuid.UUID]*ECDSASigningKey
 	authRequests map[uuid.UUID]map[string]*MemoryAuthRequest
 	codes        map[uuid.UUID]map[string]string
+	origins      map[uuid.UUID][]string
 }
 
 // MemoryClient implements op.Client for PoC and unit testing.
@@ -129,7 +130,22 @@ func NewMemoryPoCRepository() *MemoryPoCRepository {
 		keys:         make(map[uuid.UUID]*ECDSASigningKey),
 		authRequests: make(map[uuid.UUID]map[string]*MemoryAuthRequest),
 		codes:        make(map[uuid.UUID]map[string]string),
+		origins:      make(map[uuid.UUID][]string),
 	}
+}
+
+// RegisterAllowedOrigin records a browser origin that some client of the realm allows.
+func (r *MemoryPoCRepository) RegisterAllowedOrigin(realmID uuid.UUID, origin string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.origins[realmID] = append(r.origins[realmID], origin)
+}
+
+// RealmAllowsOrigin reports whether a client of the realm lists origin in its allowed origins.
+func (r *MemoryPoCRepository) RealmAllowsOrigin(_ context.Context, realmID uuid.UUID, origin string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.origins[realmID], origin), nil
 }
 
 // RegisterRealmKey registers a signing key for a realm.

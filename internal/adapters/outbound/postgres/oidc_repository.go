@@ -73,6 +73,18 @@ func (r *OIDCRepository) Health(ctx context.Context) error {
 	return r.pool.Ping(ctx)
 }
 
+// RealmAllowsOrigin reports whether an active client of realmID lists origin in allowed_origins.
+// It backs the CORS policy of the protocol endpoints.
+func (r *OIDCRepository) RealmAllowsOrigin(ctx context.Context, realmID uuid.UUID, origin string) (bool, error) {
+	var allowed bool
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM clients
+			WHERE realm_id = $1 AND status = 'active' AND $2 = ANY(allowed_origins))`, realmID, origin).Scan(&allowed)
+	})
+	return allowed, err
+}
+
 // GetClient loads an active client in realmID and adapts it to op.Client.
 func (r *OIDCRepository) GetClient(ctx context.Context, realmID uuid.UUID, clientID string) (op.Client, error) {
 	c, err := r.clients.GetByClientID(ctx, realmID, clientID)
@@ -672,7 +684,7 @@ func (r *OIDCRepository) RevokeToken(ctx context.Context, realmID uuid.UUID, tok
 }
 
 // SetIntrospectionFromToken validates token, session, user, and client status in real time.
-func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID uuid.UUID, resp *zoidc.IntrospectionResponse, tokenID, subject, clientID string) error {
+func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID uuid.UUID, resp *zoidc.IntrospectionResponse, tokenID, subject, callerClientID string) error {
 	tokUUID, err := uuid.Parse(tokenID)
 	if err != nil {
 		return errors.New("invalid token id")
@@ -703,6 +715,12 @@ func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID 
 		`, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID)
 	})
 	if err != nil {
+		return errors.New("token inactive")
+	}
+	// Only the issuing client or a client the token is addressed to may learn about it. Anyone else
+	// gets the same answer as for an unknown token, so introspection does not reveal other clients'
+	// tokens. Nothing is written to resp before this check: zitadel serializes resp on error too.
+	if callerClientID != ownerClientID && !slices.Contains(audiences, callerClientID) {
 		return errors.New("token inactive")
 	}
 

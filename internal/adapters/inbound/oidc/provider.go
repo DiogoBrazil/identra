@@ -83,6 +83,7 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 			op.NewEndpoint("jwks"),
 		),
 		op.WithCustomIntrospectionEndpoint(op.NewEndpoint("introspect")),
+		op.WithCORSOptions(corsOptions(cfg.Repository)),
 	}
 	if cfg.AllowInsecure {
 		opts = append(opts, op.WithAllowInsecure())

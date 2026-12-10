@@ -205,7 +205,7 @@ func (m *memActionTokenRepo) ActionTokenValid(_ context.Context, realmID uuid.UU
 	return ok && tok.purpose == purpose && tok.consumedAt == nil && time.Now().UTC().Before(tok.expiresAt), nil
 }
 
-func (m *memActionTokenRepo) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash string) (uuid.UUID, []authentity.LogoutTarget, error) {
+func (m *memActionTokenRepo) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash, _ string) (uuid.UUID, []authentity.LogoutTarget, error) {
 	userID, _, _, err := m.ConsumeActionToken(ctx, realmID, authentity.PurposePasswordReset, tokenHash)
 	if err != nil {
 		return uuid.Nil, nil, err

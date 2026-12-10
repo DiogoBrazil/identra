@@ -47,7 +47,7 @@ type ActionTokenRepository interface {
 	CreateActionToken(ctx context.Context, realmID, userID uuid.UUID, purpose string, targetAttrID *uuid.UUID, targetValue string, tokenHash []byte, expiresAt time.Time) error
 	ConsumeActionToken(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (uuid.UUID, *uuid.UUID, string, error)
 	ActionTokenValid(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (bool, error)
-	ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash string) (uuid.UUID, []authentity.LogoutTarget, error)
+	ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash, emailAttr string) (uuid.UUID, []authentity.LogoutTarget, error)
 }
 
 // VerificationTokenRepository persists e-mail verification links in action_tokens.

@@ -279,3 +279,42 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 		t.Fatal("expected wrong code_verifier to be rejected")
 	}
 }
+
+func TestCORSAllowsOnlyRegisteredOriginsWithoutCredentials(t *testing.T) {
+	realmID := uuid.New()
+	repo := fakes.NewMemoryPoCRepository()
+	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid-cors"))
+	repo.RegisterAllowedOrigin(realmID, "https://spa.example.com")
+	handler, err := NewMultiRealmHandler(ProviderConfig{
+		PublicBaseURL: "https://sso.example.com",
+		Lookup:        memoryRealmLookup{"realm-a": {ID: realmID, Slug: "realm-a"}},
+		Repository:    repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight := func(path, origin string) http.Header {
+		req := httptest.NewRequest(http.MethodOptions, "https://sso.example.com/realms/realm-a"+path, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Header()
+	}
+
+	if h := preflight("/token", "https://spa.example.com"); h.Get("Access-Control-Allow-Origin") != "https://spa.example.com" {
+		t.Fatalf("a registered origin must be allowed on /token, headers=%v", h)
+	} else if h.Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatal("CORS must not allow credentials: tokens travel in headers and bodies, never cookies")
+	}
+	for _, path := range []string{"/token", "/userinfo", "/introspect", "/revoke"} {
+		if h := preflight(path, "https://evil.example.net"); h.Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("an unregistered origin must not be allowed on %s, headers=%v", path, h)
+		}
+	}
+	for _, path := range []string{"/.well-known/openid-configuration", "/jwks"} {
+		if h := preflight(path, "https://evil.example.net"); h.Get("Access-Control-Allow-Origin") == "" {
+			t.Fatalf("public metadata %s must stay readable from any origin", path)
+		}
+	}
+}

@@ -89,6 +89,11 @@
           </div>
         {/each}
       </dl>
+      <p class="text-xs text-[#656b75] mt-3">
+        APIs validam o access token pela assinatura (JWKS) e conferem <code>iss</code>, <code>aud</code>, <code>exp</code> e o
+        cabeçalho <code>typ: at+jwt</code>; o ID token é emitido só para o próprio client e não serve como bearer. A introspecção
+        exige um client confidencial que seja o emissor do token ou esteja em suas audiências.
+      </p>
     </section>
 
     <section aria-labelledby="int-pages">

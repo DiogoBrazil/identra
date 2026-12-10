@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -483,4 +484,20 @@ func seedUserSession(t *testing.T, authSvc *Service, rl realmentity.Realm, attrs
 		t.Fatalf("seed session: %v", err)
 	}
 	return res
+}
+
+func TestLoginRateLimitCountsIdentifierVariantsTogether(t *testing.T) {
+	ctx := context.Background()
+	authSvc, _, _, _, rl := setupAuthTestService(t, false)
+	// The account rule allows 5 attempts per minute; each variant comes from a different IP so only
+	// the account dimension can trip.
+	variants := []string{"victim@example.com", "VICTIM@example.com", " Victim@Example.com ", "victim@EXAMPLE.com", "ｖictim@example.com"}
+	for i, v := range variants {
+		if _, err := authSvc.AuthenticatePassword(ctx, rl, v, "guess-password-0000", fmt.Sprintf("198.51.100.%d", i+1), "ua"); errors.Is(err, authentity.ErrRateLimited) {
+			t.Fatalf("attempt %d limited too early", i+1)
+		}
+	}
+	if _, err := authSvc.AuthenticatePassword(ctx, rl, "Victim@example.com", "guess-password-0000", "198.51.100.99", "ua"); !errors.Is(err, authentity.ErrRateLimited) {
+		t.Fatalf("expected the 6th attempt on the same account to be limited regardless of spelling, got %v", err)
+	}
 }

@@ -76,7 +76,7 @@ func (s *Service) notifyLogout(ctx context.Context, rl realmentity.Realm, target
 }
 
 func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm, rawIdentifier, password, clientIP, userAgent string) (authentity.AuthResult, error) {
-	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, rawIdentifier) {
+	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, rateLimitKey(rawIdentifier)) {
 		s.recordFailure(ctx, rl.ID, nil, "rate_limited")
 		return authentity.AuthResult{}, authentity.ErrRateLimited
 	}

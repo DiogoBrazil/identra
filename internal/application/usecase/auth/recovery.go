@@ -71,7 +71,7 @@ func (s *RecoveryService) RequestPasswordReset(ctx context.Context, rl realmenti
 	if !s.Available(rl) {
 		return authentity.ErrRecoveryUnavailable
 	}
-	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "reset:"+identifier) {
+	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "reset:"+rateLimitKey(identifier)) {
 		return authentity.ErrRateLimited
 	}
 	user, err := s.identity.LookupByLoginIdentifier(ctx, rl.ID, identifier)
@@ -88,7 +88,7 @@ func (s *RecoveryService) RequestPasswordReset(ctx context.Context, rl realmenti
 		return err
 	}
 	run := func(txCtx context.Context) error {
-		if err := s.tokens.CreateActionToken(txCtx, rl.ID, user.ID, authentity.PurposePasswordReset, nil, "", hash, s.now().Add(authentity.PasswordResetTTL)); err != nil {
+		if err := s.tokens.CreateActionToken(txCtx, rl.ID, user.ID, authentity.PurposePasswordReset, nil, strings.ToLower(strings.TrimSpace(recipient)), hash, s.now().Add(authentity.PasswordResetTTL)); err != nil {
 			return err
 		}
 		if s.audit != nil {
@@ -148,7 +148,7 @@ func (s *RecoveryService) CompletePasswordReset(ctx context.Context, rl realment
 	run := func(txCtx context.Context) error {
 		var userID uuid.UUID
 		var err error
-		userID, targets, err = s.tokens.ResetPassword(txCtx, rl.ID, authentity.HashSessionToken(rawToken), newHash)
+		userID, targets, err = s.tokens.ResetPassword(txCtx, rl.ID, authentity.HashSessionToken(rawToken), newHash, rl.Settings.RecoveryEmailAttribute)
 		if err != nil {
 			return err
 		}
