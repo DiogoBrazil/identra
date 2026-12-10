@@ -44,6 +44,7 @@ func TestAdminRESTAuthorizationCSRFAndOptimisticLocking(t *testing.T) {
 	// Login as global admin
 	loginBody := `{"email":"global@example.com","password":"global-admin-strong-password-1"}`
 	reqLogin := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/login", bytes.NewBufferString(loginBody))
+	reqLogin.Header.Set("Content-Type", "application/json")
 	recLogin := httptest.NewRecorder()
 	mux.ServeHTTP(recLogin, reqLogin)
 	if recLogin.Code != http.StatusOK {
@@ -119,6 +120,7 @@ func TestAdminRESTAuthorizationCSRFAndOptimisticLocking(t *testing.T) {
 	adminUC.AddRealmAdmin("ra@example.com", "realm-admin-strong-password-1", realmA.ID)
 
 	reqRALogin := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/login", bytes.NewBufferString(`{"email":"ra@example.com","password":"realm-admin-strong-password-1"}`))
+	reqRALogin.Header.Set("Content-Type", "application/json")
 	recRALogin := httptest.NewRecorder()
 	mux.ServeHTTP(recRALogin, reqRALogin)
 	if recRALogin.Code != http.StatusOK {
@@ -156,6 +158,16 @@ func TestAdminRESTAuthorizationCSRFAndOptimisticLocking(t *testing.T) {
 	mux.ServeHTTP(recRACreate, reqRACreate)
 	if recRACreate.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when realm admin attempts to create realm, got %d", recRACreate.Code)
+	}
+
+	// Forbidden from changing the status of its own realm: only /disable, for global admins, may.
+	reqRAStatus := httptest.NewRequest(http.MethodPatch, "/api/v1/admin/realms/"+realmA.ID.String(), bytes.NewBufferString(`{"status":"disabled","version":1}`))
+	reqRAStatus.AddCookie(raCookie)
+	reqRAStatus.Header.Set("X-CSRF-Token", raResp.CSRFToken)
+	recRAStatus := httptest.NewRecorder()
+	mux.ServeHTTP(recRAStatus, reqRAStatus)
+	if recRAStatus.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when realm admin patches the realm status, got %d", recRAStatus.Code)
 	}
 }
 
@@ -274,6 +286,7 @@ func TestAdminLoginRateLimitAnswers429WithTheRealClientIP(t *testing.T) {
 
 	login := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/login", bytes.NewBufferString(`{"email":"a@example.com","password":"x"}`))
+		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "10.0.0.2:443"
 		req.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.50")
 		rec := httptest.NewRecorder()
@@ -288,6 +301,29 @@ func TestAdminLoginRateLimitAnswers429WithTheRealClientIP(t *testing.T) {
 	rec := login()
 	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "rate_limited") {
 		t.Fatalf("expected 429 rate_limited, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminLoginRefusesCrossSiteRequests(t *testing.T) {
+	adminUC := newFakeAdminUseCase()
+	handler := NewHandler(Deps{Admin: adminUC, Realm: newFakeRealmUseCase(), Audit: newFakeAuditUseCase()})
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	for name, headers := range map[string]map[string]string{
+		"simple text/plain request": {"Content-Type": "text/plain"},
+		"form post":                 {"Content-Type": "application/x-www-form-urlencoded"},
+		"cross-site JSON":           {"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/login", bytes.NewBufferString(`{"email":"a@example.com","password":"x"}`))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnsupportedMediaType || len(rec.Result().Cookies()) != 0 {
+			t.Fatalf("%s: expected 415 without a session cookie, got %d", name, rec.Code)
+		}
 	}
 }
 

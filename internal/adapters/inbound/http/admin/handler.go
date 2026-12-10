@@ -4,6 +4,7 @@ package adminhttp
 import (
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -139,7 +140,22 @@ type loginRequest struct {
 	TOTPCode string `json:"totp_code,omitempty"`
 }
 
+// loginRequestIsSameSite refuses a sign-in a foreign page could send through the browser (login
+// CSRF): it must carry application/json, which a cross-origin page can only send after a CORS
+// preflight this API never grants, and must not be marked cross-site by the browser.
+func loginRequestIsSameSite(r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mediaType == "application/json"
+}
+
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !loginRequestIsSameSite(r) {
+		writeProblem(w, r, http.StatusUnsupportedMediaType, "invalid_request", "Sign-in requires a same-site application/json request")
+		return
+	}
 	var req loginRequest
 	if err := decodeStrictJSON(r, &req); err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
@@ -308,6 +324,14 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 	if err := decodeStrictJSON(r, &req); err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
+	}
+	// Disabling or re-enabling a realm is reserved to global administrators, as on /disable.
+	if req.Status != nil {
+		if err := h.adminSvc.AuthorizeGlobal(actor); err != nil {
+			h.recordDenied(r, actor, "realm", realmID.String(), "update_realm_status")
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required to change the realm status")
+			return
+		}
 	}
 
 	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), req.Version)
