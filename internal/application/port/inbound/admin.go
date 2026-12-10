@@ -34,7 +34,8 @@ type AdminUseCase interface {
 	// MFAStatus reports whether TOTP is active and whether an enrollment awaits confirmation.
 	MFAStatus(ctx context.Context, actor adminentity.SessionActor) (AdminMFAStatus, error)
 	// EnrollMFA starts (or restarts) a TOTP enrollment for the signed-in administrator.
-	EnrollMFA(ctx context.Context, actor adminentity.SessionActor, password string) (AdminMFAEnrollment, error)
+	// While a factor is active, code must be a current code from it.
+	EnrollMFA(ctx context.Context, actor adminentity.SessionActor, password, code string) (AdminMFAEnrollment, error)
 	// MFAEnrollmentQR renders the pending enrollment's provisioning URI as a PNG QR code.
 	MFAEnrollmentQR(ctx context.Context, actor adminentity.SessionActor) ([]byte, error)
 	// ConfirmMFA activates the pending enrollment with a code from the new authenticator.

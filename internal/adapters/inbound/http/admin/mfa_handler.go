@@ -12,6 +12,8 @@ import (
 
 type mfaEnrollRequest struct {
 	Password string `json:"password"`
+	// Code is a current code of the active factor, required to replace it.
+	Code string `json:"code,omitempty"`
 }
 
 type mfaConfirmRequest struct {
@@ -38,7 +40,7 @@ func (h *Handler) handleMFAEnroll(w http.ResponseWriter, r *http.Request, actor 
 		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	enrollment, err := h.adminSvc.EnrollMFA(r.Context(), actor, req.Password)
+	enrollment, err := h.adminSvc.EnrollMFA(r.Context(), actor, req.Password, req.Code)
 	if err != nil {
 		writeMFAError(w, r, err)
 		return

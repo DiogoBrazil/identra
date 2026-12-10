@@ -47,11 +47,27 @@ func TestPostgreSQL19AdminTOTPLifecycle(t *testing.T) {
 	if err := repo.SavePendingTOTP(ctx, id, []byte("first")); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.ActivateTOTP(ctx, id, []byte("stale"), 100); !errors.Is(err, adminentity.ErrMFANotPending) {
+	// Two sessions opened before the factor: the one confirming it survives, the other ends.
+	confirming, stale := uuid.New(), uuid.New()
+	for _, sid := range []uuid.UUID{confirming, stale} {
+		if err := repo.CreateSession(ctx, adminentity.Session{
+			ID: sid, AdministratorID: id, TokenHash: []byte(sid.String()), CSRFTokenHash: []byte("csrf"),
+			ExpiresAt: time.Now().Add(time.Hour), IdleExpiresAt: time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.ActivateTOTP(ctx, id, confirming, []byte("stale"), 100); !errors.Is(err, adminentity.ErrMFANotPending) {
 		t.Fatalf("only the pending secret may be activated, got %v", err)
 	}
-	if err := repo.ActivateTOTP(ctx, id, []byte("first"), 100); err != nil {
+	if err := repo.ActivateTOTP(ctx, id, confirming, []byte("first"), 100); err != nil {
 		t.Fatal(err)
+	}
+	if sess, _, _, err := repo.GetSessionByTokenHash(ctx, []byte(confirming.String())); err != nil || sess.MFAVerifiedAt == nil || sess.RevokedAt != nil {
+		t.Fatalf("the confirming session must be MFA-verified and alive: %+v err=%v", sess, err)
+	}
+	if sess, _, _, err := repo.GetSessionByTokenHash(ctx, []byte(stale.String())); err != nil || sess.RevokedAt == nil {
+		t.Fatalf("a session that never proved the factor must be revoked: %+v err=%v", sess, err)
 	}
 	if err := repo.SavePendingTOTP(ctx, id, []byte("second")); err != nil {
 		t.Fatal(err)

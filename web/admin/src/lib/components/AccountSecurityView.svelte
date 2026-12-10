@@ -22,6 +22,7 @@
   let feedback = $state('');
 
   let enrollPassword = $state('');
+  let enrollCode = $state('');
   let confirmCode = $state('');
   let disablePassword = $state('');
   let disableCode = $state('');
@@ -59,8 +60,9 @@
     errorMsg = '';
     feedback = '';
     try {
-      enrollment = await enrollAdminMFA(enrollPassword);
+      enrollment = await enrollAdminMFA(enrollPassword, status?.enabled ? enrollCode : '');
       enrollPassword = '';
+      enrollCode = '';
       qrVersion++;
       await refresh();
     } catch (err) {
@@ -171,6 +173,10 @@
       <form onsubmit={submitEnroll} class="space-y-2 max-w-xs">
         <label for="mfa-enroll-pw" class="field-label">Senha atual</label>
         <input id="mfa-enroll-pw" type="password" class="input-field" autocomplete="current-password" required bind:value={enrollPassword} />
+        {#if status.enabled}
+          <label for="mfa-enroll-code" class="field-label">Código de 6 dígitos do dispositivo atual</label>
+          <input id="mfa-enroll-code" class="input-field font-mono" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required bind:value={enrollCode} />
+        {/if}
         <button type="submit" class="btn btn-secondary" disabled={busy}>
           {status.enabled ? 'Cadastrar novo dispositivo' : 'Iniciar cadastro'}
         </button>

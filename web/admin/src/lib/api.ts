@@ -137,8 +137,10 @@ export async function getAdminMFAStatus(): Promise<AdminMFAStatus> {
   return request<AdminMFAStatus>('/auth/mfa');
 }
 
-export async function enrollAdminMFA(password: string): Promise<AdminMFAEnrollment> {
-  return request<AdminMFAEnrollment>('/auth/mfa/enroll', { method: 'POST', body: JSON.stringify({ password }) });
+/** Starts an enrollment; replacing an active factor also takes a current code from it. */
+export async function enrollAdminMFA(password: string, code = ''): Promise<AdminMFAEnrollment> {
+  const body = code.trim() ? { password, code: code.trim() } : { password };
+  return request<AdminMFAEnrollment>('/auth/mfa/enroll', { method: 'POST', body: JSON.stringify(body) });
 }
 
 export async function confirmAdminMFA(code: string): Promise<void> {

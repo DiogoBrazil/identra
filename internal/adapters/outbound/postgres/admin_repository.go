@@ -260,14 +260,32 @@ func (r *AdminRepository) SavePendingTOTP(ctx context.Context, adminID uuid.UUID
 		UPDATE administrators SET totp_pending_secret_enc = $2, updated_at = NOW() WHERE id = $1`, adminID, secretEnc)
 }
 
-func (r *AdminRepository) ActivateTOTP(ctx context.Context, adminID uuid.UUID, confirmedEnc []byte, step int64) error {
-	// Matching the confirmed bytes means an enrollment restarted meanwhile is never activated by a
-	// code from the older secret.
-	return r.execOne(ctx, adminentity.ErrMFANotPending, `
-		UPDATE administrators
-		SET totp_secret_enc = totp_pending_secret_enc, totp_pending_secret_enc = NULL, mfa_enabled = TRUE,
-		    totp_last_timestep = $3, version = version + 1, updated_at = NOW()
-		WHERE id = $1 AND totp_pending_secret_enc = $2`, adminID, confirmedEnc, step)
+func (r *AdminRepository) ActivateTOTP(ctx context.Context, adminID, sessionID uuid.UUID, confirmedEnc []byte, step int64) error {
+	return database.WithinGlobalAuditTx(ctx, r.pool, func(tx pgx.Tx) error {
+		// Matching the confirmed bytes means an enrollment restarted meanwhile is never activated by a
+		// code from the older secret.
+		tag, err := tx.Exec(ctx, `
+			UPDATE administrators
+			SET totp_secret_enc = totp_pending_secret_enc, totp_pending_secret_enc = NULL, mfa_enabled = TRUE,
+			    totp_last_timestep = $3, version = version + 1, updated_at = NOW()
+			WHERE id = $1 AND totp_pending_secret_enc = $2`, adminID, confirmedEnc, step)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return adminentity.ErrMFANotPending
+		}
+		// The confirming session just proved the new factor; no other session did.
+		if _, err := tx.Exec(ctx, `
+			UPDATE admin_sessions SET mfa_verified_at = NOW()
+			WHERE id = $1 AND administrator_id = $2 AND revoked_at IS NULL`, sessionID, adminID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE admin_sessions SET revoked_at = NOW()
+			WHERE administrator_id = $1 AND id <> $2 AND revoked_at IS NULL`, adminID, sessionID)
+		return err
+	})
 }
 
 func (r *AdminRepository) DisableTOTP(ctx context.Context, adminID uuid.UUID) error {

@@ -261,6 +261,10 @@ func (s *Service) ValidateSession(ctx context.Context, rawToken string) (adminen
 	if sess.RevokedAt != nil || now.After(sess.ExpiresAt) || now.After(sess.IdleExpiresAt) || !adm.Enabled {
 		return adminentity.SessionActor{}, adminentity.ErrUnauthorized
 	}
+	// A session that never proved the second factor ends once the administrator has one.
+	if adm.MFAEnabled && sess.MFAVerifiedAt == nil {
+		return adminentity.SessionActor{}, adminentity.ErrUnauthorized
+	}
 	_ = s.repo.TouchSession(ctx, sess.ID, now.Add(adminentity.SessionIdleTTL))
 
 	return adminentity.SessionActor{

@@ -75,7 +75,7 @@ func (f *fakeAdminUseCase) MFAStatus(_ context.Context, actor adminentity.Sessio
 	return *f.statusOf(actor.AdminID), nil
 }
 
-func (f *fakeAdminUseCase) EnrollMFA(_ context.Context, actor adminentity.SessionActor, password string) (inbound.AdminMFAEnrollment, error) {
+func (f *fakeAdminUseCase) EnrollMFA(_ context.Context, actor adminentity.SessionActor, password, _ string) (inbound.AdminMFAEnrollment, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if password != f.passwordOf(actor.AdminID) {

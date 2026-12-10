@@ -164,7 +164,7 @@ func (m *memoryAdminRepo) SavePendingTOTP(_ context.Context, adminID uuid.UUID, 
 	return nil
 }
 
-func (m *memoryAdminRepo) ActivateTOTP(_ context.Context, adminID uuid.UUID, confirmedEnc []byte, step int64) error {
+func (m *memoryAdminRepo) ActivateTOTP(_ context.Context, adminID, sessionID uuid.UUID, confirmedEnc []byte, step int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	adm, ok := m.admins[adminID]
@@ -173,6 +173,18 @@ func (m *memoryAdminRepo) ActivateTOTP(_ context.Context, adminID uuid.UUID, con
 	}
 	adm.TOTPSecretEnc, adm.TOTPPendingEnc, adm.MFAEnabled, adm.TOTPLastTimestep = confirmedEnc, nil, true, step
 	m.admins[adminID] = adm
+	now := time.Now()
+	for k, s := range m.sessions {
+		if s.AdministratorID != adminID || s.RevokedAt != nil {
+			continue
+		}
+		if s.ID == sessionID {
+			s.MFAVerifiedAt = &now
+		} else {
+			s.RevokedAt = &now
+		}
+		m.sessions[k] = s
+	}
 	return nil
 }
 
@@ -286,10 +298,16 @@ func TestAdminMFAEnrollConfirmReplayAndDisable(t *testing.T) {
 		return c
 	}
 
-	if _, err := svc.EnrollMFA(ctx, actor, "wrong-passphrase-0000"); !errors.Is(err, adminentity.ErrInvalidCredentials) {
+	// A second session opened before the factor exists never proves it.
+	other, err := svc.Authenticate(ctx, email, pw, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.EnrollMFA(ctx, actor, "wrong-passphrase-0000", ""); !errors.Is(err, adminentity.ErrInvalidCredentials) {
 		t.Fatalf("enrolling must require the password, got %v", err)
 	}
-	enrollment, err := svc.EnrollMFA(ctx, actor, pw)
+	enrollment, err := svc.EnrollMFA(ctx, actor, pw, "")
 	if err != nil || enrollment.Secret == "" || !strings.HasPrefix(enrollment.ProvisioningURI, "otpauth://totp/") {
 		t.Fatalf("EnrollMFA: %+v err=%v", enrollment, err)
 	}
@@ -304,6 +322,15 @@ func TestAdminMFAEnrollConfirmReplayAndDisable(t *testing.T) {
 	}
 	if err := svc.ConfirmMFA(ctx, actor, totpCodeFor(t, enrollment.Secret, clock)); err != nil {
 		t.Fatalf("ConfirmMFA: %v", err)
+	}
+	if _, err := svc.ValidateSession(ctx, login.RawSessionToken); err != nil {
+		t.Fatalf("the session that confirmed the factor must stay signed in: %v", err)
+	}
+	if _, err := svc.ValidateSession(ctx, other.RawSessionToken); !errors.Is(err, adminentity.ErrUnauthorized) {
+		t.Fatalf("a session opened before the factor must end once it is active, got %v", err)
+	}
+	if _, err := svc.EnrollMFA(ctx, actor, pw, ""); !errors.Is(err, adminentity.ErrInvalidMFACode) {
+		t.Fatalf("replacing an active factor must require a code from it, got %v", err)
 	}
 	if _, err := svc.Authenticate(ctx, email, pw, "", ""); !errors.Is(err, adminentity.ErrMFARequired) {
 		t.Fatalf("after confirmation the code is required, got %v", err)

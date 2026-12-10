@@ -29,13 +29,23 @@ func (s *Service) MFAStatus(ctx context.Context, actor adminentity.SessionActor)
 
 // EnrollMFA verifies the password and stores a new candidate secret. An already active factor keeps
 // working until the candidate is confirmed, so restarting an enrollment never weakens the account.
-func (s *Service) EnrollMFA(ctx context.Context, actor adminentity.SessionActor, password string) (inbound.AdminMFAEnrollment, error) {
+// Replacing an active factor also takes a current code from it (its timestep is consumed): a session
+// and the password alone cannot move the second factor to another device.
+func (s *Service) EnrollMFA(ctx context.Context, actor adminentity.SessionActor, password, code string) (inbound.AdminMFAEnrollment, error) {
+	if err := s.allowMFAAttempt(actor.AdminID); err != nil {
+		return inbound.AdminMFAEnrollment{}, err
+	}
 	adm, err := s.adminWithPassword(ctx, actor, password)
 	if err != nil {
 		return inbound.AdminMFAEnrollment{}, err
 	}
 	if s.cipher == nil || s.totp == nil {
 		return inbound.AdminMFAEnrollment{}, errors.New("MFA provider not configured for administrators")
+	}
+	if adm.MFAEnabled {
+		if err := s.verifyActiveCode(ctx, adm, code); err != nil {
+			return inbound.AdminMFAEnrollment{}, err
+		}
 	}
 	secret, uri, err := s.totp.Generate(adminTOTPIssuer, adm.Email)
 	if err != nil {
@@ -81,7 +91,9 @@ func provisioningURI(account, secret string) string {
 	return fmt.Sprintf("otpauth://totp/%s:%s?%s", url.PathEscape(adminTOTPIssuer), url.PathEscape(account), q.Encode())
 }
 
-// ConfirmMFA activates the pending secret with a code it generated; that code is consumed.
+// ConfirmMFA activates the pending secret with a code it generated; that code is consumed. The
+// confirming session is marked MFA-verified and every other session of the administrator is revoked,
+// since none of them proved this factor.
 func (s *Service) ConfirmMFA(ctx context.Context, actor adminentity.SessionActor, code string) error {
 	if err := s.allowMFAAttempt(actor.AdminID); err != nil {
 		return err
@@ -102,7 +114,7 @@ func (s *Service) ConfirmMFA(ctx context.Context, actor adminentity.SessionActor
 		return adminentity.ErrInvalidMFACode
 	}
 	return s.withAudit(ctx, adm.ID, "admin.mfa.activated", func(txCtx context.Context) error {
-		return s.repo.ActivateTOTP(txCtx, adm.ID, adm.TOTPPendingEnc, step)
+		return s.repo.ActivateTOTP(txCtx, adm.ID, actor.SessionID, adm.TOTPPendingEnc, step)
 	})
 }
 
@@ -118,6 +130,16 @@ func (s *Service) DisableMFA(ctx context.Context, actor adminentity.SessionActor
 	if !adm.MFAEnabled || s.cipher == nil || s.totp == nil {
 		return adminentity.ErrMFANotPending
 	}
+	if err := s.verifyActiveCode(ctx, adm, code); err != nil {
+		return err
+	}
+	return s.withAudit(ctx, adm.ID, "admin.mfa.disabled", func(txCtx context.Context) error {
+		return s.repo.DisableTOTP(txCtx, adm.ID)
+	})
+}
+
+// verifyActiveCode checks code against the administrator's active factor and consumes its timestep.
+func (s *Service) verifyActiveCode(ctx context.Context, adm adminentity.Administrator, code string) error {
 	secret, err := s.cipher.Decrypt(totpSecretPurpose, adminTOTPAAD(adm.ID), adm.TOTPSecretEnc)
 	if err != nil {
 		return fmt.Errorf("decrypt admin totp secret: %w", err)
@@ -126,12 +148,7 @@ func (s *Service) DisableMFA(ctx context.Context, actor adminentity.SessionActor
 	if !ok {
 		return adminentity.ErrInvalidMFACode
 	}
-	if err := s.repo.ConsumeTOTPStep(ctx, adm.ID, step); err != nil {
-		return err
-	}
-	return s.withAudit(ctx, adm.ID, "admin.mfa.disabled", func(txCtx context.Context) error {
-		return s.repo.DisableTOTP(txCtx, adm.ID)
-	})
+	return s.repo.ConsumeTOTPStep(ctx, adm.ID, step)
 }
 
 func (s *Service) adminWithPassword(ctx context.Context, actor adminentity.SessionActor, password string) (adminentity.Administrator, error) {

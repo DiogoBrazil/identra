@@ -107,8 +107,10 @@ paths:
       tags: [Auth]
       summary: Start a TOTP enrollment (or a device change)
       description: >-
-        Requires the current password. The new secret stays pending; an active factor keeps working
-        until the new one is confirmed. A wrong password answers 400 `invalid_password`, never 401.
+        Requires the current password and, while a factor is active, a current code from it (its
+        timestep is consumed). The new secret stays pending; an active factor keeps working until the
+        new one is confirmed, and confirming it ends every other session of the administrator. A wrong
+        password answers 400 `invalid_password`, a wrong code 400 `invalid_mfa_code`, never 401.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -123,6 +125,9 @@ paths:
                 password:
                   type: string
                   format: password
+                code:
+                  type: string
+                  description: Current code of the active factor; required while one is active.
       responses:
         "200":
           description: "Pending enrollment, shown once (`Cache-Control: no-store`)"
