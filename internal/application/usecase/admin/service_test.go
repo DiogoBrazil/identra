@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
@@ -167,7 +168,7 @@ func TestBootstrapAndLastGlobalAdminProtection(t *testing.T) {
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
 	cipher, _ := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	totp := cryptoadapter.NewOTPProvider()
-	svc := NewService(repo, hasher, cipher, totp, nil, auditusecase.NewService(&fakes.AuditRepository{}))
+	svc := NewService(repo, hasher, cipher, totp, nil, auditusecase.NewService(&fakes.AuditRepository{}), nil)
 
 	if _, err := svc.BootstrapGlobalAdmin(ctx, "root@example.com", "short"); !errors.Is(err, adminentity.ErrWeakPassword) {
 		t.Fatalf("expected ErrWeakPassword for short password, got %v", err)
@@ -188,5 +189,25 @@ func TestBootstrapAndLastGlobalAdminProtection(t *testing.T) {
 	actor := adminentity.SessionActor{AdminID: root.ID, IsGlobalAdmin: true}
 	if _, err := svc.DisableOrDemoteAdmin(ctx, actor, root.ID, true, false); !errors.Is(err, adminentity.ErrLastGlobalAdmin) {
 		t.Fatalf("expected ErrLastGlobalAdmin when disabling last global admin, got %v", err)
+	}
+}
+
+func TestAdminLoginIsRateLimitedPerAccountAndIP(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryAdminRepo()
+	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
+	limiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{MaxAttempts: 3, Window: 5 * time.Minute})
+	svc := NewService(repo, hasher, nil, nil, nil, auditusecase.NewService(&fakes.AuditRepository{}), limiter)
+	if _, err := svc.BootstrapGlobalAdmin(ctx, "root@example.com", "very-strong-admin-passphrase-123"); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, email := range []string{"root@example.com", "ROOT@example.com", " Root@Example.com "} {
+		if _, err := svc.Authenticate(ctx, email, "wrong-passphrase-0000", "", "203.0.113.4"); !errors.Is(err, adminentity.ErrInvalidCredentials) {
+			t.Fatalf("attempt %d: expected ErrInvalidCredentials, got %v", i+1, err)
+		}
+	}
+	if _, err := svc.Authenticate(ctx, "root@example.com", "very-strong-admin-passphrase-123", "", "198.51.100.1"); !errors.Is(err, adminentity.ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited once the account budget is spent (case variants count together), got %v", err)
 	}
 }

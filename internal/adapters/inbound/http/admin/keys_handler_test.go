@@ -32,7 +32,7 @@ func TestAdminRealmKeyRotationAndNoPrivateLeak(t *testing.T) {
 	handler.RegisterRoutes(mux)
 
 	_, _ = adminUC.BootstrapGlobalAdmin(ctx, "global@example.com", "global-admin-strong-password-1")
-	loginRes, _ := adminUC.Authenticate(ctx, "global@example.com", "global-admin-strong-password-1", "")
+	loginRes, _ := adminUC.Authenticate(ctx, "global@example.com", "global-admin-strong-password-1", "", "")
 	cookie := &http.Cookie{Name: sessioncookie.AdminSessionCookieName, Value: loginRes.RawSessionToken}
 
 	realmA, _ := realmUC.Create(ctx, &loginRes.Actor.AdminID, inbound.CreateRealmParams{Slug: "keys-a", DisplayName: "Keys A"})
@@ -86,7 +86,7 @@ func TestAdminRealmKeyRotationAndNoPrivateLeak(t *testing.T) {
 
 	// 3. Cross-realm 403 for realm_admin
 	adminUC.AddRealmAdmin("ra-keys@example.com", "realm-admin-strong-password-1", realmA.ID)
-	raLogin, _ := adminUC.Authenticate(ctx, "ra-keys@example.com", "realm-admin-strong-password-1", "")
+	raLogin, _ := adminUC.Authenticate(ctx, "ra-keys@example.com", "realm-admin-strong-password-1", "", "")
 	raCookie := &http.Cookie{Name: sessioncookie.AdminSessionCookieName, Value: raLogin.RawSessionToken}
 
 	reqCross := httptest.NewRequest(http.MethodGet, "/api/v1/admin/realms/"+realmB.ID.String()+"/keys", nil)

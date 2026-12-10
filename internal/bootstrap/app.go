@@ -72,6 +72,10 @@ func RunServe() error {
 	totpProvider := cryptoadapter.NewOTPProvider()
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(cfg.MasterKey)
 	rateLimiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{})
+	// Second-factor codes get their own, tighter per-user budget.
+	// Administrator sign-in: per client IP and per e-mail, attempts of both steps counted together.
+	adminLimiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{MaxAttempts: 20, Window: 5 * time.Minute}, ratelimit.RateLimitRule{MaxAttempts: 20, Window: 5 * time.Minute}, ratelimit.RateLimitRule{MaxAttempts: 10, Window: 5 * time.Minute})
+	mfaLimiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{MaxAttempts: 5, Window: 5 * time.Minute})
 	logoutDispatcher := httpclient.NewBackChannelLogoutDispatcher(cfg.Env != config.EnvProduction)
 
 	// Outbound PostgreSQL repositories
@@ -89,7 +93,7 @@ func RunServe() error {
 	// Core application use cases
 	auditUC := auditusecase.NewService(auditRepo)
 	realmUC := realmusecase.NewService(realmRepo, keyGen, txManager, auditUC)
-	adminUC := adminusecase.NewService(adminRepo, hasher, cipher, totpProvider, txManager, auditUC)
+	adminUC := adminusecase.NewService(adminRepo, hasher, cipher, totpProvider, txManager, auditUC, adminLimiter)
 	if err := EnsureBootstrapAdmin(ctx, adminUC, logger); err != nil {
 		return err
 	}
@@ -138,7 +142,7 @@ func RunServe() error {
 	}
 
 	// Auth, MFA, Recovery, and Verification use cases (all explicit constructor DI)
-	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC)
+	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, mfaLimiter)
 	recoveryUC := authusecase.NewRecoveryService(authusecase.RecoveryDeps{
 		Tokens:      actionTokenRepo,
 		Identity:    identityUC,
@@ -174,14 +178,15 @@ func RunServe() error {
 
 	// Inbound HTTP handlers (all explicit constructor DI, zero setters)
 	adminHandler := adminhttp.NewHandler(adminhttp.Deps{
-		Admin:        adminUC,
-		Realm:        realmUC,
-		Identity:     identityUC,
-		Client:       clientUC,
-		Audit:        auditUC,
-		Key:          keyUC,
-		Auth:         authUC,
-		Verification: verificationUC,
+		Admin:          adminUC,
+		Realm:          realmUC,
+		Identity:       identityUC,
+		Client:         clientUC,
+		Audit:          auditUC,
+		Key:            keyUC,
+		Auth:           authUC,
+		Verification:   verificationUC,
+		TrustedProxies: cfg.TrustedProxies,
 		ServerInfo: inbound.ServerInfo{
 			PublicBaseURL:         cfg.PublicBaseURL,
 			PasswordResetDelivery: recoveryNotifier != nil,

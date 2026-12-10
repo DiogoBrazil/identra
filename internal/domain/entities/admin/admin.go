@@ -23,6 +23,7 @@ var (
 	ErrAdminAlreadyExists   = errors.New("administrator already exists")
 	ErrBootstrapAlreadyDone = errors.New("global administrator already bootstrapped")
 	ErrInvalidCredentials   = errors.New("invalid credentials")
+	ErrRateLimited          = errors.New("too many administrator sign-in attempts")
 	ErrMFARequired          = errors.New("MFA code required")
 	ErrInvalidMFACode       = errors.New("invalid MFA code")
 	ErrLastGlobalAdmin      = errors.New("cannot disable or demote the last active global administrator")

@@ -380,6 +380,15 @@ func TestPostgreSQL19RefreshExtendsIdleAndNeverOutlivesSession(t *testing.T) {
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &rotated) != nil || rotated.RefreshToken == "" {
 		t.Fatalf("refresh failed: HTTP %d %s", res.Code, res.Body.String())
 	}
+	// Refreshed tokens keep the RFC 9068 profile and the session binding.
+	if at := jwtClaims(t, rotated.AccessToken); at["scope"] != "openid offline_access" {
+		t.Fatalf("refreshed access token scope = %v", at["scope"])
+	}
+	if id := jwtClaims(t, rotated.IDToken); id["sid"] != sessionID.String() {
+		t.Fatalf("refreshed id token must keep sid %s, got %v", sessionID, id["sid"])
+	} else if aud, _ := id["aud"].([]any); len(aud) != 1 || aud[0] != lr.client.ClientID {
+		t.Fatalf("refreshed id token aud = %v, want only the client_id", id["aud"])
+	}
 
 	// An idle-expired session cannot be revived by its refresh token.
 	if _, err := observer.Exec(f.ctx, `UPDATE user_sessions SET idle_expires_at = NOW() - interval '1 second' WHERE id = $1`, sessionID); err != nil {

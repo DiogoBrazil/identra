@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -896,34 +896,7 @@ func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, rl realmen
 }
 
 func (h *Handler) clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	addr, err := netip.ParseAddr(host)
-	if err == nil && isTrustedProxy(addr, h.trustedProxies) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if parsed, err := netip.ParseAddr(first); err == nil {
-				return parsed.String()
-			}
-		}
-		if xrip := strings.TrimSpace(r.Header.Get("X-Real-IP")); xrip != "" {
-			if parsed, err := netip.ParseAddr(xrip); err == nil {
-				return parsed.String()
-			}
-		}
-	}
-	return host
-}
-
-func isTrustedProxy(addr netip.Addr, prefixes []netip.Prefix) bool {
-	for _, p := range prefixes {
-		if p.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return clientip.From(r, h.trustedProxies)
 }
 
 func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]any, forRegistration bool) []fieldView {

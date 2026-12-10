@@ -30,7 +30,9 @@ type MFAService struct {
 	totp   outbound.TOTPProvider
 	tx     outbound.TxManager
 	audit  inbound.AuditUseCase
-	now    func() time.Time
+	// limiter caps code attempts per user so a stolen password cannot brute-force the second factor.
+	limiter outbound.AuthRateLimiter
+	now     func() time.Time
 }
 
 // NewMFAService constructs an MFAService with explicit dependencies.
@@ -40,15 +42,25 @@ func NewMFAService(
 	totp outbound.TOTPProvider,
 	tx outbound.TxManager,
 	audit inbound.AuditUseCase,
+	limiter outbound.AuthRateLimiter,
 ) *MFAService {
 	return &MFAService{
-		repo:   repo,
-		cipher: cipher,
-		totp:   totp,
-		tx:     tx,
-		audit:  audit,
-		now:    func() time.Time { return time.Now().UTC() },
+		repo:    repo,
+		cipher:  cipher,
+		totp:    totp,
+		tx:      tx,
+		audit:   audit,
+		limiter: limiter,
+		now:     func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// allowAttempt spends one code attempt from the user's budget.
+func (s *MFAService) allowAttempt(realmID, userID uuid.UUID) error {
+	if s.limiter != nil && !s.limiter.AllowAttempt(realmID, "", "mfa:"+userID.String()) {
+		return authentity.ErrRateLimited
+	}
+	return nil
 }
 
 func (s *MFAService) EnrollTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error) {
@@ -101,23 +113,27 @@ func (s *MFAService) EnrollTOTP(ctx context.Context, rl realmentity.Realm, userI
 }
 
 func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string) ([]string, error) {
+	if err := s.allowAttempt(rl.ID, userID); err != nil {
+		return nil, err
+	}
 	var matchedStep int64
-	err := s.repo.GetTOTPForUpdate(ctx, rl.ID, userID, func(secretEncB64 string, _ authentity.TOTPMetadata) (*authentity.TOTPMetadata, error) {
+	var confirmedSecret string
+	err := s.repo.GetPendingTOTPForUpdate(ctx, rl.ID, userID, func(secretEncB64 string) error {
 		secret, err := s.decryptSecret(rl.ID, userID, secretEncB64)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		step, ok := s.totp.ValidateAt(strings.TrimSpace(code), secret, s.now())
 		if !ok {
-			return nil, authentity.ErrInvalidMFACode
+			return authentity.ErrInvalidMFACode
 		}
 		matchedStep = step
-		return nil, nil
+		confirmedSecret = secretEncB64
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-
 	rawCodes := make([]string, authentity.RecoveryCodeCount)
 	hashes := make([]string, authentity.RecoveryCodeCount)
 	for i := range authentity.RecoveryCodeCount {
@@ -131,7 +147,7 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 
 	meta := authentity.TOTPMetadata{Enabled: true, LastTimestep: matchedStep}
 	run := func(txCtx context.Context) error {
-		if err := s.repo.ActivateTOTPAndSaveRecoveryCodes(txCtx, rl.ID, userID, meta, hashes); err != nil {
+		if err := s.repo.ActivateTOTPAndSaveRecoveryCodes(txCtx, rl.ID, userID, confirmedSecret, meta, hashes); err != nil {
 			return err
 		}
 		if s.audit != nil {
@@ -159,6 +175,9 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 }
 
 func (s *MFAService) VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, code string) error {
+	if err := s.allowAttempt(realmID, userID); err != nil {
+		return err
+	}
 	return s.repo.GetTOTPForUpdate(ctx, realmID, userID, func(secretEncB64 string, meta authentity.TOTPMetadata) (*authentity.TOTPMetadata, error) {
 		if !meta.Enabled {
 			return nil, authentity.ErrMFANotConfigured
@@ -180,6 +199,9 @@ func (s *MFAService) VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, 
 }
 
 func (s *MFAService) ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, rawCode string) error {
+	if err := s.allowAttempt(realmID, userID); err != nil {
+		return err
+	}
 	run := func(txCtx context.Context) error {
 		if err := s.repo.ConsumeRecoveryCode(txCtx, realmID, userID, hashRecoveryCode(rawCode)); err != nil {
 			return err

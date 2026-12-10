@@ -29,11 +29,15 @@ func NewMFARepository(pool *pgxpool.Pool) *MFARepository {
 func (r *MFARepository) SavePendingTOTP(ctx context.Context, realmID, userID uuid.UUID, secretEncB64 string) error {
 	metaBytes, _ := json.Marshal(authentity.TOTPMetadata{Enabled: false, LastTimestep: 0})
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		// An active factor keeps secret_data and metadata; only the candidate is replaced.
 		_, err := tx.Exec(ctx, `
 			INSERT INTO user_credentials (realm_id, user_id, type, secret_data, metadata)
 			VALUES ($1, $2, 'totp', $3, $4)
-			ON CONFLICT (realm_id, user_id, type)
-			DO UPDATE SET secret_data = EXCLUDED.secret_data, metadata = EXCLUDED.metadata, updated_at = NOW()
+			ON CONFLICT (realm_id, user_id, type) DO UPDATE SET
+				secret_data = CASE WHEN (user_credentials.metadata->>'enabled')::boolean IS TRUE THEN user_credentials.secret_data ELSE EXCLUDED.secret_data END,
+				metadata = CASE WHEN (user_credentials.metadata->>'enabled')::boolean IS TRUE THEN user_credentials.metadata ELSE EXCLUDED.metadata END,
+				pending_secret_data = CASE WHEN (user_credentials.metadata->>'enabled')::boolean IS TRUE THEN EXCLUDED.secret_data ELSE NULL END,
+				updated_at = NOW()
 		`, realmID, userID, secretEncB64, metaBytes)
 		return err
 	})
@@ -77,14 +81,43 @@ func (r *MFARepository) GetTOTPForUpdate(ctx context.Context, realmID, userID uu
 	})
 }
 
-func (r *MFARepository) ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, meta authentity.TOTPMetadata, codeHashes []string) error {
+// GetPendingTOTPForUpdate locks the TOTP credential and hands fn the candidate secret: the pending one
+// during a device change, or the not yet activated first enrollment.
+func (r *MFARepository) GetPendingTOTPForUpdate(ctx context.Context, realmID, userID uuid.UUID, fn func(secretEncB64 string) error) error {
+	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var candidate *string
+		err := tx.QueryRow(ctx, `
+			SELECT CASE WHEN (metadata->>'enabled')::boolean IS TRUE THEN pending_secret_data ELSE secret_data END
+			FROM user_credentials
+			WHERE realm_id = $1 AND user_id = $2 AND type = 'totp'
+			FOR UPDATE
+		`, realmID, userID).Scan(&candidate)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && candidate == nil) {
+			return authentity.ErrMFANotConfigured
+		}
+		if err != nil {
+			return err
+		}
+		return fn(*candidate)
+	})
+}
+
+func (r *MFARepository) ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, confirmedSecretEncB64 string, meta authentity.TOTPMetadata, codeHashes []string) error {
 	metaBytes, _ := json.Marshal(meta)
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			UPDATE user_credentials SET metadata = $1, updated_at = NOW()
+		// Promote only the candidate that was verified; a newer enrollment started meanwhile wins.
+		result, err := tx.Exec(ctx, `
+			UPDATE user_credentials
+			SET secret_data = $4, pending_secret_data = NULL, metadata = $1, updated_at = NOW()
 			WHERE realm_id = $2 AND user_id = $3 AND type = 'totp'
-		`, metaBytes, realmID, userID); err != nil {
+			  AND (pending_secret_data = $4 OR (pending_secret_data IS NULL AND secret_data = $4
+			       AND (metadata->>'enabled')::boolean IS NOT TRUE))
+		`, metaBytes, realmID, userID, confirmedSecretEncB64)
+		if err != nil {
 			return err
+		}
+		if result.RowsAffected() != 1 {
+			return authentity.ErrMFANotConfigured
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM mfa_recovery_codes WHERE realm_id = $1 AND user_id = $2`, realmID, userID); err != nil {
 			return err
@@ -126,10 +159,11 @@ func (r *MFARepository) GetTOTPStatus(ctx context.Context, realmID, userID uuid.
 	var st authentity.TOTPStatus
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var rawMeta []byte
+		var hasPending bool
 		err := tx.QueryRow(ctx, `
-			SELECT metadata FROM user_credentials
+			SELECT metadata, pending_secret_data IS NOT NULL FROM user_credentials
 			WHERE realm_id = $1 AND user_id = $2 AND type = 'totp'
-		`, realmID, userID).Scan(&rawMeta)
+		`, realmID, userID).Scan(&rawMeta, &hasPending)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
@@ -139,7 +173,7 @@ func (r *MFARepository) GetTOTPStatus(ctx context.Context, realmID, userID uuid.
 		var meta authentity.TOTPMetadata
 		_ = json.Unmarshal(rawMeta, &meta)
 		st.Enabled = meta.Enabled
-		st.Pending = !meta.Enabled
+		st.Pending = !meta.Enabled || hasPending
 		if st.Enabled {
 			_ = tx.QueryRow(ctx, `
 				SELECT COUNT(*) FROM mfa_recovery_codes
@@ -152,27 +186,21 @@ func (r *MFARepository) GetTOTPStatus(ctx context.Context, realmID, userID uuid.
 }
 
 func (r *MFARepository) GetPendingTOTPSecret(ctx context.Context, realmID, userID uuid.UUID) (string, error) {
-	var secret string
+	var candidate *string
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		var rawMeta []byte
-		err := tx.QueryRow(ctx, `
-			SELECT secret_data, metadata FROM user_credentials
+		return tx.QueryRow(ctx, `
+			SELECT CASE WHEN (metadata->>'enabled')::boolean IS TRUE THEN pending_secret_data ELSE secret_data END
+			FROM user_credentials
 			WHERE realm_id = $1 AND user_id = $2 AND type = 'totp'
-		`, realmID, userID).Scan(&secret, &rawMeta)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return authentity.ErrMFANotConfigured
-			}
-			return err
-		}
-		var meta authentity.TOTPMetadata
-		_ = json.Unmarshal(rawMeta, &meta)
-		if meta.Enabled {
-			return authentity.ErrMFANotConfigured
-		}
-		return nil
+		`, realmID, userID).Scan(&candidate)
 	})
-	return secret, err
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && candidate == nil) {
+		return "", authentity.ErrMFANotConfigured
+	}
+	if err != nil {
+		return "", err
+	}
+	return *candidate, nil
 }
 
 func (r *MFARepository) DisableTOTP(ctx context.Context, realmID, userID uuid.UUID) error {

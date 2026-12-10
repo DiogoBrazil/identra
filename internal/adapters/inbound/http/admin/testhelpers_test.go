@@ -38,6 +38,10 @@ type fakeAdminUseCase struct {
 	mu       sync.Mutex
 	admins   map[string]*fakeAdminRecord
 	sessions map[string]adminentity.SessionActor
+	// lastLoginIP records the client address the handler passed to Authenticate.
+	lastLoginIP string
+	// loginRateLimited makes Authenticate answer as an exhausted limiter does.
+	loginRateLimited bool
 }
 
 func newFakeAdminUseCase() *fakeAdminUseCase {
@@ -85,9 +89,13 @@ func (f *fakeAdminUseCase) AddRealmAdmin(email, password string, realmIDs ...uui
 	return adm
 }
 
-func (f *fakeAdminUseCase) Authenticate(_ context.Context, email, password, _ string) (inbound.AdminLoginResult, error) {
+func (f *fakeAdminUseCase) Authenticate(_ context.Context, email, password, _, clientIP string) (inbound.AdminLoginResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lastLoginIP = clientIP
+	if f.loginRateLimited {
+		return inbound.AdminLoginResult{}, adminentity.ErrRateLimited
+	}
 	norm := strings.ToLower(strings.TrimSpace(email))
 	rec, ok := f.admins[norm]
 	if !ok || rec.password != password || !rec.admin.Enabled {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
@@ -309,5 +310,102 @@ func TestMFASSRFlowsAccountPortalThemeAndFriendlyFallbacks(t *testing.T) {
 	muxReq.ServeHTTP(wSetupConfirm, reqSetupConfirm)
 	if wSetupConfirm.Code != http.StatusOK || !strings.Contains(wSetupConfirm.Body.String(), "recovery-grid") {
 		t.Fatalf("expected recovery codes page on mfa/setup confirm, got %d", wSetupConfirm.Code)
+	}
+}
+
+func TestMFAChallengeRateLimitEndsTheChallenge(t *testing.T) {
+	env := newTestEnv(true)
+	rl := env.realm
+	h, err := NewHandler(Deps{
+		Auth:         env,
+		Identity:     env,
+		Realms:       mapRealmReader{rl.Slug: rl},
+		MFA:          env,
+		MFACookieKey: []byte("0123456789abcdef0123456789abcdef"),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	userID := uuid.New()
+	env.mfaRateLimited = true
+	issue := httptest.NewRecorder()
+	h.issueMFAChallengeCookie(issue, rl, userID, mfaPurposeVerify, "")
+	challenge := issue.Result().Cookies()[0]
+
+	form := url.Values{"_csrf": {"csrf-token-with-at-least-32-characters"}, "code": {"123456"}}
+	req := httptest.NewRequest(http.MethodPost, "/realms/acme/mfa", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(challenge)
+	req.AddCookie(&http.Cookie{Name: sessioncookie.AuthCSRFCookieName, Value: "csrf-token-with-at-least-32-characters"})
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 once the MFA attempt budget is spent, got %d", w.Code)
+	}
+	cleared := false
+	for _, c := range w.Result().Cookies() {
+		if c.Name == sessioncookie.MFAChallengeCookieName && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatal("expected the MFA challenge cookie to be cleared, forcing a new password sign-in")
+	}
+}
+
+func TestAccountMFADeviceChangeRequiresCurrentPassword(t *testing.T) {
+	env := newTestEnv(true)
+	rl := env.realm
+	h, err := NewHandler(Deps{
+		Auth:         env,
+		Identity:     env,
+		Realms:       mapRealmReader{rl.Slug: rl},
+		MFA:          env,
+		MFACookieKey: []byte("0123456789abcdef0123456789abcdef"),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	reg := env.seedUserSession(t, rl, map[string]any{"name": "Dora", "email": "dora@example.com"}, "dora-strong-password-15")
+	env.mu.Lock()
+	env.mfaEnabled[reg.User.ID] = true
+	env.mfaSecrets[reg.User.ID] = "JBSWY3DPEHPK3PXP"
+	env.mu.Unlock()
+
+	enroll := func(password string) *httptest.ResponseRecorder {
+		form := url.Values{"_csrf": {reg.RawCSRFToken}}
+		if password != "" {
+			form.Set("current_password", password)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/realms/acme/account/mfa/enroll", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: reg.RawSessionToken})
+		req.AddCookie(&http.Cookie{Name: sessioncookie.AuthCSRFCookieName, Value: reg.RawCSRFToken})
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	pending := func() bool {
+		env.mu.Lock()
+		defer env.mu.Unlock()
+		_, ok := env.mfaPending[reg.User.ID]
+		return ok
+	}
+
+	if w := enroll(""); w.Code == http.StatusSeeOther || pending() {
+		t.Fatalf("a session alone must not start a device change while MFA is active (status %d)", w.Code)
+	}
+	if w := enroll("wrong-password-123456"); w.Code == http.StatusSeeOther || pending() {
+		t.Fatalf("a wrong password must not start a device change (status %d)", w.Code)
+	}
+	if w := enroll("dora-strong-password-15"); w.Code != http.StatusSeeOther || !pending() {
+		t.Fatalf("the current password must start the device change, got %d pending=%v", w.Code, pending())
 	}
 }

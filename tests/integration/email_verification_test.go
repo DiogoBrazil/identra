@@ -81,7 +81,8 @@ func TestPostgreSQL19EmailVerificationLinks(t *testing.T) {
 		t.Fatalf("administrator-verified user must be stored verified: %v", err)
 	}
 
-	hashOf := func(raw string) []byte { h := sha256.Sum256([]byte(raw)); return h[:] }
+	// token_hash is unique across the database, so salt with the realm to keep reruns independent.
+	hashOf := func(raw string) []byte { h := sha256.Sum256([]byte(rl.ID.String() + raw)); return h[:] }
 	expires := time.Now().Add(time.Hour)
 	if err := tokens.IssueVerificationToken(ctx, rl.ID, user.ID, "nova@example.test", hashOf("first"), expires); err != nil {
 		t.Fatal(err)

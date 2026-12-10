@@ -34,7 +34,9 @@ type Service struct {
 	totp   outbound.TOTPProvider
 	tx     outbound.TxManager
 	audit  inbound.AuditUseCase
-	now    func() time.Time
+	// limiter caps sign-in attempts per client IP and per administrator e-mail.
+	limiter outbound.AuthRateLimiter
+	now     func() time.Time
 }
 
 // NewService creates an admin Service with explicit dependencies.
@@ -45,15 +47,17 @@ func NewService(
 	totp outbound.TOTPProvider,
 	tx outbound.TxManager,
 	audit inbound.AuditUseCase,
+	limiter outbound.AuthRateLimiter,
 ) *Service {
 	return &Service{
-		repo:   repo,
-		hasher: hasher,
-		cipher: cipher,
-		totp:   totp,
-		tx:     tx,
-		audit:  audit,
-		now:    func() time.Time { return time.Now().UTC() },
+		repo:    repo,
+		hasher:  hasher,
+		cipher:  cipher,
+		totp:    totp,
+		tx:      tx,
+		audit:   audit,
+		limiter: limiter,
+		now:     func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -121,7 +125,13 @@ func (s *Service) BootstrapGlobalAdmin(ctx context.Context, email, password stri
 	return created, err
 }
 
-func (s *Service) Authenticate(ctx context.Context, email, password, totpCode string) (inbound.AdminLoginResult, error) {
+func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, clientIP string) (inbound.AdminLoginResult, error) {
+	// Administrators are global, so the budget is keyed by the nil realm. Every attempt counts,
+	// including the second step that carries the TOTP code.
+	if s.limiter != nil && !s.limiter.AllowAttempt(uuid.Nil, clientIP, "admin:"+strings.ToLower(strings.TrimSpace(email))) {
+		s.recordAuthFailure(ctx, nil, strings.ToLower(strings.TrimSpace(email)), "rate_limited")
+		return inbound.AdminLoginResult{}, adminentity.ErrRateLimited
+	}
 	normalizedEmail, err := normalizeAdminEmail(email)
 	if err != nil {
 		s.hasher.VerifyDummy(ctx, password)

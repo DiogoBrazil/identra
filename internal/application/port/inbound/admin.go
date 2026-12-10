@@ -24,7 +24,7 @@ type ServerInfo struct {
 // AdminUseCase defines administrative authentication, session, bootstrap, and authorization operations.
 type AdminUseCase interface {
 	BootstrapGlobalAdmin(ctx context.Context, email, password string) (adminentity.Administrator, error)
-	Authenticate(ctx context.Context, email, password, totpCode string) (AdminLoginResult, error)
+	Authenticate(ctx context.Context, email, password, totpCode, clientIP string) (AdminLoginResult, error)
 	ValidateSession(ctx context.Context, rawToken string) (adminentity.SessionActor, error)
 	VerifyCSRF(actor adminentity.SessionActor, presentedToken string) bool
 	Logout(ctx context.Context, actor adminentity.SessionActor) error

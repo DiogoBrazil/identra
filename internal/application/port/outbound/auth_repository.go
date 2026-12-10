@@ -25,9 +25,17 @@ type AuthRepository interface {
 
 // MFARepository defines realm-isolated persistence for TOTP credentials and recovery codes.
 type MFARepository interface {
+	// SavePendingTOTP stores a candidate secret. An already active factor is left untouched and keeps
+	// authenticating until the candidate is confirmed.
 	SavePendingTOTP(ctx context.Context, realmID, userID uuid.UUID, secretEncB64 string) error
+	// GetTOTPForUpdate locks the active factor and passes its secret to fn.
 	GetTOTPForUpdate(ctx context.Context, realmID, userID uuid.UUID, fn func(secretEncB64 string, meta authentity.TOTPMetadata) (newMeta *authentity.TOTPMetadata, err error)) error
-	ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, meta authentity.TOTPMetadata, codeHashes []string) error
+	// GetPendingTOTPForUpdate locks the credential and passes the candidate secret awaiting confirmation
+	// to fn, or returns ErrMFANotConfigured when there is none.
+	GetPendingTOTPForUpdate(ctx context.Context, realmID, userID uuid.UUID, fn func(secretEncB64 string) error) error
+	// ActivateTOTPAndSaveRecoveryCodes promotes confirmedSecretEncB64 to the active factor, provided it is
+	// still the pending candidate, and replaces the recovery codes.
+	ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, realmID, userID uuid.UUID, confirmedSecretEncB64 string, meta authentity.TOTPMetadata, codeHashes []string) error
 	ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, codeHash string) error
 	GetTOTPStatus(ctx context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error)
 	GetPendingTOTPSecret(ctx context.Context, realmID, userID uuid.UUID) (string, error)

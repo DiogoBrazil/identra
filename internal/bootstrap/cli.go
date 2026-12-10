@@ -84,7 +84,7 @@ func RunBootstrapAdmin(args []string) error {
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{}, 0)
 	totpProvider := cryptoadapter.NewOTPProvider()
 	auditUC := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	adminUC := adminusecase.NewService(postgres.NewAdminRepository(pool), hasher, cipher, totpProvider, txManager, auditUC)
+	adminUC := adminusecase.NewService(postgres.NewAdminRepository(pool), hasher, cipher, totpProvider, txManager, auditUC, nil)
 
 	created, err := adminUC.BootstrapGlobalAdmin(ctx, *email, password)
 	if err != nil {

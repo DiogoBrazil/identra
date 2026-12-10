@@ -73,7 +73,9 @@ type testEnv struct {
 	mfaPending  map[uuid.UUID]string
 	mfaCodes    map[uuid.UUID][]string
 	mfaLastStep map[uuid.UUID]int64
-	now         func() time.Time
+	// mfaRateLimited makes every code attempt fail as the real per-user limiter does once exhausted.
+	mfaRateLimited bool
+	now            func() time.Time
 
 	// Verification state
 	verifyCanSend bool
@@ -567,6 +569,9 @@ func (e *testEnv) ConfirmTOTP(_ context.Context, _ realmentity.Realm, userID uui
 func (e *testEnv) VerifyTOTP(_ context.Context, _, userID uuid.UUID, code string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.mfaRateLimited {
+		return authentity.ErrRateLimited
+	}
 	secret, ok := e.mfaSecrets[userID]
 	if !ok || !e.mfaEnabled[userID] {
 		return authentity.ErrMFANotConfigured

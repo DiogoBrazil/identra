@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
@@ -162,7 +164,7 @@ func TestAdminRealmDisableReactivateAndSafeDeletion(t *testing.T) {
 	_, adminUC, realmUC, mux := setupAdminHandlerTest(t)
 
 	_, _ = adminUC.BootstrapGlobalAdmin(ctx, "global@example.com", "global-admin-strong-password-1")
-	loginRes, _ := adminUC.Authenticate(ctx, "global@example.com", "global-admin-strong-password-1", "")
+	loginRes, _ := adminUC.Authenticate(ctx, "global@example.com", "global-admin-strong-password-1", "", "")
 	cookie := &http.Cookie{Name: sessioncookie.AdminSessionCookieName, Value: loginRes.RawSessionToken}
 
 	rl, err := realmUC.Create(ctx, &loginRes.Actor.AdminID, inbound.CreateRealmParams{Slug: "del-realm", DisplayName: "Delete Realm"})
@@ -235,7 +237,7 @@ func TestAdminRealmDisableReactivateAndSafeDeletion(t *testing.T) {
 
 	// 6. Realm admin forbidden from deleting realm -> 403
 	adminUC.AddRealmAdmin("ra-del@example.com", "realm-admin-strong-password-1", rl.ID)
-	raLogin, _ := adminUC.Authenticate(ctx, "ra-del@example.com", "realm-admin-strong-password-1", "")
+	raLogin, _ := adminUC.Authenticate(ctx, "ra-del@example.com", "realm-admin-strong-password-1", "", "")
 	raCookie := &http.Cookie{Name: sessioncookie.AdminSessionCookieName, Value: raLogin.RawSessionToken}
 
 	recForbidden := doReq(http.MethodDelete, "/api/v1/admin/realms/"+rl.ID.String(), "", raCookie, raLogin.RawCSRFToken, `"4"`)
@@ -256,5 +258,35 @@ func TestAdminRealmDisableReactivateAndSafeDeletion(t *testing.T) {
 	recGet := doReq(http.MethodGet, "/api/v1/admin/realms/"+rl.ID.String(), "", cookie, "", "")
 	if recGet.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after realm deletion, got %d", recGet.Code)
+	}
+}
+
+func TestAdminLoginRateLimitAnswers429WithTheRealClientIP(t *testing.T) {
+	adminUC := newFakeAdminUseCase()
+	handler := NewHandler(Deps{
+		Admin:          adminUC,
+		Realm:          newFakeRealmUseCase(),
+		Audit:          newFakeAuditUseCase(),
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+	})
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	login := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/login", bytes.NewBufferString(`{"email":"a@example.com","password":"x"}`))
+		req.RemoteAddr = "10.0.0.2:443"
+		req.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.50")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	login()
+	if adminUC.lastLoginIP != "203.0.113.50" {
+		t.Fatalf("expected the proxy-appended client IP, got %q", adminUC.lastLoginIP)
+	}
+	adminUC.loginRateLimited = true
+	rec := login()
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "rate_limited") {
+		t.Fatalf("expected 429 rate_limited, got %d %s", rec.Code, rec.Body.String())
 	}
 }

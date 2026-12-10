@@ -30,7 +30,7 @@ func TestAdminIdentitySchemaAndUserEndpoints(t *testing.T) {
 	handler.RegisterRoutes(mux)
 
 	_, _ = adminUC.BootstrapGlobalAdmin(ctx, "global@example.com", "global-admin-strong-password-1")
-	loginRes, err := adminUC.Authenticate(ctx, "global@example.com", "global-admin-strong-password-1", "")
+	loginRes, err := adminUC.Authenticate(ctx, "global@example.com", "global-admin-strong-password-1", "", "")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestAdminIdentitySchemaAndUserEndpoints(t *testing.T) {
 
 	// 6. Realm Admin of Realm A gets 403 on Realm B users endpoint
 	adminUC.AddRealmAdmin("ra-id@example.com", "realm-admin-strong-password-1", realmA.ID)
-	raLogin, _ := adminUC.Authenticate(ctx, "ra-id@example.com", "realm-admin-strong-password-1", "")
+	raLogin, _ := adminUC.Authenticate(ctx, "ra-id@example.com", "realm-admin-strong-password-1", "", "")
 	raCookie := &http.Cookie{Name: sessioncookie.AdminSessionCookieName, Value: raLogin.RawSessionToken}
 
 	recCross := doReq(http.MethodGet, "/api/v1/admin/realms/"+realmB.ID.String()+"/users", "", raCookie, "", "")

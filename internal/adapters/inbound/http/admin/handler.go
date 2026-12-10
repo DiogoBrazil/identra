@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -42,35 +44,39 @@ type Deps struct {
 	Verification inbound.VerificationUseCase
 	ServerInfo   inbound.ServerInfo
 	CookieSecure bool
+	// TrustedProxies lists the reverse proxies whose forwarding headers are believed.
+	TrustedProxies []netip.Prefix
 }
 
 // Handler exposes the versioned administrative REST API under /api/v1/admin.
 type Handler struct {
-	adminSvc     inbound.AdminUseCase
-	realmSvc     inbound.RealmUseCase
-	identitySvc  inbound.IdentityUseCase
-	clientSvc    inbound.ClientUseCase
-	auditSvc     inbound.AuditUseCase
-	keySvc       inbound.KeyUseCase
-	authSvc      inbound.AuthUseCase
-	verifySvc    inbound.VerificationUseCase
-	serverInfo   inbound.ServerInfo
-	cookieSecure bool
+	adminSvc       inbound.AdminUseCase
+	realmSvc       inbound.RealmUseCase
+	identitySvc    inbound.IdentityUseCase
+	clientSvc      inbound.ClientUseCase
+	auditSvc       inbound.AuditUseCase
+	keySvc         inbound.KeyUseCase
+	trustedProxies []netip.Prefix
+	authSvc        inbound.AuthUseCase
+	verifySvc      inbound.VerificationUseCase
+	serverInfo     inbound.ServerInfo
+	cookieSecure   bool
 }
 
 // NewHandler constructs the admin API HTTP handler with explicit dependencies.
 func NewHandler(deps Deps) *Handler {
 	return &Handler{
-		adminSvc:     deps.Admin,
-		realmSvc:     deps.Realm,
-		identitySvc:  deps.Identity,
-		clientSvc:    deps.Client,
-		auditSvc:     deps.Audit,
-		keySvc:       deps.Key,
-		authSvc:      deps.Auth,
-		verifySvc:    deps.Verification,
-		serverInfo:   deps.ServerInfo,
-		cookieSecure: deps.CookieSecure,
+		adminSvc:       deps.Admin,
+		realmSvc:       deps.Realm,
+		identitySvc:    deps.Identity,
+		clientSvc:      deps.Client,
+		auditSvc:       deps.Audit,
+		keySvc:         deps.Key,
+		authSvc:        deps.Auth,
+		verifySvc:      deps.Verification,
+		serverInfo:     deps.ServerInfo,
+		cookieSecure:   deps.CookieSecure,
+		trustedProxies: deps.TrustedProxies,
 	}
 }
 
@@ -135,9 +141,12 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.adminSvc.Authenticate(r.Context(), req.Email, req.Password, req.TOTPCode)
+	res, err := h.adminSvc.Authenticate(r.Context(), req.Email, req.Password, req.TOTPCode, clientip.From(r, h.trustedProxies))
 	if err != nil {
 		switch {
+		case errors.Is(err, adminentity.ErrRateLimited):
+			w.Header().Set("Retry-After", "300")
+			writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many sign-in attempts; try again later")
 		case errors.Is(err, adminentity.ErrMFARequired):
 			writeProblem(w, r, http.StatusUnauthorized, "mfa_required", "TOTP verification code required")
 		case errors.Is(err, adminentity.ErrInvalidMFACode), errors.Is(err, adminentity.ErrInvalidCredentials):

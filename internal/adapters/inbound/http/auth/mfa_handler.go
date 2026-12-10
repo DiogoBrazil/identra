@@ -228,6 +228,12 @@ func (h *Handler) handleMFAChallengeSubmit(w http.ResponseWriter, r *http.Reques
 	} else {
 		err = h.mfaSvc.ConsumeRecoveryCode(r.Context(), rl.ID, st.UserID, code)
 	}
+	if errors.Is(err, authentity.ErrRateLimited) {
+		// The attempt budget is spent: end this challenge so the next try costs a new password sign-in.
+		h.clearMFAChallengeCookie(w, rl.Slug)
+		h.renderError(w, r, rl, msg, http.StatusTooManyRequests, msg.RateLimited)
+		return
+	}
 	if err != nil {
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.MFATitle, false, csrfToken)
@@ -346,6 +352,11 @@ func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
 
 	code := strings.TrimSpace(r.FormValue("code"))
 	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, st.UserID, code)
+	if errors.Is(err, authentity.ErrRateLimited) {
+		h.clearMFAChallengeCookie(w, rl.Slug)
+		h.renderError(w, r, rl, msg, http.StatusTooManyRequests, msg.RateLimited)
+		return
+	}
 	if err != nil {
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 		accountName := h.accountNameForMFA(r.Context(), rl, st.UserID)
@@ -394,6 +405,20 @@ func (h *Handler) handleAccountMFAEnroll(w http.ResponseWriter, r *http.Request)
 	if h.mfaSvc == nil {
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
 		return
+	}
+	// Changing the device of an active factor is as sensitive as disabling it: prove the password.
+	if st, err := h.mfaSvc.Status(r.Context(), rl.ID, user.ID); err != nil {
+		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
+		return
+	} else if st.Enabled {
+		if err := r.ParseForm(); err != nil {
+			h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidForm, "", nil)
+			return
+		}
+		if err := h.authSvc.VerifyCurrentPassword(r.Context(), rl, user.ID, r.FormValue("current_password")); err != nil {
+			h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidCredentials, "", nil)
+			return
+		}
 	}
 	accountName := h.accountNameForMFA(r.Context(), rl, user.ID)
 	if _, err := h.mfaSvc.EnrollTOTP(r.Context(), rl, user.ID, accountName); err != nil {
@@ -445,6 +470,10 @@ func (h *Handler) handleAccountMFAConfirm(w http.ResponseWriter, r *http.Request
 		return
 	}
 	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, user.ID, strings.TrimSpace(r.FormValue("code")))
+	if errors.Is(err, authentity.ErrRateLimited) {
+		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.RateLimited, "", nil)
+		return
+	}
 	if err != nil {
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.MFAInvalidCode, "", nil)
 		return

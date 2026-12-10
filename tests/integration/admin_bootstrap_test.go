@@ -75,7 +75,7 @@ func TestPostgreSQL19SingleAdministratorBootstrap(t *testing.T) {
 	}()
 	txManager := postgres.NewTxManager(workers)
 	events := auditusecase.NewService(postgres.NewAuditRepository(workers))
-	service := adminusecase.NewService(postgres.NewAdminRepository(workers), cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{}, 2), nil, nil, txManager, events)
+	service := adminusecase.NewService(postgres.NewAdminRepository(workers), cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{}, 2), nil, nil, txManager, events, nil)
 	type result struct {
 		admin adminentity.Administrator
 		err   error

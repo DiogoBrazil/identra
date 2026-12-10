@@ -27,7 +27,7 @@ func TestAdminAuditEndpointsAuthorizationAndFilters(t *testing.T) {
 	handler.RegisterRoutes(mux)
 
 	_, _ = adminUC.BootstrapGlobalAdmin(ctx, "global-audit@example.com", "global-admin-strong-password-1")
-	globalLogin, _ := adminUC.Authenticate(ctx, "global-audit@example.com", "global-admin-strong-password-1", "")
+	globalLogin, _ := adminUC.Authenticate(ctx, "global-audit@example.com", "global-admin-strong-password-1", "", "")
 	globalCookie := &http.Cookie{Name: sessioncookie.AdminSessionCookieName, Value: globalLogin.RawSessionToken}
 
 	realmA, _ := realmUC.Create(ctx, &globalLogin.Actor.AdminID, inbound.CreateRealmParams{Slug: "audit-a", DisplayName: "Audit A"})
@@ -35,7 +35,7 @@ func TestAdminAuditEndpointsAuthorizationAndFilters(t *testing.T) {
 
 	// Create a realm_admin scoped only to realmA
 	adminUC.AddRealmAdmin("ra-audit@example.com", "realm-admin-strong-password-1", realmA.ID)
-	raLogin, _ := adminUC.Authenticate(ctx, "ra-audit@example.com", "realm-admin-strong-password-1", "")
+	raLogin, _ := adminUC.Authenticate(ctx, "ra-audit@example.com", "realm-admin-strong-password-1", "", "")
 	raCookie := &http.Cookie{Name: sessioncookie.AdminSessionCookieName, Value: raLogin.RawSessionToken}
 
 	_ = auditUC.Record(ctx, auditentity.Event{

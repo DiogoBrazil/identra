@@ -67,6 +67,18 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "401":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          description: >-
+            Too many sign-in attempts (`rate_limited`) for this client IP or administrator e-mail.
+            Both the password step and the TOTP step count. Retry after the `Retry-After` delay.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
 
   /auth/logout:
     post:

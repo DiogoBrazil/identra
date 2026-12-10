@@ -72,7 +72,7 @@ func codeExchangeHandler(provider *op.Provider, store TransactionalGrantStore, t
 			if err := store.MarkCodeConsumed(ctx, realm.ID, tokenReq.Code); err != nil {
 				return err
 			}
-			response, err = op.CreateTokenResponse(ctx, authReq, client, provider, true, tokenReq.Code, "")
+			response, err = createTokenResponse(ctx, authReq, client, provider, tokenReq.Code, "")
 			return err
 		})
 		if err != nil {
@@ -118,7 +118,7 @@ func refreshExchangeHandler(provider *op.Provider, store TransactionalGrantStore
 			if err := op.ValidateRefreshTokenScopes(tokenReq.Scopes, grant); err != nil {
 				return err
 			}
-			response, err = op.CreateTokenResponse(ctx, grant, client, provider, true, "", tokenReq.RefreshToken)
+			response, err = createTokenResponse(ctx, grant, client, provider, "", tokenReq.RefreshToken)
 			return err
 		})
 		if err != nil {

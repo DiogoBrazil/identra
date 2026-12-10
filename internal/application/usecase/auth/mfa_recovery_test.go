@@ -13,6 +13,7 @@ import (
 	"github.com/pquerna/otp/totp"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
@@ -21,6 +22,7 @@ import (
 type memMFARepo struct {
 	mu       sync.Mutex
 	secrets  map[string]string
+	pending  map[string]string
 	metas    map[string]authentity.TOTPMetadata
 	recovery map[string][]string
 }
@@ -28,6 +30,7 @@ type memMFARepo struct {
 func newMemMFARepo() *memMFARepo {
 	return &memMFARepo{
 		secrets:  make(map[string]string),
+		pending:  make(map[string]string),
 		metas:    make(map[string]authentity.TOTPMetadata),
 		recovery: make(map[string][]string),
 	}
@@ -41,9 +44,32 @@ func (m *memMFARepo) SavePendingTOTP(_ context.Context, realmID, userID uuid.UUI
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := keyRU(realmID, userID)
+	if m.metas[k].Enabled {
+		m.pending[k] = secretEncB64
+		return nil
+	}
 	m.secrets[k] = secretEncB64
 	m.metas[k] = authentity.TOTPMetadata{}
 	return nil
+}
+
+func (m *memMFARepo) candidateLocked(k string) (string, bool) {
+	if m.metas[k].Enabled {
+		sec, ok := m.pending[k]
+		return sec, ok
+	}
+	sec, ok := m.secrets[k]
+	return sec, ok
+}
+
+func (m *memMFARepo) GetPendingTOTPForUpdate(_ context.Context, realmID, userID uuid.UUID, fn func(string) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sec, ok := m.candidateLocked(keyRU(realmID, userID))
+	if !ok {
+		return authentity.ErrMFANotConfigured
+	}
+	return fn(sec)
 }
 
 func (m *memMFARepo) GetTOTPForUpdate(_ context.Context, realmID, userID uuid.UUID, fn func(string, authentity.TOTPMetadata) (*authentity.TOTPMetadata, error)) error {
@@ -64,10 +90,15 @@ func (m *memMFARepo) GetTOTPForUpdate(_ context.Context, realmID, userID uuid.UU
 	return nil
 }
 
-func (m *memMFARepo) ActivateTOTPAndSaveRecoveryCodes(_ context.Context, realmID, userID uuid.UUID, meta authentity.TOTPMetadata, codeHashes []string) error {
+func (m *memMFARepo) ActivateTOTPAndSaveRecoveryCodes(_ context.Context, realmID, userID uuid.UUID, confirmed string, meta authentity.TOTPMetadata, codeHashes []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := keyRU(realmID, userID)
+	if sec, ok := m.candidateLocked(k); !ok || sec != confirmed {
+		return authentity.ErrMFANotConfigured
+	}
+	m.secrets[k] = confirmed
+	delete(m.pending, k)
 	m.metas[k] = meta
 	m.recovery[k] = slices.Clone(codeHashes)
 	return nil
@@ -95,9 +126,10 @@ func (m *memMFARepo) GetTOTPStatus(_ context.Context, realmID, userID uuid.UUID)
 		return authentity.TOTPStatus{}, nil
 	}
 	meta := m.metas[k]
+	_, rotating := m.pending[k]
 	return authentity.TOTPStatus{
 		Enabled:                meta.Enabled,
-		Pending:                !meta.Enabled,
+		Pending:                !meta.Enabled || rotating,
 		RemainingRecoveryCodes: len(m.recovery[k]),
 	}, nil
 }
@@ -106,8 +138,8 @@ func (m *memMFARepo) GetPendingTOTPSecret(_ context.Context, realmID, userID uui
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := keyRU(realmID, userID)
-	sec, ok := m.secrets[k]
-	if !ok || m.metas[k].Enabled {
+	sec, ok := m.candidateLocked(k)
+	if !ok {
 		return "", authentity.ErrMFANotConfigured
 	}
 	return sec, nil
@@ -118,6 +150,7 @@ func (m *memMFARepo) DisableTOTP(_ context.Context, realmID, userID uuid.UUID) e
 	defer m.mu.Unlock()
 	k := keyRU(realmID, userID)
 	delete(m.secrets, k)
+	delete(m.pending, k)
 	delete(m.metas, k)
 	delete(m.recovery, k)
 	return nil
@@ -214,7 +247,7 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	auditSvc := auditusecase.NewService(&fakes.AuditRepository{})
 
 	mfaRepo := newMemMFARepo()
-	mfaSvc := NewMFAService(mfaRepo, cipher, totpProvider, nil, auditSvc)
+	mfaSvc := NewMFAService(mfaRepo, cipher, totpProvider, nil, auditSvc, nil)
 	fixedNow := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
 	mfaSvc.now = func() time.Time { return fixedNow }
 
@@ -305,5 +338,40 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	}
 	if _, err := authSvc.AuthenticatePassword(ctx, rl, "mfa@example.com", "brand-new-strong-password-15", "10.0.0.2", "ua"); err != nil {
 		t.Fatalf("expected login with the new password, got %v", err)
+	}
+}
+
+func TestMFAVerificationAttemptsAreRateLimitedPerUser(t *testing.T) {
+	ctx := context.Background()
+	authSvc, _, _, _, rl := setupAuthTestService(t, true)
+	cipher, _ := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	totpProvider := cryptoadapter.NewOTPProvider()
+	limiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{MaxAttempts: 5, Window: 5 * time.Minute})
+	mfaSvc := NewMFAService(newMemMFARepo(), cipher, totpProvider, nil, nil, limiter)
+	fixedNow := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+	mfaSvc.now = func() time.Time { return fixedNow }
+
+	reg := seedUserSession(t, authSvc, rl, map[string]any{"name": "Brute", "email": "brute@example.com"}, "brute-strong-password-15")
+	enrollment, err := mfaSvc.EnrollTOTP(ctx, rl, reg.User.ID, "brute@example.com")
+	if err != nil {
+		t.Fatalf("EnrollTOTP: %v", err)
+	}
+	code, _ := totp.GenerateCode(enrollment.Secret, fixedNow)
+	if _, err := mfaSvc.ConfirmTOTP(ctx, rl, reg.User.ID, code); err != nil {
+		t.Fatalf("ConfirmTOTP: %v", err)
+	}
+
+	fixedNow = fixedNow.Add(30 * time.Second)
+	for i := 0; i < 4; i++ {
+		if err := mfaSvc.VerifyTOTP(ctx, rl.ID, reg.User.ID, "000000"); !errors.Is(err, authentity.ErrInvalidMFACode) {
+			t.Fatalf("attempt %d: expected ErrInvalidMFACode, got %v", i+1, err)
+		}
+	}
+	valid, _ := totp.GenerateCode(enrollment.Secret, fixedNow)
+	if err := mfaSvc.VerifyTOTP(ctx, rl.ID, reg.User.ID, valid); !errors.Is(err, authentity.ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited after the attempt budget is spent, got %v", err)
+	}
+	if err := mfaSvc.ConsumeRecoveryCode(ctx, rl.ID, reg.User.ID, "AAAA-BBBB-CCCC"); !errors.Is(err, authentity.ErrRateLimited) {
+		t.Fatalf("expected recovery codes to share the per-user budget, got %v", err)
 	}
 }
