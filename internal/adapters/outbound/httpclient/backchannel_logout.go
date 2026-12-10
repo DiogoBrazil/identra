@@ -98,6 +98,11 @@ var blockedPrefixes = []netip.Prefix{
 }
 
 func isBlockedAddr(addr netip.Addr) bool {
+	// A zoned address (fe80::1%eth0) never matches netip.Prefix.Contains, which would let it slip past
+	// blockedPrefixes; a scoped address is never a public endpoint, so refuse it outright.
+	if addr.Zone() != "" {
+		return true
+	}
 	if addr.Is4In6() {
 		addr = addr.Unmap()
 	}

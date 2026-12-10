@@ -49,6 +49,7 @@ func TestBlockedAddressesCoverNonPublicRanges(t *testing.T) {
 		"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "0.0.0.0",
 		"100.64.0.1", "0.1.2.3", "192.0.0.8", "198.18.0.1", "198.19.255.255", "240.0.0.1", "255.255.255.255",
 		"::1", "fc00::1", "fe80::1", "64:ff9b::a9fe:a9fe", "2001:db8::1", "::ffff:127.0.0.1",
+		"64:ff9b::a9fe:a9fe%eth0", "2606:4700::1111%eth0", // zones defeat netip.Prefix.Contains
 	}
 	for _, s := range blocked {
 		if !isBlockedAddr(netip.MustParseAddr(s)) {
