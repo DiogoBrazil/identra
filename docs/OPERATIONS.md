@@ -52,6 +52,10 @@ identra bootstrap-admin --email security-admin@example.com --password-file /run/
 
 The command refuses to run once any global administrator already exists.
 
+### Administrator MFA
+
+Each administrator enables TOTP in the console under *Segurança da conta* (current password, then a code from the new authenticator); the same screen changes the device or disables TOTP (password and a current code). Sign-in then asks for the code, and a code is accepted once. Sign-in attempts are limited to 20 per 5 minutes per client IP and 10 per 5 minutes per e-mail (each MFA sign-in spends two: password step and code step); the API answers `429 rate_limited`.
+
 ## 4. Realm Signing Key Rotation
 
 Each realm signs ID tokens, access tokens, and back-channel logout tokens using its own `ES256` keys stored envelope-encrypted in `signing_keys`:
@@ -101,15 +105,36 @@ Every realm with an e-mail attribute (realm settings → *E-mail e recuperação
 
 - **Self-registration** needs the e-mail attribute and SMTP. The form no longer asks for a password: Identra e-mails a link where the user chooses and confirms the password, which also verifies the e-mail. No session is opened before that.
 - **Created by an administrator**: the *E-mail verificado* switch creates the user already verified. Otherwise Identra e-mails a link (choose a password, or only confirm when the administrator set one) and the user list offers *Reenviar e-mail de confirmação*. Without SMTP the user is created but can sign in only after an administrator marks the e-mail verified.
-- **Changing the address** (administrator or account page) clears the verification and sends a link to the new address. Completing a password reset also verifies the e-mail.
+- **Changing the address** (administrator or account page) clears the verification and sends a link to the new address. Completing a password reset also verifies the e-mail, but only when the reset link was mailed to the address the account has now.
 - Links are single use, expire after 24 hours, are bound to the address they were sent to and retire any earlier link. Opening a link never consumes it (mail scanners prefetch URLs): confirmation always takes a form submission.
 - Users that existed before migration `00009` are marked verified. The `email_verified` claim is released with `email`.
 
 ## 7. Sessions, Logout and Token Revocation
 
-- `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
+- `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. Without `id_token_hint`, a `GET` redirects to `/realms/{slug}/logout/confirm` and the session ends only when that page's same-origin form is posted; RPs should always send `id_token_hint`. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
 - Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same.
 - JWT access tokens validated locally by resource servers remain valid until they expire (60–900 s, per client). Use introspection or `access_token_format: "opaque"` for immediate revocation.
+
+### Cross-origin calls (CORS)
+
+Browser apps calling `/token`, `/userinfo`, `/revoke` or `/introspect` directly must list their origin (`https://app.example`, no path) in the client's *allowed origins*. Changes take effect within 30 seconds. Discovery and JWKS answer every origin. Credentials (cookies) are never allowed cross-origin.
+
+### Data retention
+
+A janitor runs at startup and every 15 minutes, deleting in batches of 1000 rows per transaction:
+
+| Data | Removed after |
+|---|---|
+| Authorization requests and codes | 1 h past expiry |
+| Access token records | 1 h past expiry or revocation |
+| Refresh tokens | 7 days past expiry or revocation (rotated tokens are kept until they expire, for reuse detection) |
+| Refresh token families | once no refresh or access token references them |
+| SSO sessions (with their client sessions) | 7 days past expiry, idle expiry or revocation |
+| Action tokens (reset, verification) | 1 day past expiry or use |
+| Admin sessions | 1 day past expiry or revocation |
+| Delivered or failed e-mail jobs | 7 days |
+
+Migration `00013` creates the supporting indexes with plain `CREATE INDEX`, which locks those tables while it builds; on a large existing database, create them `CONCURRENTLY` beforehand with the same names.
 
 ## 8. Observability & Health Checks
 

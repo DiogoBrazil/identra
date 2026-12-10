@@ -28,7 +28,17 @@ All notable changes to this project will be documented in this file.
   - User sessions view.
 - `show_on_registration` attribute flag. Required attributes are always shown on registration.
 
+- Administrator TOTP: enroll, change device and disable from the console (*Segurança da conta*) and `GET /api/v1/admin/auth/mfa`, `GET …/mfa/qr`, `POST …/mfa/{enroll,confirm,disable}` (migration `00012`).
+- Logout confirmation page `/realms/{slug}/logout/confirm` for end-session requests without `id_token_hint`.
+- Retention janitor removing expired grants, sessions, action tokens, admin sessions and finished e-mail jobs every 15 minutes (migration `00013`).
+
 ### Changed
+- JWT access tokens follow RFC 9068: header `typ: at+jwt` and a `scope` claim. ID tokens are issued with `aud = [client_id]` only.
+- Introspection answers only the issuing client or a confidential client listed in the token's audiences; others get `active: false`.
+- CORS on protocol endpoints admits only origins listed in `allowed_origins` of the realm's active clients, without credentials. Discovery and JWKS stay open.
+- `GET /logout` without `id_token_hint` redirects to the confirmation page instead of ending the session.
+- Changing the TOTP device on the account page requires the current password; the active factor keeps working until the new one is confirmed (migration `00011`).
+- Back-Channel Logout tokens carry `exp` (2 minutes) and `typ: logout+jwt`.
 - Self-registration requires an e-mail attribute and SMTP delivery.
 - RP-Initiated Logout ends only the SSO session identified by the `id_token_hint` `sid` or the browser cookie. It revokes that session's tokens across all clients and clears the cookie.
 - ID tokens include `sid`.
@@ -38,6 +48,13 @@ All notable changes to this project will be documented in this file.
 - Publishing a user schema is refused when it would rename an attribute, remove its last login identifier, or remove, make sensitive or retype an attribute referenced by claims or recovery settings.
 
 ### Fixed
+- Security: TOTP and recovery codes are limited to 5 attempts per 5 minutes per user; exceeding it ends the MFA challenge.
+- Security: administrator sign-in is rate limited per IP and e-mail (`429 rate_limited`) and refuses a replayed TOTP code.
+- Security: the account rate limit normalizes the identifier like the lookup does, so case and Unicode variants share one budget.
+- Security: the client IP is taken from the right of `X-Forwarded-For`, skipping trusted proxies, so a client cannot forge it.
+- Security: completing a password reset verifies the e-mail only if the link was mailed to the current address.
+- Security: forgot-password answers before the account lookup, so response time does not reveal which accounts exist.
+- Security: SSRF protection also blocks CGNAT, reserved, benchmarking and NAT64 ranges.
 - The notification worker could not claim or complete realm-scoped jobs under row-level security, so realm e-mails (password reset) stayed pending (migration `00010`).
 
 ## [1.0.0] - 2026-12-06

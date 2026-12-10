@@ -28,8 +28,13 @@ We aim to acknowledge reports within 48 hours and provide an initial remediation
   - Refresh Token Rotation with atomic locking and family revocation upon token reuse; refresh tokens never outlive their SSO session.
   - Logout, password change/reset and "end all sessions" revoke sessions, refresh tokens and issued access tokens in one transaction. JWT access tokens validated locally remain valid until expiry (≤ 15 min); use introspection or opaque access tokens where immediate revocation matters.
   - Sensitive schema attributes are never released as token claims; claim mappings are validated against the published schema and protocol-reserved claim names.
-  - Password reset responses do not reveal whether an account exists; reset tokens are single use and expire in 15 minutes.
-  - Anti-SSRF outbound HTTP dialer & host validator blocking loopback, RFC 1918/ULA private ranges, link-local/cloud metadata (`169.254.169.254`), multicast, and redirects on Back-Channel Logout and SMTP delivery.
+  - Password reset responses do not reveal whether an account exists, neither by content nor by timing (the account work runs after the response); reset tokens are single use, expire in 15 minutes and verify only the address they were mailed to.
+  - JWT access tokens follow RFC 9068 (`typ: at+jwt`, `scope`); ID tokens are addressed to their client only, so a resource server checking `aud` refuses them. Introspection answers only the issuing client or a confidential client in the token's audience.
+  - Sign-in attempts are rate limited per IP and per normalized identifier, administrator sign-in included; TOTP and recovery codes allow 5 attempts per 5 minutes per account and replayed TOTP codes are refused for users and administrators.
+  - Changing or disabling a TOTP factor requires the current password; a new factor stays pending while the active one keeps working.
+  - Logout without `id_token_hint` requires a same-origin confirmation, so a cross-site link cannot end the SSO session.
+  - CORS on protocol endpoints admits only the `allowed_origins` of the realm's active clients and never credentials; discovery and JWKS stay public.
+  - Anti-SSRF outbound HTTP dialer & host validator blocking loopback, RFC 1918/ULA private ranges, CGNAT, link-local/cloud metadata (`169.254.169.254`), multicast, reserved and benchmarking ranges, NAT64 prefixes, and redirects on Back-Channel Logout and SMTP delivery. Logout tokens carry `typ: logout+jwt` and expire after 2 minutes.
   - Strict CSP (`default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`) with zero inline scripts/styles on embedded SSR and SPA UIs.
 
 ## Production Hardening Checklist
