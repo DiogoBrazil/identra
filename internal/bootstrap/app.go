@@ -230,6 +230,14 @@ func RunServe() error {
 		Lookup:        &realmLookupAdapter{uc: realmUC},
 		Repository:    oidcRepo,
 		Tx:            txManager,
+		// Generous per-IP budgets: they bound floods of client-authentication and token lookups
+		// without throttling a busy confidential client behind one address.
+		EndpointLimiter: ratelimit.NewMultiDimRateLimiter(
+			ratelimit.RateLimitRule{MaxAttempts: 600, Window: time.Minute},
+			ratelimit.RateLimitRule{MaxAttempts: 300, Window: time.Minute},
+			ratelimit.RateLimitRule{},
+		),
+		TrustedProxies: cfg.TrustedProxies,
 	})
 	if err != nil {
 		return err

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"golang.org/x/text/language"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
@@ -37,6 +39,26 @@ type ProviderConfig struct {
 	Lookup        outbound.RealmLookup
 	Repository    RealmRepository
 	Tx            outbound.TxManager
+	// EndpointLimiter, when set, caps requests per client IP to the back-channel endpoints that
+	// authenticate clients and look up tokens (/token, /introspect).
+	EndpointLimiter outbound.AuthRateLimiter
+	// TrustedProxies are the proxies whose X-Forwarded-For names the client IP.
+	TrustedProxies []netip.Prefix
+}
+
+// rateLimitedEndpoints are the paths the EndpointLimiter applies to.
+var rateLimitedEndpoints = map[string]bool{"/token": true, "/introspect": true}
+
+// writeRateLimited answers a throttled back-channel request in the OAuth 2.0 error format.
+func writeRateLimited(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "60")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error":             "temporarily_unavailable",
+		"error_description": "too many requests; retry later",
+	})
 }
 
 // NewMultiRealmHandler constructs a multi-realm OIDC handler backed by zitadel/oidc/v3.
@@ -102,6 +124,13 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 				metadata.DeviceAuthorizationEndpoint = ""
 				op.Discover(w, metadata)
 				return
+			}
+			if cfg.EndpointLimiter != nil && rateLimitedEndpoints[req.URL.Path] {
+				rc, _ := oidcentity.RealmFromContext(req.Context())
+				if !cfg.EndpointLimiter.AllowAttempt(rc.ID, clientip.From(req, cfg.TrustedProxies), "") {
+					writeRateLimited(w)
+					return
+				}
 			}
 			if req.URL.Path == "/logout" {
 				if !logoutConfirmed(w, req) {

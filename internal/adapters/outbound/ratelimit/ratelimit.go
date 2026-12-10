@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"sync"
 	"time"
 
@@ -99,6 +100,11 @@ func (rl *MultiDimRateLimiter) AllowAttempt(realmID uuid.UUID, clientIP, identif
 
 	if len(rl.buckets) > rl.maxBuckets {
 		rl.pruneExpiredLocked(now)
+		// Still full of live buckets (a flood of distinct IPs or identifiers): drop the least recently
+		// seen down to 90% of the cap, so memory stays bounded and the next inserts skip this scan.
+		if len(rl.buckets) > rl.maxBuckets {
+			rl.evictOldestLocked(len(rl.buckets) - rl.maxBuckets*9/10)
+		}
 	}
 
 	// First check all dimensions without mutating, so a blocked request doesn't penalize unrelated buckets needlessly
@@ -136,6 +142,25 @@ func pruneBucket(b *rateBucket, now time.Time, window time.Duration) {
 	}
 	if idx > 0 {
 		b.timestamps = append(b.timestamps[:0], b.timestamps[idx:]...)
+	}
+}
+
+// evictOldestLocked removes the n buckets seen least recently.
+func (rl *MultiDimRateLimiter) evictOldestLocked(n int) {
+	if n <= 0 {
+		return
+	}
+	type entry struct {
+		key      string
+		lastSeen time.Time
+	}
+	entries := make([]entry, 0, len(rl.buckets))
+	for k, b := range rl.buckets {
+		entries = append(entries, entry{k, b.lastSeen})
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return a.lastSeen.Compare(b.lastSeen) })
+	for _, e := range entries[:min(n, len(entries))] {
+		delete(rl.buckets, e.key)
 	}
 }
 

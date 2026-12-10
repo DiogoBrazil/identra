@@ -318,3 +318,42 @@ func TestCORSAllowsOnlyRegisteredOriginsWithoutCredentials(t *testing.T) {
 		}
 	}
 }
+
+// denyingLimiter refuses every attempt and records the client IPs it saw.
+type denyingLimiter struct{ ips []string }
+
+func (d *denyingLimiter) AllowAttempt(_ uuid.UUID, clientIP, _ string) bool {
+	d.ips = append(d.ips, clientIP)
+	return false
+}
+
+func TestTokenAndIntrospectionEndpointsAreRateLimited(t *testing.T) {
+	realmID := uuid.New()
+	repo := fakes.NewMemoryPoCRepository()
+	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid-limited"))
+	limiter := &denyingLimiter{}
+	handler, err := NewMultiRealmHandler(ProviderConfig{
+		PublicBaseURL:   "https://sso.example.com",
+		Lookup:          memoryRealmLookup{"limited": {ID: realmID, Slug: "limited"}},
+		Repository:      repo,
+		EndpointLimiter: limiter,
+	})
+	if err != nil {
+		t.Fatalf("NewMultiRealmHandler: %v", err)
+	}
+	for _, path := range []string{"/token", "/introspect"} {
+		req := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/limited"+path, strings.NewReader("grant_type=authorization_code"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("%s: expected 429 with Retry-After, got %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://sso.example.com/realms/limited/.well-known/openid-configuration", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || len(limiter.ips) != 2 {
+		t.Fatalf("discovery must not be throttled: %d, limiter saw %d requests", rec.Code, len(limiter.ips))
+	}
+}
