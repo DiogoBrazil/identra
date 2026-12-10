@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -75,5 +76,40 @@ func TestPostgreSQL19PasswordChangeRollsBackWhenAuditFails(t *testing.T) {
 	}
 	if hash != oldHash || live != 2 {
 		t.Fatalf("failed password change committed state: password changed=%t active sessions=%d", hash != oldHash, live)
+	}
+}
+
+func TestPostgreSQL19PasswordChangeRetiresPendingResetLinks(t *testing.T) {
+	ctx, observer, _, userID, sessionID, _, _ := newOAuthGrantFixture(t)
+	var realmID uuid.UUID
+	if err := observer.QueryRow(ctx, `SELECT current_setting('identra.realm_id')::uuid`).Scan(&realmID); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := database.NewPool(ctx, os.Getenv("IDENTRA_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{}, 1)
+	const oldPassword = "synthetic-original-password"
+	oldHash, err := hasher.Hash(ctx, oldPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := observer.Exec(ctx, `INSERT INTO user_credentials (realm_id, user_id, type, secret_data) VALUES ($1,$2,'password',$3)`, realmID, userID, oldHash); err != nil {
+		t.Fatal(err)
+	}
+	tokens := postgres.NewActionTokenRepository(pool)
+	resetHash := authentity.HashSessionToken("reset-" + uuid.NewString())
+	if err := tokens.CreateActionToken(ctx, realmID, userID, authentity.PurposePasswordReset, nil, "", resetHash, time.Now().Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	service := authusecase.NewService(authusecase.ServiceDeps{Repo: postgres.NewAuthRepository(pool), Hasher: hasher, Tx: postgres.NewTxManager(pool)})
+	if err := service.ChangePassword(ctx, realmentity.Realm{ID: realmID}, authentity.Session{RealmID: realmID, ID: sessionID, UserID: userID}, oldPassword, "synthetic-replacement-password"); err != nil {
+		t.Fatalf("ChangePassword: %v", err)
+	}
+	if _, _, err := tokens.ResetPassword(ctx, realmID, resetHash, "$argon2id$synthetic", ""); !errors.Is(err, authentity.ErrActionTokenInvalid) {
+		t.Fatalf("a reset link issued before the password change must be retired, got %v", err)
 	}
 }

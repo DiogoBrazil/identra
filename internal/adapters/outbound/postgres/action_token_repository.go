@@ -79,8 +79,9 @@ func (r *ActionTokenRepository) ActionTokenValid(ctx context.Context, realmID uu
 	return ok, err
 }
 
-// ResetPassword consumes a reset token, replaces the password and ends every session. The e-mail is
-// marked verified only when emailAttr still holds the address the link was mailed to.
+// ResetPassword consumes a reset token, replaces the password and ends every session. A token whose
+// recipient is no longer the user's recovery address (emailAttr) is refused: changing the address
+// retires links mailed to the old one. The e-mail is then marked verified, as the link proved it.
 func (r *ActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash, emailAttr string) (uuid.UUID, []authentity.LogoutTarget, error) {
 	var userID uuid.UUID
 	var targets []authentity.LogoutTarget
@@ -97,6 +98,20 @@ func (r *ActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.
 		if err != nil {
 			return err
 		}
+		// Tokens issued before target_value was recorded carry none and are not bound to an address.
+		if target != nil && *target != "" && emailAttr != "" {
+			var stillRecipient bool
+			err := tx.QueryRow(ctx, `
+				SELECT lower(btrim(COALESCE(attributes ->> $3, ''))) = lower($4)
+				FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE`,
+				realmID, userID, emailAttr, *target).Scan(&stillRecipient)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && !stillRecipient {
+				return authentity.ErrActionTokenInvalid
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE action_tokens SET consumed_at = clock_timestamp()
 			WHERE realm_id = $1 AND user_id = $2 AND purpose = $3 AND consumed_at IS NULL`,
@@ -110,7 +125,6 @@ func (r *ActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.
 			DO UPDATE SET secret_data = EXCLUDED.secret_data, updated_at = NOW()`, realmID, userID, newHash); err != nil {
 			return fmt.Errorf("update password credential: %w", err)
 		}
-		// Tokens issued before target_value was recorded carry none and verify nothing.
 		if target != nil && *target != "" && emailAttr != "" {
 			if _, err := tx.Exec(ctx, `
 				UPDATE users SET email_verified_at = COALESCE(email_verified_at, clock_timestamp())

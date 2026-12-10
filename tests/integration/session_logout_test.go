@@ -637,8 +637,14 @@ func TestPostgreSQL19PasswordResetVerifiesOnlyTheAddressItWasSentTo(t *testing.T
 	if _, err := observer.Exec(f.ctx, `UPDATE users SET attributes = jsonb_set(attributes, '{email}', '"attacker@example.test"') WHERE id = $1`, lr.userID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, stale, "$argon2id$synthetic", "email"); err != nil {
-		t.Fatalf("the reset itself must still succeed: %v", err)
+	// Changing the recovery address retires links mailed to the old one: whoever still reads that
+	// mailbox must not reset the password.
+	if _, _, err := tokens.ResetPassword(f.ctx, lr.realm.ID, stale, "$argon2id$synthetic", "email"); !errors.Is(err, authentity.ErrActionTokenInvalid) {
+		t.Fatalf("a link mailed to the previous address must be refused, got %v", err)
+	}
+	var replaced int
+	if err := observer.QueryRow(f.ctx, `SELECT count(*) FROM user_credentials WHERE user_id = $1 AND type = 'password' AND secret_data = '$argon2id$synthetic'`, lr.userID).Scan(&replaced); err != nil || replaced != 0 {
+		t.Fatalf("a refused link must not change the password (rows=%d err=%v)", replaced, err)
 	}
 	if verified() {
 		t.Fatal("a link mailed to the previous address must not verify the current one")

@@ -209,6 +209,13 @@ func (r *AuthRepository) ChangePassword(ctx context.Context, realmID, userID, ke
 		if err != nil {
 			return err
 		}
+		// A reset link issued before the change would otherwise overwrite the new password.
+		if _, err := tx.Exec(ctx, `
+			UPDATE action_tokens SET consumed_at = clock_timestamp()
+			WHERE realm_id = $1 AND user_id = $2 AND purpose = $3 AND consumed_at IS NULL`,
+			realmID, userID, authentity.PurposePasswordReset); err != nil {
+			return fmt.Errorf("retire password reset tokens: %w", err)
+		}
 		targets = t
 		return nil
 	})
