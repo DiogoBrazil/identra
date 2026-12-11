@@ -320,14 +320,25 @@ func (r *ClientRepository) ListActiveSecretHashes(ctx context.Context, realmID u
 	return hashes, err
 }
 
-func scanClient(row pgx.Row, out *cliententity.Client) error {
-	var rawSettings []byte
-	err := row.Scan(
+// clientColumnsC lists the columns scanned by clientScanTargets, for a query aliasing clients as c.
+const clientColumnsC = `c.id, c.realm_id, c.client_id, c.name, c.description, c.client_type, c.status,
+	c.redirect_uris, c.post_logout_redirect_uris, c.allowed_origins, c.audiences,
+	c.allowed_scopes, c.default_scopes, c.backchannel_logout_uri, c.settings, c.version, c.created_at, c.updated_at`
+
+// clientScanTargets returns the scan destinations of the client columns, in clientColumnsC order;
+// the settings JSON goes to rawSettings.
+func clientScanTargets(out *cliententity.Client, rawSettings *[]byte) []any {
+	return []any{
 		&out.ID, &out.RealmID, &out.ClientID, &out.Name, &out.Description,
 		&out.ClientType, &out.Status, &out.RedirectURIs, &out.PostLogoutRedirectURIs,
 		&out.AllowedOrigins, &out.Audiences, &out.AllowedScopes, &out.DefaultScopes,
-		&out.BackChannelLogoutURI, &rawSettings, &out.Version, &out.CreatedAt, &out.UpdatedAt,
-	)
+		&out.BackChannelLogoutURI, rawSettings, &out.Version, &out.CreatedAt, &out.UpdatedAt,
+	}
+}
+
+func scanClient(row pgx.Row, out *cliententity.Client) error {
+	var rawSettings []byte
+	err := row.Scan(clientScanTargets(out, &rawSettings)...)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return cliententity.ErrClientNotFound

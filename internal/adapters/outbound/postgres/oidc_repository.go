@@ -296,9 +296,7 @@ func (r *OIDCRepository) LockPendingCode(ctx context.Context, realmID uuid.UUID,
 			WHERE ar.realm_id = $1 AND ac.code_hash = $2 AND ac.consumed_at IS NULL
 			  AND ac.expires_at > clock_timestamp() AND ar.expires_at > clock_timestamp()
 			  AND c.status = 'active' AND c.client_id = ar.client_id AND rl.status = 'active'
-			  AND u.enabled AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
-			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
-			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(us.amr))
+			  AND `+activeSessionSQL+`
 			FOR UPDATE OF ar, ac
 			FOR SHARE OF c, us, u, rl
 		`, realmID, sha256Bytes(code))
@@ -544,10 +542,7 @@ func (r *OIDCRepository) LockRefreshGrant(ctx context.Context, realmID uuid.UUID
 			JOIN user_sessions us ON us.realm_id = f.realm_id AND us.id = f.user_session_id AND us.user_id = f.user_id
 			JOIN realms rl ON rl.id = f.realm_id
 			WHERE rt.realm_id = $1 AND rt.token_hash = $2
-			  AND c.status = 'active' AND rl.status = 'active' AND u.enabled
-			  AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
-			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
-			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(us.amr))
+			  AND c.status = 'active' AND rl.status = 'active' AND `+activeSessionSQL+`
 			FOR UPDATE OF f
 			FOR SHARE OF c, u, us, rl
 		`, realmID, tokenHash).Scan(
@@ -682,19 +677,7 @@ func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID 
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, c.client_id
-			FROM issued_access_tokens t
-			JOIN users u ON u.realm_id = t.realm_id AND u.id = t.user_id
-			JOIN clients c ON c.realm_id = t.realm_id AND c.id = t.client_ref_id
-			JOIN user_sessions us ON us.realm_id = t.realm_id AND us.id = t.user_session_id AND us.user_id = t.user_id
-			JOIN realms rl ON rl.id = t.realm_id
-			WHERE t.realm_id = $1 AND t.id = $2 AND t.user_id = $3
-			  AND t.revoked_at IS NULL AND t.expires_at > clock_timestamp()
-			  AND c.status = 'active' AND rl.status = 'active' AND u.enabled
-			  AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
-			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
-			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(us.amr))
-		`, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID)
+			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, c.client_id`+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID)
 	})
 	if err != nil {
 		return errors.New("token inactive")
@@ -817,6 +800,26 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 	return redirectURI, nil
 }
 
+// activeSessionSQL is the SQL form of a usable sign-in: the user enabled and not locked, the session
+// neither revoked, expired nor idle, and a second factor in its AMR when the realm requires MFA. It
+// expects the aliases u (users), us (user_sessions) and rl (realms).
+const activeSessionSQL = `u.enabled AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
+			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
+			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(us.amr))`
+
+// activeAccessTokenSQL is the FROM and WHERE of a query for the live access token $2 of user $3 in
+// realm $1, joined with its active client (c), user (u), session (us) and realm (rl).
+const activeAccessTokenSQL = `
+			FROM issued_access_tokens t
+			JOIN users u ON u.realm_id = t.realm_id AND u.id = t.user_id
+			JOIN clients c ON c.realm_id = t.realm_id AND c.id = t.client_ref_id
+			JOIN user_sessions us ON us.realm_id = t.realm_id AND us.id = t.user_session_id AND us.user_id = t.user_id
+			JOIN realms rl ON rl.id = t.realm_id
+			WHERE t.realm_id = $1 AND t.id = $2 AND t.user_id = $3
+			  AND t.revoked_at IS NULL AND t.expires_at > clock_timestamp()
+			  AND c.status = 'active' AND rl.status = 'active'
+			  AND ` + activeSessionSQL
+
 // NotifyLogout implements outbound.LogoutNotifier: it signs one Back-Channel Logout token per client and
 // session (OIDC Back-Channel Logout 1.0 §2.4) and delivers them through the SSRF-guarded dispatcher.
 // Delivery is best effort: the sessions are already revoked when this runs.
@@ -907,34 +910,23 @@ func (r *OIDCRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.
 		return errors.New("invalid subject id")
 	}
 
-	var clientRefID uuid.UUID
+	var c cliententity.Client
 	var grantedScopes []string
-	var rawAttrs, rawSchema, rawRealm []byte
+	var rawAttrs, rawSchema, rawRealm, rawClientSettings []byte
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		// The query also loads the (active) client, so token and client come from one snapshot.
+		dest := append([]any{&grantedScopes, &rawAttrs, &rawSchema, &rawRealm}, clientScanTargets(&c, &rawClientSettings)...)
 		return tx.QueryRow(ctx, `
-			SELECT t.client_ref_id, t.scopes, u.attributes, s.definition, rl.settings
-			FROM issued_access_tokens t
-			JOIN users u ON u.realm_id = t.realm_id AND u.id = t.user_id
-			JOIN clients c ON c.realm_id = t.realm_id AND c.id = t.client_ref_id
-			JOIN user_sessions us ON us.realm_id = t.realm_id AND us.id = t.user_session_id AND us.user_id = t.user_id
-			JOIN realms rl ON rl.id = t.realm_id
-			LEFT JOIN user_schema_versions s ON s.realm_id = u.realm_id AND s.status = 'published'
-			WHERE t.realm_id = $1 AND t.id = $2 AND t.user_id = $3
-			  AND t.revoked_at IS NULL AND t.expires_at > clock_timestamp()
-			  AND c.status = 'active' AND rl.status = 'active' AND u.enabled
-			  AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
-			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
-			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(us.amr))
-		`, realmID, tokUUID, subUUID).Scan(&clientRefID, &grantedScopes, &rawAttrs, &rawSchema, &rawRealm)
+			SELECT t.scopes, u.attributes,
+			       (SELECT s.definition FROM user_schema_versions s WHERE s.realm_id = u.realm_id AND s.status = 'published'),
+			       rl.settings, `+clientColumnsC+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(dest...)
 	})
 	if err != nil {
 		return errors.New("access token inactive or user disabled")
 	}
-
-	c, err := r.clients.GetByID(ctx, realmID, clientRefID)
-	if err != nil || c.Status != cliententity.StatusActive {
-		return errors.New("client unavailable")
+	if err := json.Unmarshal(rawClientSettings, &c.Settings); err != nil {
+		return fmt.Errorf("decode client settings: %w", err)
 	}
 	sub, err := oidcentity.DecodeClaimSubject(subUUID, rawAttrs, rawSchema, rawRealm)
 	if err != nil {
@@ -1074,18 +1066,16 @@ func (r *OIDCRepository) CompleteAuthRequest(ctx context.Context, realmID uuid.U
 		var grantedScopes []string
 		err := tx.QueryRow(ctx, `
 			UPDATE auth_requests ar
-			SET user_id = s.user_id, user_session_id = s.id, auth_time = s.auth_time, amr = s.amr, acr = s.acr,
+			SET user_id = us.user_id, user_session_id = us.id, auth_time = us.auth_time, amr = us.amr, acr = us.acr,
 			    authenticated = TRUE, consented = TRUE
-			FROM user_sessions s, users u, clients c, realms rl
+			FROM user_sessions us, users u, clients c, realms rl
 			WHERE ar.realm_id = $1 AND ar.id = $2 AND ar.expires_at > clock_timestamp()
 			  AND NOT ar.authenticated AND NOT ar.consented
-			  AND s.realm_id = ar.realm_id AND s.id = $3 AND s.user_id = $4
-			  AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp() AND s.idle_expires_at > clock_timestamp()
-			  AND u.realm_id = s.realm_id AND u.id = s.user_id AND u.enabled
-			  AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
+			  AND us.realm_id = ar.realm_id AND us.id = $3 AND us.user_id = $4
+			  AND u.realm_id = us.realm_id AND u.id = us.user_id
 			  AND c.realm_id = ar.realm_id AND c.id = ar.client_ref_id AND c.status = 'active'
 			  AND rl.id = ar.realm_id AND rl.status = 'active'
-			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(s.amr))
+			  AND `+activeSessionSQL+`
 			RETURNING ar.client_ref_id, ar.scopes
 		`, realmID, reqUUID, session.ID, session.UserID).Scan(&clientRefID, &grantedScopes)
 		if err != nil {
