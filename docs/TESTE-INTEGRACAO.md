@@ -140,12 +140,14 @@ Para ter mais de um usuário na lista, troque `USERNAME_IDENTRA`/`PASSWORD_IDENT
 O mesmo teste por interface gráfica: um frontend React + Vite faz o login PKCE pela página do Identra e chama a api-to-test.
 
 1. No client `dr-familia-portal-web`, **adicione** (mantendo a URI do Insomnia):
-   - redirecionamento após login `http://localhost:5173/callback`;
-   - URI após logout `http://localhost:5173/login`;
-   - origem permitida (CORS) `http://localhost:5173`.
-2. No `.env` da api-to-test: `API_CORS_ALLOWED_ORIGINS=http://localhost:5173`.
+   - redirecionamento após login `https://localhost:5173/callback`;
+   - URI após logout `https://localhost:5173/login`;
+   - origem permitida (CORS) `https://localhost:5173`.
+2. No `.env` da api-to-test: `API_CORS_ALLOWED_ORIGINS=https://localhost:5173`.
 3. `make run` e, em outro terminal, `make web-install` (uma vez) e `make web-dev`.
-4. Abra `http://localhost:5173`, clique em **Fazer login com Identra** e use os botões **Criar usuário local** (201, depois 409) e **Listar usuários locais**. **Sair** passa pela confirmação de logout do Identra.
+4. Abra `https://localhost:5173`, clique em **Fazer login com Identra** e use os botões **Criar usuário local** (201, depois 409) e **Listar usuários locais**. **Sair** passa pela confirmação de logout do Identra.
+
+O front roda em **https** (certificado autoassinado; aceite o aviso do navegador na primeira vez). Para client público, o `/authorize` recusa redirect `http` ("This client's redirect_uri is http and is not allowed"), embora o console aceite cadastrar `http://localhost`. Isso é uma divergência entre a validação do console (`client.ValidateRedirectURI`, que segue a RFC 8252) e o runtime (`ClientAdapter.DevMode()` sempre `false` na zitadel/oidc). Ela fica registrada aqui para correção.
 
 Detalhes e problemas comuns: seção "Testando pelo navegador" do README da api-to-test.
 
