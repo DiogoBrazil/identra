@@ -1,0 +1,57 @@
+package inbound
+
+import (
+	"context"
+	"uuid"
+
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+)
+
+// AuthUseCase defines end-user password authentication, self-registration, and SSO session lifecycle.
+type AuthUseCase interface {
+	AuthenticatePassword(ctx context.Context, rl realmentity.Realm, identifier, password, clientIP, userAgent string) (authentity.AuthResult, error)
+	RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs map[string]any, clientIP, authRequestID string) (identityentity.User, error)
+	CompleteMFALogin(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, userAgent string) (authentity.AuthResult, error)
+	VerifyCurrentPassword(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword string) error
+	// ChallengeBinding digests the user's password credential; it changes whenever the password does.
+	ChallengeBinding(ctx context.Context, realmID, userID uuid.UUID) (string, error)
+	ValidateSession(ctx context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error)
+	ChangePassword(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, newPassword string) error
+	ListUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]authentity.Session, error)
+	RevokeUserSession(ctx context.Context, rl realmentity.Realm, userID, sessionID uuid.UUID) error
+	LogoutSession(ctx context.Context, rl realmentity.Realm, sess authentity.Session) error
+	RevokeAllSessions(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, actorType string, actorID *uuid.UUID) error
+}
+
+// MFAUseCase manages TOTP enrollment, confirmation, verification, recovery codes, and disabling.
+type MFAUseCase interface {
+	EnrollTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error)
+	// ConfirmTOTP activates the pending factor and ends every other session of the user, keeping only
+	// keepSessionID when it is not nil.
+	ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string, keepSessionID *uuid.UUID) ([]string, error)
+	VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, code string) error
+	ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, rawCode string) error
+	Status(ctx context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error)
+	PendingEnrollment(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error)
+	DisableTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID) error
+	RenderQRPNG(provisioningURI string, size int) ([]byte, error)
+}
+
+// RecoveryUseCase manages self-service password reset requests and completion.
+type RecoveryUseCase interface {
+	Available(rl realmentity.Realm) bool
+	RequestPasswordReset(ctx context.Context, rl realmentity.Realm, identifier, clientIP, authRequestID string) error
+	ResetTokenValid(ctx context.Context, rl realmentity.Realm, rawToken string) bool
+	CompletePasswordReset(ctx context.Context, rl realmentity.Realm, rawToken, newPassword string) error
+}
+
+// VerificationUseCase manages e-mail verification link issuance, inspection, and completion.
+type VerificationUseCase interface {
+	CanSend(rl realmentity.Realm) bool
+	SendVerification(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID, authRequestID string) error
+	ResendForUser(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, clientIP, authRequestID string) error
+	InspectToken(ctx context.Context, rl realmentity.Realm, rawToken string) (needsPassword bool, err error)
+	CompleteVerification(ctx context.Context, rl realmentity.Realm, rawToken, newPassword string) error
+}

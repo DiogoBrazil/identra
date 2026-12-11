@@ -12,27 +12,32 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	zitadel "github.com/zitadel/oidc/v3/pkg/oidc"
 
-	"github.com/DiogoBrazil/identra/internal/audit"
-	"github.com/DiogoBrazil/identra/internal/auth"
-	"github.com/DiogoBrazil/identra/internal/client"
-	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/oidc"
-	"github.com/DiogoBrazil/identra/internal/platform/database"
-	"github.com/DiogoBrazil/identra/internal/realm"
+	inboundoidc "github.com/DiogoBrazil/identra/internal/adapters/inbound/oidc"
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	clientusecase "github.com/DiogoBrazil/identra/internal/application/usecase/client"
+	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
-type codeTestRealms struct{ realm realm.Realm }
+type codeTestRealms struct{ realm realmentity.Realm }
 
-func (r codeTestRealms) GetActiveBySlug(_ context.Context, slug string) (oidc.RealmInfo, error) {
+func (r codeTestRealms) GetActiveBySlug(_ context.Context, slug string) (oidcentity.RealmInfo, error) {
 	if slug != r.realm.Slug {
-		return oidc.RealmInfo{}, realm.ErrRealmNotFound
+		return oidcentity.RealmInfo{}, realmentity.ErrRealmNotFound
 	}
-	return oidc.RealmInfo{ID: r.realm.ID, Slug: r.realm.Slug}, nil
+	return oidcentity.RealmInfo{ID: r.realm.ID, Slug: r.realm.Slug}, nil
 }
 
 func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, uuid.UUID, uuid.UUID, func(url.Values) *httptest.ResponseRecorder, url.Values) {
@@ -52,27 +57,29 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	cipher, err := crypto.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	txManager := postgres.NewTxManager(pool)
+	cipher, err := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := audit.NewService(audit.NewPostgresRepository(pool))
-	realms := realm.NewService(realm.NewPostgresRepository(pool, events), cipher)
-	rl, err := realms.Create(ctx, nil, realm.CreateParams{Slug: "code-tx-" + uuid.NewString()[:8], DisplayName: "Code Transaction"})
+	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
+	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
+	rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "code-tx-" + uuid.NewV4().String()[:8], DisplayName: "Code Transaction"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	clients := client.NewService(client.NewPostgresRepository(pool, events))
+	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events)
 	const redirect = "https://app.example.test/callback"
-	registered, err := clients.Create(ctx, rl.ID, nil, client.CreateParams{
-		ClientID: "code-client", Name: "Code Client", ClientType: client.TypePublic, RedirectURIs: []string{redirect},
+	registered, err := clients.Create(ctx, rl.ID, "administrator", nil, inbound.CreateClientParams{
+		ClientID: "code-client", Name: "Code Client", ClientType: cliententity.TypePublic, RedirectURIs: []string{redirect},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier-length-ok"
 	challenge := sha256.Sum256([]byte(verifier))
-	userID, sessionID, requestID := uuid.New(), uuid.New(), uuid.New()
+	userID, sessionID, requestID := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 	if err := database.WithinRealmTx(ctx, pool, rl.ID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO users (id, realm_id) VALUES ($1, $2)`, userID, rl.ID); err != nil {
 			return err
@@ -80,7 +87,7 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO user_sessions (id, realm_id, user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
 			VALUES ($1, $2, $3, $4, $5, NOW() + interval '10 minutes', NOW() + interval '5 minutes')`,
-			sessionID, rl.ID, userID, []byte(uuid.NewString()), []byte(uuid.NewString())); err != nil {
+			sessionID, rl.ID, userID, []byte(uuid.NewV7().String()), []byte(uuid.NewV7().String())); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
@@ -92,8 +99,13 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	repo := oidc.NewPostgresRepository(pool, cipher, clients, events, nil)
-	session := auth.Session{ID: sessionID, RealmID: rl.ID, UserID: userID}
+	repo := postgres.NewOIDCRepository(postgres.OIDCRepositoryDeps{
+		Pool:    pool,
+		KeyGen:  keyGen,
+		Clients: clients,
+		Audit:   events,
+	})
+	session := authentity.Session{ID: sessionID, RealmID: rl.ID, UserID: userID}
 	if err := repo.CompleteAuthRequest(ctx, rl.ID, requestID.String(), session, true); err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +115,12 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 	if ok, err := repo.HasConsentedScopes(ctx, rl.ID, userID, registered.Client.ID, []string{"openid", "offline_access"}); err != nil || !ok {
 		t.Fatalf("completed request did not persist authorized consent: %v", err)
 	}
-	code := uuid.NewString()
+	code := uuid.NewV7().String()
 	if err := repo.SaveAuthCode(ctx, rl.ID, requestID.String(), code); err != nil {
 		t.Fatal(err)
 	}
-	server, err := oidc.NewMultiRealmHandler(oidc.ProviderConfig{
-		PublicBaseURL: "https://sso.example.test", Lookup: codeTestRealms{realm: rl}, Repository: repo,
+	server, err := inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
+		PublicBaseURL: "https://sso.example.test", Lookup: codeTestRealms{realm: rl}, Repository: repo, Tx: txManager,
 	})
 	if err != nil {
 		t.Fatal(err)

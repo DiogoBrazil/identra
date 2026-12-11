@@ -585,6 +585,66 @@ code, pre, kbd, .font-mono {
   cursor: pointer;
 }
 
+/* On/off switch: a native checkbox with role="switch", so keyboard and screen readers keep working. */
+.switch-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch-option input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  inline-size: 2.25rem;
+  block-size: 1.25rem;
+  margin-block-start: 0.125rem;
+  border-radius: 999px;
+  background: var(--border-control);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.switch-option input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 1rem;
+  block-size: 1rem;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(20 22 25 / 0.25);
+  transition: transform 0.15s ease;
+}
+
+.switch-option input[type="checkbox"]:checked {
+  background: var(--brand);
+}
+
+.switch-option input[type="checkbox"]:checked::before {
+  transform: translateX(1rem);
+}
+
+.switch-option input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.switch-option-text {
+  display: grid;
+  gap: 0.125rem;
+  font-size: 0.875rem;
+  color: var(--ink-primary);
+}
+
+.switch-option-text small {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
 @supports not (accent-color: #0d5c63) {
   .check-option {
     position: relative;
@@ -779,6 +839,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 
 /* ============================================================================
    Responsive Data Tables (modern-web-guidance: responsive-table)
+   Centered columns/rows with visible column & row dividers
    ============================================================================ */
 
 @layer components {
@@ -787,7 +848,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
     max-inline-size: 100%;
     max-block-size: min(640px, 74vh);
     container-type: inline-size;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-strong);
     border-radius: var(--radius-lg);
     background: var(--surface-card);
     box-shadow: var(--shadow-card);
@@ -799,12 +860,13 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   border-collapse: separate;
   border-spacing: 0;
   font-size: 0.875rem;
-  text-align: start;
+  text-align: center;
 }
 
 .responsive-table th,
 .responsive-table td {
-  text-align: start;
+  text-align: center;
+  vertical-align: middle;
 }
 
 .responsive-table thead {
@@ -815,8 +877,9 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 .responsive-table thead th {
-  padding: 0.7rem 1rem;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 0.75rem 1rem;
+  border-bottom: 1.5px solid var(--border-strong);
+  border-right: 1px solid #d5d3ca;
   font-size: 0.725rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -825,16 +888,22 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   white-space: nowrap;
 }
 
-.responsive-table thead th.text-right {
-  text-align: end;
+.responsive-table thead th:last-child {
+  border-right: 0;
 }
 
 .responsive-table tbody th,
 .responsive-table tbody td {
   padding: 0.875rem 1rem;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid #dcdad2;
+  border-right: 1px solid #e3e2db;
   vertical-align: middle;
   overflow-wrap: anywhere;
+}
+
+.responsive-table tbody th:last-child,
+.responsive-table tbody td:last-child {
+  border-right: 0;
 }
 
 .responsive-table tbody tr:last-child th,
@@ -843,9 +912,6 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 .responsive-table tbody th {
-  position: sticky;
-  inset-inline-start: 0;
-  z-index: 1;
   background: var(--surface-card);
   font-weight: 600;
   color: var(--ink-primary);
@@ -886,7 +952,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   text-underline-offset: 0.18em;
 }
 
-@container (width < 760px) {
+@container (width < 680px) {
   .table-wrapper {
     max-block-size: none;
     background: transparent;
@@ -910,11 +976,17 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 
   .responsive-table tbody tr {
     margin-block-end: 0.875rem;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-strong);
     border-radius: var(--radius-lg);
     background: var(--surface-card);
     box-shadow: var(--shadow-card);
     overflow: hidden;
+  }
+
+  .responsive-table tbody th,
+  .responsive-table tbody td {
+    border-right: 0;
+    border-bottom: 1px solid #dcdad2;
   }
 
   .responsive-table tbody th {
@@ -922,15 +994,20 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
     inset-block-start: 0;
     z-index: 2;
     background: var(--surface-subtle);
-    border-bottom: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-strong);
   }
 
   .responsive-table tbody td {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
+    align-items: center;
+    text-align: center;
     gap: 0.3rem;
-    padding: 0.65rem 1rem;
+    padding: 0.7rem 1rem;
+  }
+
+  .responsive-table tbody tr td:last-child {
+    border-bottom: 0;
   }
 
   .responsive-table td[data-label]::before {
@@ -947,64 +1024,170 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   }
 }
 
-@container (width < 920px) {
-  .table-wrapper-dense {
-    max-block-size: none;
-    background: transparent;
-    border: 0;
-    box-shadow: none;
-    overflow: visible;
-  }
+/* ============================================================================
+   Icon-only Table Actions & Accessible Tooltips (modern-web-guidance: tooltip)
+   ============================================================================ */
 
-  .table-wrapper-dense .responsive-table,
-  .table-wrapper-dense .responsive-table thead,
-  .table-wrapper-dense .responsive-table tbody,
-  .table-wrapper-dense .responsive-table tr,
-  .table-wrapper-dense .responsive-table th,
-  .table-wrapper-dense .responsive-table td {
-    display: block;
-  }
+.icon-action-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 
-  .table-wrapper-dense .responsive-table thead {
+.icon-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 2.125rem;
+  block-size: 2.125rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-card);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+@media (pointer: coarse) {
+  .icon-action-btn {
+    inline-size: 2.5rem;
+    block-size: 2.5rem;
+  }
+}
+
+.icon-action-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.icon-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.icon-action-default:hover:not(:disabled) {
+  background-color: var(--surface-subtle);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.icon-action-brand {
+  color: var(--brand);
+  border-color: var(--brand-border);
+  background-color: var(--brand-tint);
+}
+
+.icon-action-brand:hover:not(:disabled) {
+  background-color: #d9ecec;
+  border-color: var(--brand);
+  color: var(--brand-hover);
+}
+
+.icon-action-warning {
+  color: var(--warn-ink);
+  border-color: var(--warn-border);
+  background-color: var(--warn-bg);
+}
+
+.icon-action-warning:hover:not(:disabled) {
+  background-color: #fef3c7;
+  border-color: #d97706;
+}
+
+.icon-action-success {
+  color: var(--ok-ink);
+  border-color: var(--ok-border);
+  background-color: var(--ok-bg);
+}
+
+.icon-action-success:hover:not(:disabled) {
+  background-color: #d1fae5;
+  border-color: #059669;
+}
+
+.icon-action-danger {
+  color: var(--danger-ink);
+  border-color: var(--danger-border);
+  background-color: var(--danger-bg);
+}
+
+.icon-action-danger:hover:not(:disabled) {
+  background-color: #fee2e2;
+  border-color: var(--danger);
+}
+
+[interestfor] {
+  --interest-delay-start: 0.15s;
+  interest-delay-start: var(--interest-delay-start);
+  --interest-delay-end: 0.08s;
+  interest-delay-end: var(--interest-delay-end);
+}
+
+.table-wrapper:has([interestfor]:hover, [interestfor]:focus-visible) [interestfor] {
+  --interest-delay-start: 0s;
+}
+
+.action-tooltip {
+  padding: 0.3125rem 0.625rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid #2c313a;
+  background-color: #111315;
+  color: #f4f4f1;
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 8px 20px -4px rgb(17 19 21 / 0.35);
+  pointer-events: auto;
+}
+
+@supports not selector(:popover-open) {
+  .action-tooltip[popover]:not(.\:popover-open) {
+    display: none;
+  }
+}
+
+@supports (position-area: block-start) {
+  .action-tooltip[popover] {
+    inset: auto;
+    margin: 0;
+    margin-block-end: 0.45rem;
+    position-area: block-start;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+}
+
+/* Fallback for browsers without CSS Anchor Positioning (e.g. Firefox) */
+@supports not (position-area: block-start) {
+  .action-tooltip[popover] {
+    position: absolute;
+    inset-block-end: calc(100% + 0.45rem);
+    inset-inline-start: 50%;
+    transform: translateX(-50%);
+    z-index: 30;
+    margin: 0;
     display: none;
   }
 
-  .table-wrapper-dense .responsive-table tbody tr {
-    margin-block-end: 0.875rem;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-lg);
-    background: var(--surface-card);
-    box-shadow: var(--shadow-card);
-    overflow: hidden;
+  .responsive-table tbody tr:first-child .action-tooltip[popover] {
+    inset-block-end: auto;
+    inset-block-start: calc(100% + 0.45rem);
   }
 
-  .table-wrapper-dense .responsive-table tbody th {
-    position: sticky;
-    inset-block-start: 0;
-    z-index: 2;
-    background: var(--surface-subtle);
-    border-bottom: 1px solid var(--border-subtle);
+  .icon-action-wrap:not([data-dismissed]):hover > .action-tooltip[popover],
+  .icon-action-wrap:not([data-dismissed]):focus-within > .action-tooltip[popover] {
+    display: block;
   }
+}
 
-  .table-wrapper-dense .responsive-table tbody td {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.3rem;
-    padding: 0.65rem 1rem;
+@media (prefers-reduced-motion: reduce) {
+  .icon-action-btn {
+    transition-duration: 0.05s;
   }
-
-  .table-wrapper-dense .responsive-table td[data-label]::before {
-    content: attr(data-label);
-    font-size: 0.6875rem;
-    font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--ink-muted);
-  }
-
-  .table-wrapper-dense .responsive-table td.whitespace-nowrap {
-    white-space: normal;
+  .icon-action-btn:hover:not(:disabled) {
+    transform: none;
   }
 }
 
@@ -1112,48 +1295,124 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   white-space: nowrap;
 }
 
-/* Schema Builder Master-Detail Workspace */
-.schema-builder-grid {
+/* Schema Secondary Action Cards with CSS Subgrid (modern-web-guidance: card, css-layout) */
+.schema-tools-grid {
   display: grid;
-  gap: 1.25rem;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  grid-template-rows: auto 1fr auto;
+  gap: 1rem;
 }
 
-@media (min-width: 1080px) {
-  .schema-builder-grid {
-    grid-template-columns: 22.5rem minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .schema-list-panel {
-    position: sticky;
-    top: 4.5rem;
-    max-block-size: calc(100dvh - 6rem);
-    display: flex;
-    flex-direction: column;
-  }
+.schema-tool-card {
+  grid-row: span 3;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  grid-template-rows: subgrid;
+  gap: 0.75rem;
+  padding: 1.125rem 1.25rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-card);
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.schema-list-scroll {
-  overflow-y: auto;
-  max-block-size: 32rem;
+.schema-tool-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 4px 14px -4px rgb(20 22 25 / 0.08);
 }
 
-.sticky-publish-bar {
-  position: sticky;
-  bottom: 0.75rem;
-  z-index: 15;
+.schema-tool-card > header {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.875rem 1.125rem;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--brand-border);
-  background: color-mix(in oklab, var(--surface-card) 94%, var(--brand-tint));
-  backdrop-filter: blur(8px);
-  box-shadow: 0 12px 28px -8px rgb(17 19 21 / 0.16);
+}
+
+.schema-tool-card > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Single-row accessible tabs with border indicator (modern-web-guidance: tabs) */
+.schema-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-subtle);
+  scrollbar-gutter: stable;
+}
+
+.schema-tab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-block-size: 2.5rem;
+  padding: 0.5rem 0.875rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.schema-tab:hover {
+  color: var(--ink-primary);
+  background-color: var(--surface-subtle);
+}
+
+.schema-tab[aria-selected="true"] {
+  color: var(--brand);
+}
+
+.schema-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2.5px solid var(--brand);
+}
+
+/* Order reorder buttons inside schema table (modern-web-guidance: form-factor-adaptation) */
+.order-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 1.75rem;
+  min-block-size: 1.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.order-btn:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.order-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  .order-btn {
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+  }
 }
 
 .kv-list {
@@ -1193,9 +1452,17 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   .table-wrapper,
   dialog.identra-dialog,
   .btn,
+  .icon-action-btn,
+  .action-tooltip,
+  .schema-tool-card,
+  .order-btn,
   .code-pill,
   .choice-card {
     border: 1px solid CanvasText;
+  }
+
+  .schema-tab[aria-selected="true"]::after {
+    border-block-end-color: Highlight;
   }
 
   .rail-nav-btn[aria-current="page"] {

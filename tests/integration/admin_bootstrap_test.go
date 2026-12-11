@@ -7,14 +7,16 @@ import (
 	"os"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/DiogoBrazil/identra/internal/admin"
-	"github.com/DiogoBrazil/identra/internal/audit"
-	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/platform/database"
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	adminusecase "github.com/DiogoBrazil/identra/internal/application/usecase/admin"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
 func TestPostgreSQL19SingleAdministratorBootstrap(t *testing.T) {
@@ -38,7 +40,7 @@ func TestPostgreSQL19SingleAdministratorBootstrap(t *testing.T) {
 		t.Fatalf("bootstrap regression requires a disposable database with no administrators: count=%d err=%v", existing, err)
 	}
 
-	name := "bootstrap-" + uuid.NewString()
+	name := "bootstrap-" + uuid.NewV7().String()
 	workerDSN, err := url.Parse(appDSN)
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +73,11 @@ func TestPostgreSQL19SingleAdministratorBootstrap(t *testing.T) {
 			t.Errorf("clean synthetic administrators: %v", err)
 		}
 	}()
-	events := audit.NewService(audit.NewPostgresRepository(workers))
-	service := admin.NewService(admin.NewPostgresRepository(workers, events), crypto.NewPasswordHasher(crypto.Argon2Params{}, 2), nil, events)
+	txManager := postgres.NewTxManager(workers)
+	events := auditusecase.NewService(postgres.NewAuditRepository(workers))
+	service := adminusecase.NewService(postgres.NewAdminRepository(workers), cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{}, 2), nil, nil, txManager, events, nil)
 	type result struct {
-		admin admin.Administrator
+		admin adminentity.Administrator
 		err   error
 	}
 	results := make(chan result, len(emails))
@@ -116,7 +119,7 @@ func TestPostgreSQL19SingleAdministratorBootstrap(t *testing.T) {
 			case got.err == nil:
 				succeeded++
 				winner = got.admin.ID
-			case errors.Is(got.err, admin.ErrBootstrapAlreadyDone):
+			case errors.Is(got.err, adminentity.ErrBootstrapAlreadyDone):
 				rejected++
 			default:
 				t.Fatal(got.err)

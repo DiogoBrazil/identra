@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Service accounts and the realm management API (ADR-0009):
+  - Confidential clients can get `settings.service_account` with permissions `identra:users:read|write`, `identra:clients:read|write` and `identra:realm:read|write`, configured in the Admin Console. Such a client needs no redirect URI.
+  - `client_credentials` grant (`client_secret_basic`) on `/realms/{slug}/token`. It issues a JWT `typ at+jwt` addressed only to `{issuer}/api/v1`, and is advertised in discovery.
+  - `/realms/{slug}/api/v1/{users,clients,realm}` (`api/management-openapi.yaml`):
+    - permissions are checked live on every call;
+    - sensitive attributes are masked;
+    - a service account cannot create, change or take over service accounts, nor change itself;
+    - writes are audited as `actor_type` `client`.
+- Mandatory e-mail verification before sign-in for realms with an e-mail attribute (migration `00009` marks existing users verified):
+  - Self-registration no longer asks for a password; the verification link lets the user choose it.
+  - Admin user creation accepts `email_verified` and an optional password; unverified users receive a link automatically. New `POST /api/v1/admin/realms/{id}/users/{user_id}/send-verification`.
+  - Sign-in with an unverified e-mail offers to resend the link. Changing the address clears the verification.
+  - The `email_verified` claim is released with `email`.
+- `IDENTRA_PORT` sets the host port published by Docker Compose and the default `PUBLIC_BASE_URL` inside the container.
 - Configurable token claims (ADR-0008):
   - Realm mapping of OIDC standard claims to schema attributes.
   - Per-client delivery of standard claims to the ID and access tokens.
@@ -22,13 +36,52 @@ All notable changes to this project will be documented in this file.
   - User sessions view.
 - `show_on_registration` attribute flag. Required attributes are always shown on registration.
 
+- Administrator TOTP: enroll, change device and disable from the console (*Segurança da conta*) and `GET /api/v1/admin/auth/mfa`, `GET …/mfa/qr`, `POST …/mfa/{enroll,confirm,disable}` (migration `00012`).
+- Logout confirmation page `/realms/{slug}/logout/confirm` for end-session requests without `id_token_hint`.
+- Retention janitor removing expired grants, sessions, action tokens, admin sessions and finished e-mail jobs every 15 minutes (migration `00013`).
+
 ### Changed
+- UUIDs come from the standard library `uuid` package (Go 1.27) instead of `github.com/google/uuid`. Generated identifiers stay version 7, like the database defaults (`uuidv7()`). Test slugs that use a UUID prefix as a random suffix use version 4, since a version 7 prefix is a timestamp.
+- Scopes starting with `identra:` are reserved and refused in `allowed_scopes` and `default_scopes`.
+- Use cases that write clients, update the realm or delete users take the audit actor type (`administrator` or `client`).
+- JWT access tokens follow RFC 9068: header `typ: at+jwt` and a `scope` claim. ID tokens are issued with `aud = [client_id]` only.
+- Introspection answers only the issuing client or a confidential client listed in the token's audiences; others get `active: false`.
+- CORS on protocol endpoints admits only origins listed in `allowed_origins` of the realm's active clients, without credentials. Discovery and JWKS stay open.
+- `GET /logout` without `id_token_hint` redirects to the confirmation page instead of ending the session.
+- Changing the TOTP device on the account page requires the current password and a current code of the active factor (or a recovery code); the active factor keeps working until the new one is confirmed (migration `00011`). Disabling it asks for the same.
+- Changing the administrator TOTP device requires a current code of the active factor: `POST /api/v1/admin/auth/mfa/enroll` takes an optional `code`, required while a factor is active.
+- `POST /api/v1/admin/auth/login` requires `Content-Type: application/json` and answers `415` otherwise.
+- The Docker image sets `ENV=production` by default.
+- Back-Channel Logout tokens carry `exp` (2 minutes) and `typ: logout+jwt`.
+- Self-registration requires an e-mail attribute and SMTP delivery.
 - RP-Initiated Logout ends only the SSO session identified by the `id_token_hint` `sid` or the browser cookie. It revokes that session's tokens across all clients and clears the cookie.
 - ID tokens include `sid`.
 - Refresh token use extends the session idle timeout, up to its absolute lifetime. Refresh tokens never outlive their session.
 - Password reset is atomic and revokes sessions, refresh tokens and access tokens.
 - Registration keeps the pending OIDC authorization request and returns the user to the application.
 - Publishing a user schema is refused when it would rename an attribute, remove its last login identifier, or remove, make sensitive or retype an attribute referenced by claims or recovery settings.
+
+### Fixed
+- Signing in from a browser now returns to the client: the login, MFA, consent, registration and recovery pages of an authorization add the origin of its validated `redirect_uri` to CSP `form-action`. Browsers apply `form-action` to the redirect chain after the form POST, and with `'self'` alone they blocked the final hop to the client.
+- Security: TOTP and recovery codes are limited to 5 attempts per 5 minutes per user; exceeding it ends the MFA challenge.
+- Security: administrator sign-in is rate limited per IP and e-mail (`429 rate_limited`) and refuses a replayed TOTP code.
+- Security: the account rate limit normalizes the identifier like the lookup does, so case and Unicode variants share one budget.
+- Security: the client IP is taken from the right of `X-Forwarded-For`, skipping trusted proxies, so a client cannot forge it.
+- Security: completing a password reset verifies the e-mail only if the link was mailed to the current address.
+- Security: forgot-password answers before the account lookup, so response time does not reveal which accounts exist.
+- Security: SSRF protection also blocks CGNAT, reserved, benchmarking and NAT64 ranges.
+- Security: a first-enrollment MFA challenge could replace an already active TOTP factor; it is now refused once a factor is active.
+- Security: activating TOTP left earlier sessions valid. Administrator sessions that never proved the factor are refused, and activating or changing a factor revokes the user's or administrator's other sessions with their tokens.
+- Security: the sign-in MFA challenge survived a password change or reset; it is now bound to the password credential.
+- Security: an active TOTP factor could be replaced or disabled with the password alone, for users and administrators.
+- Security: a realm administrator could disable or re-enable its realm through `PATCH /api/v1/admin/realms/{id}`; changing `status` now requires a global administrator.
+- Security: a password reset link stayed valid after the recovery address changed or the password was changed.
+- Security: refresh grants kept scopes removed from the client's `allowed_scopes`.
+- Security: login CSRF on administrator sign-in, and logout confirmation accepted a POST without an anti-forgery token when the browser sent no `Sec-Fetch-Site`.
+- Security: `/token` and `/introspect` had no rate limit; re-proving the current password (password change, MFA management, administrator enrollment) had no attempt limit; CPF and phone formatting variants had separate sign-in budgets.
+- Security: the in-memory rate limiter could grow past its cap under a flood of distinct keys; it now evicts the least recently seen buckets.
+- Security: zoned IPv6 addresses bypassed the SSRF prefix blocklist.
+- The notification worker could not claim or complete realm-scoped jobs under row-level security, so realm e-mails (password reset) stayed pending (migration `00010`).
 
 ## [1.0.0] - 2026-12-06
 

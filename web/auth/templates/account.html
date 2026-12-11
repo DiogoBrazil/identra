@@ -166,6 +166,7 @@
       {{end}}
 
       {{if .MFAPending}}
+      {{if .MFAEnabled}}<p class="panel-note">{{.Msg.MFAChangeDevicePendingNote}}</p>{{end}}
       <div class="mfa-setup-grid">
         <div class="mfa-qr-panel">
           <p class="panel-note">{{.Msg.MFAScanQRHint}}</p>
@@ -194,6 +195,19 @@
           <span class="status-pill status-pill-ok">{{.Msg.MFAStatusActive}}</span>
           <span class="mfa-recovery-count">{{.Msg.MFARecoveryRemaining}}: <strong>{{.MFARecoveryRemaining}}</strong></span>
         </div>
+        <form method="post" action="/realms/{{.RealmSlug}}/account/mfa/enroll" class="mfa-disable-form">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <p class="panel-note">{{.Msg.MFAChangeDeviceHint}}</p>
+          <div class="field">
+            <label for="rotate_mfa_pw">{{.Msg.MFADisablePasswordLabel}}</label>
+            <input id="rotate_mfa_pw" name="current_password" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="field">
+            <label for="rotate_mfa_code">{{.Msg.MFACodeLabel}}</label>
+            <input id="rotate_mfa_code" name="code" type="text" autocomplete="one-time-code" maxlength="20" required>
+          </div>
+          <button class="btn btn-auto" type="submit">{{.Msg.MFAChangeDeviceButton}}</button>
+        </form>
         {{if .MFAPolicyRequired}}
         <p class="panel-note">{{.Msg.MFAPolicyRequired}}</p>
         {{else}}
@@ -202,6 +216,10 @@
           <div class="field">
             <label for="disable_mfa_pw">{{.Msg.MFADisablePasswordLabel}}</label>
             <input id="disable_mfa_pw" name="current_password" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="field">
+            <label for="disable_mfa_code">{{.Msg.MFACodeLabel}}</label>
+            <input id="disable_mfa_code" name="code" type="text" autocomplete="one-time-code" maxlength="20" required>
           </div>
           <button class="btn btn-danger-outline btn-auto" type="submit">{{.Msg.MFADisableButton}}</button>
         </form>

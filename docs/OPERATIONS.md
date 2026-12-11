@@ -38,13 +38,23 @@ The security migrations change runtime grants, introduce persistent refresh fami
 
 ## 3. Initial Global Administrator Bootstrap
 
-Once migrations have succeeded on a fresh database, create the initial global administrator from a password file or `IDENTRA_BOOTSTRAP_PASSWORD`:
+### Automatic (at startup)
+
+When `ADMIN_EMAIL` and `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`, which takes precedence) are set, `identra serve` creates the initial global administrator on startup if none exists yet. Once any global administrator exists the variables are ignored, so they can stay configured. Startup fails if only one of them is set, the password file cannot be read, the e-mail is invalid or the password has fewer than 15 characters. In production, prefer a Docker Secret (see the commented `identra_admin_password` secret in `compose.prod.yml`) and remove the variables after the first start.
+
+### Manual (CLI)
+
+Alternatively, once migrations have succeeded on a fresh database, create the initial global administrator from a password file or `IDENTRA_BOOTSTRAP_PASSWORD`:
 
 ```bash
 identra bootstrap-admin --email security-admin@example.com --password-file /run/secrets/bootstrap_pw
 ```
 
 The command refuses to run once any global administrator already exists.
+
+### Administrator MFA
+
+Each administrator enables TOTP in the console under *Segurança da conta* (current password, then a code from the new authenticator); the same screen changes the device or disables TOTP (password and a current code of the active factor). Confirming a new factor keeps the current console session and signs out every other session of that administrator; a session opened before TOTP was enabled no longer works. Sign-in then asks for the code, and a code is accepted once. `POST /api/v1/admin/auth/login` accepts only `Content-Type: application/json` (other content types answer `415`), so scripts must send that header. Sign-in attempts are limited to 20 per 5 minutes per client IP and 10 per 5 minutes per e-mail (each MFA sign-in spends two: password step and code step); the API answers `429 rate_limited`.
 
 ## 4. Realm Signing Key Rotation
 
@@ -75,9 +85,9 @@ When rotating the instance `MASTER_KEY` (32+ bytes encoded in base64 or hex):
 3. Atomically re-encrypts `signing_keys`, `user_credentials` (`type='totp'`), and `administrators.totp_secret_enc` inside a transaction.
 4. Update `MASTER_KEY_FILE` to point to the new key and restart `identra serve`.
 
-## 6. Outbound E-mail (Password Reset)
+## 6. Outbound E-mail (Verification and Password Reset)
 
-Self-service password reset is delivered by e-mail through one SMTP relay configured for the whole instance. With `SMTP_HOST` unset, delivery is disabled and every realm's reset pages answer `404`.
+E-mail verification links and self-service password reset are delivered by e-mail through one SMTP relay configured for the whole instance. With `SMTP_HOST` unset, delivery is disabled and every realm's reset pages answer `404`.
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -89,11 +99,76 @@ Self-service password reset is delivered by e-mail through one SMTP relay config
 
 Messages are queued in the encrypted `notification_outbox` and delivered by an in-process worker every 5 seconds. Each job is leased for 2 minutes (several replicas can run safely) and retried with backoff. Administrators then enable recovery per realm in the Admin Console (realm settings → *Recuperação de senha*), choosing the e-mail attribute. Reset links point at `PUBLIC_BASE_URL`, are single use and expire after 15 minutes.
 
+### E-mail verification
+
+Every realm with an e-mail attribute (realm settings → *E-mail e recuperação de senha*) requires users to verify it before signing in. A user with valid credentials but an unverified e-mail sees *Confirme seu e-mail* with a button to request a new link; the message is shown only after the password is proven, so it does not reveal which accounts exist. Realms without an e-mail attribute do not require verification.
+
+- **Self-registration** needs the e-mail attribute and SMTP. The form no longer asks for a password: Identra e-mails a link where the user chooses and confirms the password, which also verifies the e-mail. No session is opened before that.
+- **Created by an administrator**: the *E-mail verificado* switch creates the user already verified. Otherwise Identra e-mails a link (choose a password, or only confirm when the administrator set one) and the user list offers *Reenviar e-mail de confirmação*. Without SMTP the user is created but can sign in only after an administrator marks the e-mail verified.
+- **Changing the address** (administrator or account page) clears the verification and sends a link to the new address. A password reset link mailed to the previous address is refused; a link mailed to the current address also verifies it. Changing the password on the account page retires pending reset links.
+- Links are single use, expire after 24 hours, are bound to the address they were sent to and retire any earlier link. Opening a link never consumes it (mail scanners prefetch URLs): confirmation always takes a form submission.
+- Users that existed before migration `00009` are marked verified. The `email_verified` claim is released with `email`.
+
 ## 7. Sessions, Logout and Token Revocation
 
-- `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
-- Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same.
+- `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. Without `id_token_hint`, a `GET` redirects to `/realms/{slug}/logout/confirm` and the session ends only when that page's same-origin form, with its anti-forgery token, is posted; RPs should always send `id_token_hint`. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
+- Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same, and so does activating or changing a TOTP factor (on the account page the session that confirmed the code stays). Changing or disabling the factor on the account page asks for the password and a current code (or a recovery code).
+- The realm management API (`/realms/{slug}/api/v1`) allows 1200 requests per minute per client IP and 600 per realm and IP (`429`).
+- `/token` and `/introspect` allow 600 requests per minute per client IP and 300 per minute per realm and IP (`429 temporarily_unavailable`, `Retry-After: 60`). Keep `TRUSTED_PROXIES` accurate, or every client behind the proxy shares one budget.
+- A refresh grant drops scopes removed from the client's `allowed_scopes`; the narrowed scopes apply from the next refresh.
 - JWT access tokens validated locally by resource servers remain valid until they expire (60–900 s, per client). Use introspection or `access_token_format: "opaque"` for immediate revocation.
+
+### Integrating an external API
+
+A resource server (an API that receives the user's access token) needs no secret to validate tokens. It needs one only to call Identra itself. See [ADR-0009](adr/0009-contas-de-servico-e-api-de-gerenciamento.md) and [api/management-openapi.yaml](../api/management-openapi.yaml).
+
+1. **Validate user tokens locally.**
+   - Read `jwks_uri` from the realm discovery document and cache the keys. Refetch them, rate-limited, on an unknown `kid`.
+   - Accept only `alg ES256` and `typ at+jwt`.
+   - Check:
+     - `iss` exactly equal to the realm issuer;
+     - `aud` containing the API's identifier;
+     - `exp`/`nbf`, with a small skew;
+     - `scope` and, optionally, `client_id`.
+   - The client the users log in with must list the API's identifier in its *audiences*.
+2. **Call Identra as the API itself.**
+   - Register the API as a confidential client with a **service account** and only the permissions it needs (for example `identra:users:read`). It needs no redirect URI.
+   - Get a token with `grant_type=client_credentials`, sending `client_id`/secret through HTTP Basic, and cache it until shortly before `expires_in`.
+   - Call `{issuer}/api/v1/...` with `Authorization: Bearer`.
+3. **Suggested `.env` for the API:**
+   ```dotenv
+   IDENTRA_ISSUER=https://id.example.com/realms/acme   # endpoints come from discovery
+   IDENTRA_AUDIENCE=orders-api                         # expected in "aud" of user tokens
+   IDENTRA_ALLOWED_CLIENT_IDS=orders-web               # optional: clients whose tokens are accepted
+   IDENTRA_CLIENT_ID=orders-api                        # this API's service account
+   IDENTRA_CLIENT_SECRET_FILE=/run/secrets/identra_client_secret
+   ```
+   - Prefer a secret file or vault to a plain variable.
+   - Never put the secret in a browser bundle.
+   - Rotate it with *Rotacionar segredo* and a grace period.
+
+Disabling the client, turning its service account off or withdrawing a permission takes effect on the next call, even for tokens already issued. Writes appear in the audit log with `actor_type` `client`.
+
+### Cross-origin calls (CORS)
+
+Browser apps calling `/token`, `/userinfo`, `/revoke` or `/introspect` directly must list their origin (`https://app.example`, no path) in the client's *allowed origins*. Changes take effect within 30 seconds. Discovery and JWKS answer every origin. Credentials (cookies) are never allowed cross-origin.
+
+### Data retention
+
+A janitor runs at startup and every 15 minutes, deleting in batches of 1000 rows per transaction:
+
+| Data | Removed after |
+|---|---|
+| Authorization requests and codes | 1 h past expiry |
+| Access token records | 1 h past expiry or revocation |
+| Refresh tokens | 7 days past expiry or revocation (rotated tokens are kept until they expire, for reuse detection) |
+| Refresh token families | once no refresh or access token references them |
+| SSO sessions (with their client sessions) | 7 days past expiry, idle expiry or revocation |
+| Action tokens (reset, verification) | 1 day past expiry or use |
+| Admin sessions | 1 day past expiry or revocation |
+| Delivered or failed e-mail jobs | 7 days |
+
+Migration `00013` creates the supporting indexes with plain `CREATE INDEX`, which locks those tables while it builds; on a large existing database, create them `CONCURRENTLY` beforehand with the same names.
 
 ## 8. Observability & Health Checks
 

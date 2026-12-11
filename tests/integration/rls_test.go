@@ -7,15 +7,18 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/DiogoBrazil/identra/internal/audit"
-	"github.com/DiogoBrazil/identra/internal/crypto"
-	"github.com/DiogoBrazil/identra/internal/identity"
-	"github.com/DiogoBrazil/identra/internal/platform/database"
-	"github.com/DiogoBrazil/identra/internal/realm"
+	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
+	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
 // TestPostgreSQL19RLSAndRealmIsolation runs against a real PostgreSQL 19 instance when
@@ -39,20 +42,22 @@ func TestPostgreSQL19RLSAndRealmIsolation(t *testing.T) {
 	}
 	defer pool.Close()
 
-	cipher, err := crypto.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	txManager := postgres.NewTxManager(pool)
+	cipher, err := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("NewEnvelopeCipher: %v", err)
 	}
-	auditSvc := audit.NewService(audit.NewPostgresRepository(pool))
-	realmSvc := realm.NewService(realm.NewPostgresRepository(pool, auditSvc), cipher)
+	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
+	auditSvc := auditusecase.NewService(postgres.NewAuditRepository(pool))
+	realmSvc := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditSvc)
 
-	slugA := "rls-a-" + uuid.NewString()[:8]
-	slugB := "rls-b-" + uuid.NewString()[:8]
-	realmA, err := realmSvc.Create(ctx, nil, realm.CreateParams{Slug: slugA, DisplayName: "RLS A"})
+	slugA := "rls-a-" + uuid.NewV4().String()[:8]
+	slugB := "rls-b-" + uuid.NewV4().String()[:8]
+	realmA, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: slugA, DisplayName: "RLS A"})
 	if err != nil {
 		t.Fatalf("create realmA: %v", err)
 	}
-	realmB, err := realmSvc.Create(ctx, nil, realm.CreateParams{Slug: slugB, DisplayName: "RLS B"})
+	realmB, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: slugB, DisplayName: "RLS B"})
 	if err != nil {
 		t.Fatalf("create realmB: %v", err)
 	}
@@ -121,26 +126,29 @@ func TestPostgreSQL19IdentitySchemaUniquenessAndRLS(t *testing.T) {
 	defer pool.Close()
 
 	masterKey := []byte("0123456789abcdef0123456789abcdef")
-	cipher, _ := crypto.NewEnvelopeCipher(masterKey)
-	hasher := crypto.NewPasswordHasher(crypto.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 4)
-	auditSvc := audit.NewService(audit.NewPostgresRepository(pool))
-	realmSvc := realm.NewService(realm.NewPostgresRepository(pool, auditSvc), cipher)
-	idSvc := identity.NewService(identity.NewPostgresRepository(pool, auditSvc), hasher, masterKey)
+	txManager := postgres.NewTxManager(pool)
+	cipher, _ := cryptoadapter.NewEnvelopeCipher(masterKey)
+	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
+	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
+	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 4)
+	auditSvc := auditusecase.NewService(postgres.NewAuditRepository(pool))
+	realmSvc := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditSvc)
+	idSvc := identityusecase.NewService(postgres.NewIdentityRepository(pool), hasher, indexHasher, txManager, auditSvc, nil)
 
-	realmA, err := realmSvc.Create(ctx, nil, realm.CreateParams{Slug: "id-a-" + uuid.NewString()[:8], DisplayName: "ID A"})
+	realmA, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: "id-a-" + uuid.NewV4().String()[:8], DisplayName: "ID A"})
 	if err != nil {
 		t.Fatalf("create realmA: %v", err)
 	}
-	realmB, err := realmSvc.Create(ctx, nil, realm.CreateParams{Slug: "id-b-" + uuid.NewString()[:8], DisplayName: "ID B"})
+	realmB, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: "id-b-" + uuid.NewV4().String()[:8], DisplayName: "ID B"})
 	if err != nil {
 		t.Fatalf("create realmB: %v", err)
 	}
 
 	for _, rID := range []uuid.UUID{realmA.ID, realmB.ID} {
-		draft, err := idSvc.CreateSchemaDraft(ctx, rID, nil, identity.SchemaDefinition{
-			Attributes: []identity.AttributeDefinition{
-				{Name: "name", Label: "Nome", Type: identity.TypeString, Required: true},
-				{Name: "email", Label: "E-mail", Type: identity.TypeEmail, Required: true, Unique: true, LoginIdentifier: true},
+		draft, err := idSvc.CreateSchemaDraft(ctx, rID, nil, identityentity.SchemaDefinition{
+			Attributes: []identityentity.AttributeDefinition{
+				{Name: "name", Label: "Nome", Type: identityentity.TypeString, Required: true},
+				{Name: "email", Label: "E-mail", Type: identityentity.TypeEmail, Required: true, Unique: true, LoginIdentifier: true},
 			},
 		})
 		if err != nil {
@@ -163,7 +171,7 @@ func TestPostgreSQL19IdentitySchemaUniquenessAndRLS(t *testing.T) {
 			}, "")
 			if err == nil {
 				wins.Add(1)
-			} else if errors.Is(err, identity.ErrDuplicateAttribute) {
+			} else if errors.Is(err, identityentity.ErrDuplicateAttribute) {
 				dupes.Add(1)
 			} else {
 				t.Errorf("unexpected error: %v", err)

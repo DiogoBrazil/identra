@@ -17,7 +17,7 @@ func StaticFS() fs.FS {
 
 // ParseTemplates parses all SSR authentication templates paired with layout.html.
 func ParseTemplates() (map[string]*template.Template, error) {
-	pages := []string{"login.html", "register.html", "account.html", "consent.html", "error.html", "forgot_password.html", "reset_password.html", "mfa.html", "mfa_setup.html"}
+	pages := []string{"login.html", "register.html", "account.html", "consent.html", "error.html", "forgot_password.html", "reset_password.html", "mfa.html", "mfa_setup.html", "verify_email.html", "logout_confirm.html"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		tmpl, err := template.ParseFS(rawFS, "templates/layout.html", "templates/"+p)

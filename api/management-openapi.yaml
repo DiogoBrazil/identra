@@ -1,0 +1,411 @@
+openapi: 3.1.0
+info:
+  title: Identra Realm Management API
+  version: 1.0.0
+  description: >
+    REST API for service accounts: confidential clients that an administrator granted
+    management permissions (settings.service_account in the Admin API). Each realm serves its own
+    copy under its issuer, and a service account only ever acts on its own realm.
+
+
+    Authentication: obtain an access token at the realm token endpoint with the
+    client_credentials grant (client_id and secret through HTTP Basic, RFC 6749 §2.3.1):
+
+        POST {issuer}/token
+        Authorization: Basic base64(client_id:client_secret)
+        Content-Type: application/x-www-form-urlencoded
+
+        grant_type=client_credentials[&scope=identra:users:read ...]
+
+    The response carries a JWT access token (typ at+jwt, ES256) with sub = client_id,
+    aud = [{issuer}/api/v1] and the granted permissions in scope; no refresh or ID token. Without
+    a scope parameter every permission is granted; otherwise each requested scope must be one.
+    Send it as "Authorization: Bearer <token>". On every call the client is checked again: a
+    disabled client, a disabled service account or a withdrawn permission is refused at once,
+    even for tokens already issued.
+
+
+    Rules that keep a service account from widening its own access: it cannot create a service
+    account, change one, rotate its secret or delete it (that stays in the admin console), and it
+    cannot change itself. Sensitive user attributes are returned as "[SENSITIVE]". Writes are
+    recorded in the audit log with actor_type "client" and the client's id.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: "{issuer}/api/v1"
+    variables:
+      issuer:
+        default: https://sso.example.com/realms/acme
+        description: The realm issuer, as in its discovery document.
+
+security:
+  - serviceAccount: []
+
+tags:
+  - name: Users
+  - name: Clients
+  - name: Realm
+
+paths:
+  /users:
+    get:
+      tags: [Users]
+      summary: List the realm's users
+      description: Requires identra:users:read.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Users, sensitive attributes masked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Users]
+      summary: Create a user
+      description: >
+        Requires identra:users:write. Attributes follow the realm's published schema. Unless
+        email_verified is true, a verification link is e-mailed when the instance can send it, and
+        the user signs in only after using it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [attributes]
+              additionalProperties: false
+              properties:
+                attributes: { type: object, additionalProperties: true }
+                password: { type: string, description: Optional; must meet the realm's minimum length. }
+                email_verified: { type: boolean, default: false }
+      responses:
+        "201":
+          description: Created.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/User"
+                  - type: object
+                    properties:
+                      verification_email_sent: { type: boolean }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Problem" }
+  /users/{user_id}:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    get:
+      tags: [Users]
+      summary: Get a user
+      description: Requires identra:users:read.
+      responses:
+        "200":
+          description: The user, sensitive attributes masked.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+    patch:
+      tags: [Users]
+      summary: Update a user's attributes or e-mail verification
+      description: >
+        Requires identra:users:write and the current version (If-Match or version). A changed
+        e-mail address must be verified again unless email_verified is true in the same request.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                version: { type: integer }
+                attributes: { type: object, additionalProperties: true }
+                email_verified: { type: boolean }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "412": { $ref: "#/components/responses/Problem" }
+        "428": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Users]
+      summary: Delete a user
+      description: Requires identra:users:write and If-Match with the current version.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "412": { $ref: "#/components/responses/Problem" }
+        "428": { $ref: "#/components/responses/Problem" }
+
+  /clients:
+    get:
+      tags: [Clients]
+      summary: List the realm's clients
+      description: Requires identra:clients:read.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Clients, in the Admin API format.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { type: object } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Clients]
+      summary: Create a client
+      description: >
+        Requires identra:clients:write. Same body as the Admin API (CreateClientRequest), except
+        that settings.service_account is refused (403). A confidential client's secret is returned
+        once, as client_secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201": { description: Created. }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "412": { $ref: "#/components/responses/Problem" }
+  /clients/{client_id}:
+    parameters:
+      - $ref: "#/components/parameters/ClientRefID"
+    get:
+      tags: [Clients]
+      summary: Get a client
+      description: Requires identra:clients:read.
+      responses:
+        "200": { description: The client. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+    patch:
+      tags: [Clients]
+      summary: Update a client
+      description: >
+        Requires identra:clients:write and the current version. Refused (403) for the caller itself,
+        for clients with a service account and when settings.service_account is sent.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: Updated. }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "412": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Clients]
+      summary: Delete a client
+      description: Requires identra:clients:write and If-Match. Refused for the caller and for service accounts.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /clients/{client_id}/disable:
+    parameters:
+      - $ref: "#/components/parameters/ClientRefID"
+    post:
+      tags: [Clients]
+      summary: Disable a client
+      description: Requires identra:clients:write and If-Match. Refused for the caller and for service accounts.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200": { description: Disabled. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /clients/{client_id}/secrets/rotate:
+    parameters:
+      - $ref: "#/components/parameters/ClientRefID"
+    post:
+      tags: [Clients]
+      summary: Rotate a confidential client's secret
+      description: Requires identra:clients:write. Refused for the caller and for service accounts.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                grace_period_seconds: { type: integer, minimum: 0, maximum: 604800 }
+      responses:
+        "200":
+          description: The new secret, shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  client_secret: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /realm:
+    get:
+      tags: [Realm]
+      summary: Get the realm
+      description: Requires identra:realm:read.
+      responses:
+        "200": { description: The realm, in the Admin API format. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      tags: [Realm]
+      summary: Update the realm's display name, settings or theme
+      description: Requires identra:realm:write and the current version. The status cannot be changed here.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                version: { type: integer }
+                display_name: { type: string }
+                settings: { type: object }
+                theme: { type: object }
+      responses:
+        "200": { description: Updated. }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "412": { $ref: "#/components/responses/Problem" }
+
+components:
+  securitySchemes:
+    serviceAccount:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: "{issuer}/token"
+          scopes:
+            identra:users:read: List and read users.
+            identra:users:write: Create, update and delete users.
+            identra:clients:read: List and read clients.
+            identra:clients:write: Create, update, disable, delete and rotate secrets of regular clients.
+            identra:realm:read: Read the realm.
+            identra:realm:write: Update the realm's display name, settings and theme.
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    UserID:
+      name: user_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ClientRefID:
+      name: client_id
+      in: path
+      required: true
+      description: The client's internal id (uuid), not its OAuth client_id.
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      description: The resource version from its ETag, for example "3".
+      schema: { type: string }
+  headers:
+    ETag:
+      description: The resource version.
+      schema: { type: string }
+  schemas:
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        realm_id: { type: string, format: uuid }
+        enabled: { type: boolean }
+        attributes: { type: object, additionalProperties: true }
+        schema_version: { type: integer }
+        version: { type: integer }
+        email_verified_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+  responses:
+    Problem:
+      description: Error.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unauthorized:
+      description: Missing, invalid or expired token, or a client that is disabled or no longer a service account.
+      headers:
+        WWW-Authenticate: { schema: { type: string } }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Forbidden:
+      description: >
+        The permission is missing from the token or no longer granted (insufficient_scope), or
+        the action is not allowed to service accounts.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }

@@ -3,6 +3,9 @@
 POSTGRES_PORT ?= 5435
 export POSTGRES_PORT
 
+# Host port published by compose.yml; read from .env (not exported, so compose keeps reading .env itself).
+IDENTRA_PORT ?= $(or $(shell sed -n 's/^IDENTRA_PORT=\([0-9]*\).*/\1/p' .env 2>/dev/null),28080)
+
 ADMIN_EMAIL ?= admin@example.com
 ADMIN_PASSWORD ?= identra-dev-admin-password-15+
 
@@ -23,12 +26,12 @@ up: ## Build and start full stack (PostgreSQL 19 + migrations + Identra)
 	docker compose up -d --build
 	@echo ""
 	@echo "Identra is starting:"
-	@echo "  Admin UI: http://localhost:18080/admin/"
-	@echo "  Health:   http://localhost:18080/healthz"
+	@echo "  Admin UI: http://localhost:$(IDENTRA_PORT)/admin/"
+	@echo "  Health:   http://localhost:$(IDENTRA_PORT)/healthz"
 	@echo "  Metrics:  http://127.0.0.1:9090/metrics"
 	@echo "  E-mails:  http://127.0.0.1:8027 (Mailpit)"
 	@echo ""
-	@echo "First-time setup? Run: make bootstrap-admin"
+	@echo "The first admin is created at startup from ADMIN_EMAIL / ADMIN_PASSWORD in .env."
 
 down: ## Stop and remove containers (preserve database volume)
 	docker compose down
@@ -57,7 +60,7 @@ db-up: ## Start only PostgreSQL 19 (host port POSTGRES_PORT, default 5435)
 migrate: ## Run Goose database migrations via Docker
 	docker compose run --rm migrate
 
-bootstrap-admin: ## Create initial global admin (override ADMIN_EMAIL / ADMIN_PASSWORD)
+bootstrap-admin: ## Manually create initial global admin (alternative to the startup seed)
 	docker compose run --rm --no-deps \
 		-e IDENTRA_BOOTSTRAP_PASSWORD="$(ADMIN_PASSWORD)" \
 		identra bootstrap-admin --email "$(ADMIN_EMAIL)"
@@ -66,8 +69,8 @@ psql: ## Open interactive psql shell in the PostgreSQL container
 	docker compose exec postgres psql -U postgres -d identra
 
 health: ## Check HTTP healthz and readyz endpoints
-	curl -fsS http://127.0.0.1:18080/healthz && echo ""
-	curl -fsS http://127.0.0.1:18080/readyz && echo ""
+	curl -fsS http://127.0.0.1:$(IDENTRA_PORT)/healthz && echo ""
+	curl -fsS http://127.0.0.1:$(IDENTRA_PORT)/readyz && echo ""
 
 # --- Frontend & Go Build ---
 

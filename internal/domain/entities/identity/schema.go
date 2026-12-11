@@ -1,0 +1,518 @@
+package identity
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"time"
+	"uuid"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// AttributeType enumerates supported dynamic user profile attribute types.
+type AttributeType string
+
+const (
+	TypeString   AttributeType = "string"
+	TypeInteger  AttributeType = "integer"
+	TypeDecimal  AttributeType = "decimal"
+	TypeBoolean  AttributeType = "boolean"
+	TypeDate     AttributeType = "date"
+	TypeDateTime AttributeType = "datetime"
+	TypeEmail    AttributeType = "email"
+	TypePhone    AttributeType = "phone"
+	TypeCPF      AttributeType = "cpf"
+	TypeEnum     AttributeType = "enum"
+	TypeArray    AttributeType = "array"
+)
+
+const (
+	MaxAttributesPerRealm  = 50
+	MaxAttributesJSONBytes = 32 * 1024
+	MaxStringValueLen      = 2048
+	MaxArrayItems          = 50
+	MaxEnumOptions         = 100
+	MaxRegexPatternLen     = 256
+	schemaResourceURI      = "https://identra.dev/schemas/realm-user.json"
+)
+
+var (
+	attrNameRegexp = regexp.MustCompile(`^[a-z][a-z0-9_]{1,48}$`)
+
+	reservedAttributeNames = []string{
+		// OIDC / JWT reserved claims
+		"iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "azp",
+		"auth_time", "acr", "amr", "sid", "jti", "at_hash", "c_hash",
+		// Internal identity / security fields
+		"id", "realm_id", "enabled", "locked_until", "schema_version", "version",
+		"created_at", "updated_at", "password", "password_hash", "totp_secret",
+		"is_global_admin", "role", "roles",
+	}
+
+	ErrInvalidSchemaDefinition  = errors.New("invalid dynamic user schema definition")
+	ErrReservedAttributeName    = errors.New("attribute name is reserved")
+	ErrIncompatibleSchemaChange = errors.New("incompatible schema transition")
+	ErrProfileTooLarge          = errors.New("user attributes JSON exceeds 32 KiB limit")
+	ErrInvalidUserAttributes    = errors.New("user attributes failed schema validation")
+	ErrInvalidClaimSource       = errors.New("invalid claim source attribute")
+)
+
+// AttributeValidation defines declarative validation bounds for an attribute.
+type AttributeValidation struct {
+	MinLength     *int          `json:"min_length,omitempty"`
+	MaxLength     *int          `json:"max_length,omitempty"`
+	Min           *float64      `json:"min,omitempty"`
+	Max           *float64      `json:"max,omitempty"`
+	Pattern       string        `json:"pattern,omitempty"`
+	EnumOptions   []string      `json:"enum_options,omitempty"`
+	ArrayItemType AttributeType `json:"array_item_type,omitempty"`
+	MaxItems      *int          `json:"max_items,omitempty"`
+	CaseSensitive *bool         `json:"case_sensitive,omitempty"`
+}
+
+// AttributeDefinition describes a single dynamic attribute within a realm's user schema.
+type AttributeDefinition struct {
+	ID                   uuid.UUID           `json:"id"`
+	Name                 string              `json:"name"`
+	Label                string              `json:"label"`
+	Description          string              `json:"description,omitempty"`
+	Type                 AttributeType       `json:"type"`
+	Required             bool                `json:"required"`
+	Unique               bool                `json:"unique"`
+	Searchable           bool                `json:"searchable"`
+	LoginIdentifier      bool                `json:"login_identifier"`
+	EditableByUser       bool                `json:"editable_by_user"`
+	VisibleToUser        bool                `json:"visible_to_user"`
+	Sensitive            bool                `json:"sensitive"`
+	VerificationRequired bool                `json:"verification_required"`
+	Validation           AttributeValidation `json:"validation,omitempty"`
+	DefaultValue         any                 `json:"default_value,omitempty"`
+	DisplayOrder         int                 `json:"display_order"`
+	// ShowOnRegistration controls whether an optional attribute appears in self-registration.
+	// nil keeps the legacy behaviour (shown). Required attributes are always shown.
+	ShowOnRegistration *bool `json:"show_on_registration,omitempty"`
+}
+
+// OnRegistration reports whether the attribute is collected by the self-registration form.
+func (a AttributeDefinition) OnRegistration() bool {
+	return a.Required || a.ShowOnRegistration == nil || *a.ShowOnRegistration
+}
+
+// SchemaDefinition holds the complete ordered list of attributes for a realm schema version.
+type SchemaDefinition struct {
+	Attributes []AttributeDefinition `json:"attributes"`
+}
+
+// SchemaStatus tracks the lifecycle of a user schema version.
+type SchemaStatus string
+
+const (
+	SchemaStatusDraft     SchemaStatus = "draft"
+	SchemaStatusPublished SchemaStatus = "published"
+	SchemaStatusArchived  SchemaStatus = "archived"
+)
+
+// SchemaVersion represents a persisted schema version for a realm.
+type SchemaVersion struct {
+	ID            uuid.UUID        `json:"id"`
+	RealmID       uuid.UUID        `json:"realm_id"`
+	VersionNumber int              `json:"version_number"`
+	Status        SchemaStatus     `json:"status"`
+	Definition    SchemaDefinition `json:"definition"`
+	JSONSchema    json.RawMessage  `json:"json_schema"`
+	CreatedAt     time.Time        `json:"created_at"`
+	PublishedAt   *time.Time       `json:"published_at,omitempty"`
+}
+
+// SchemaImpactReport summarizes changes and potential compatibility impact before publishing.
+type SchemaImpactReport struct {
+	AddedAttributes         []string    `json:"added_attributes"`
+	RemovedAttributeIDs     []uuid.UUID `json:"removed_attribute_ids"`
+	NewlyRequiredIDs        []uuid.UUID `json:"newly_required_ids"`
+	NewlyUniqueIDs          []uuid.UUID `json:"newly_unique_ids"`
+	NewlyLoginIdentifierIDs []uuid.UUID `json:"newly_login_identifier_ids"`
+	AffectedUsersCount      int64       `json:"affected_users_count"`
+}
+
+// CompiledSchema validates user attribute documents using JSON Schema Draft 2020-12
+// plus domain-specific format normalizers and RE2 regexes.
+type CompiledSchema struct {
+	Definition    SchemaDefinition
+	JSONSchemaRaw json.RawMessage
+	jsonSchema    *jsonschema.Schema
+	byName        map[string]AttributeDefinition
+	compiledRegex map[string]*regexp.Regexp
+}
+
+// PrepareAndCompile validates def, assigns missing attribute UUIDs, builds a strict
+// JSON Schema Draft 2020-12 document (`additionalProperties: false`), and compiles it.
+func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
+	if len(def.Attributes) == 0 || len(def.Attributes) > MaxAttributesPerRealm {
+		return nil, fmt.Errorf("%w: attribute count must be between 1 and %d", ErrInvalidSchemaDefinition, MaxAttributesPerRealm)
+	}
+
+	seenIDs := make(map[uuid.UUID]struct{}, len(def.Attributes))
+	seenNames := make(map[string]struct{}, len(def.Attributes))
+	byName := make(map[string]AttributeDefinition, len(def.Attributes))
+	compiledRegex := make(map[string]*regexp.Regexp)
+
+	properties := make(map[string]any, len(def.Attributes))
+	required := make([]string, 0)
+	hasLoginIdentifier := false
+
+	for i := range def.Attributes {
+		attr := &def.Attributes[i]
+		if attr.ID == uuid.Nil() {
+			id := uuid.NewV7()
+			attr.ID = id
+		}
+		if _, dup := seenIDs[attr.ID]; dup {
+			return nil, fmt.Errorf("%w: duplicate attribute id %s", ErrInvalidSchemaDefinition, attr.ID)
+		}
+		seenIDs[attr.ID] = struct{}{}
+
+		if !attrNameRegexp.MatchString(attr.Name) {
+			return nil, fmt.Errorf("%w: invalid attribute name %q", ErrInvalidSchemaDefinition, attr.Name)
+		}
+		if slices.Contains(reservedAttributeNames, attr.Name) {
+			return nil, fmt.Errorf("%w: %q cannot be used as an attribute name", ErrReservedAttributeName, attr.Name)
+		}
+		if _, dup := seenNames[attr.Name]; dup {
+			return nil, fmt.Errorf("%w: duplicate attribute name %q", ErrInvalidSchemaDefinition, attr.Name)
+		}
+		seenNames[attr.Name] = struct{}{}
+
+		if attr.Label == "" || len(attr.Label) > 100 {
+			return nil, fmt.Errorf("%w: attribute %q label must be 1..100 characters", ErrInvalidSchemaDefinition, attr.Name)
+		}
+		if attr.LoginIdentifier {
+			hasLoginIdentifier = true
+			if !attr.Unique {
+				return nil, fmt.Errorf("%w: login_identifier %q must also have unique=true", ErrInvalidSchemaDefinition, attr.Name)
+			}
+			switch attr.Type {
+			case TypeString, TypeEmail, TypePhone, TypeCPF:
+			default:
+				return nil, fmt.Errorf("%w: attribute type %q cannot be a login_identifier", ErrInvalidSchemaDefinition, attr.Type)
+			}
+		}
+		if attr.VerificationRequired && attr.Type != TypeEmail && attr.Type != TypePhone {
+			return nil, fmt.Errorf("%w: verification_required only supported for email or phone", ErrInvalidSchemaDefinition)
+		}
+
+		propSchema, re, err := buildPropertySchema(*attr)
+		if err != nil {
+			return nil, err
+		}
+		if re != nil {
+			compiledRegex[attr.Name] = re
+		}
+		properties[attr.Name] = propSchema
+		if attr.Required {
+			required = append(required, attr.Name)
+		}
+		byName[attr.Name] = *attr
+	}
+	if !hasLoginIdentifier {
+		return nil, fmt.Errorf("%w: at least one attribute must be a login_identifier", ErrInvalidSchemaDefinition)
+	}
+
+	rawDoc := map[string]any{
+		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           properties,
+	}
+	if len(required) > 0 {
+		rawDoc["required"] = required
+	}
+
+	rawBytes, err := json.Marshal(rawDoc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal compiled json schema: %w", err)
+	}
+
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(rawBytes))
+	if err != nil {
+		return nil, fmt.Errorf("decode compiled json schema: %w", err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource(schemaResourceURI, doc); err != nil {
+		return nil, fmt.Errorf("add json schema resource: %w", err)
+	}
+	compiled, err := c.Compile(schemaResourceURI)
+	if err != nil {
+		return nil, fmt.Errorf("compile json schema: %w", err)
+	}
+
+	return &CompiledSchema{
+		Definition:    def,
+		JSONSchemaRaw: rawBytes,
+		jsonSchema:    compiled,
+		byName:        byName,
+		compiledRegex: compiledRegex,
+	}, nil
+}
+
+func buildPropertySchema(attr AttributeDefinition) (map[string]any, *regexp.Regexp, error) {
+	prop := make(map[string]any)
+	var re *regexp.Regexp
+
+	if attr.Validation.Pattern != "" {
+		if len(attr.Validation.Pattern) > MaxRegexPatternLen {
+			return nil, nil, fmt.Errorf("%w: regex pattern for %q exceeds %d chars", ErrInvalidSchemaDefinition, attr.Name, MaxRegexPatternLen)
+		}
+		var err error
+		re, err = regexp.Compile(attr.Validation.Pattern)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: invalid regex for %q: %v", ErrInvalidSchemaDefinition, attr.Name, err)
+		}
+	}
+
+	switch attr.Type {
+	case TypeString, TypeEmail, TypePhone, TypeCPF, TypeDate, TypeDateTime:
+		prop["type"] = "string"
+		maxLen := MaxStringValueLen
+		if attr.Validation.MaxLength != nil && *attr.Validation.MaxLength > 0 && *attr.Validation.MaxLength <= MaxStringValueLen {
+			maxLen = *attr.Validation.MaxLength
+		}
+		prop["maxLength"] = maxLen
+		if attr.Validation.MinLength != nil && *attr.Validation.MinLength >= 0 {
+			prop["minLength"] = *attr.Validation.MinLength
+		}
+	case TypeInteger:
+		prop["type"] = "integer"
+		if attr.Validation.Min != nil {
+			prop["minimum"] = *attr.Validation.Min
+		}
+		if attr.Validation.Max != nil {
+			prop["maximum"] = *attr.Validation.Max
+		}
+	case TypeDecimal:
+		prop["type"] = "number"
+		if attr.Validation.Min != nil {
+			prop["minimum"] = *attr.Validation.Min
+		}
+		if attr.Validation.Max != nil {
+			prop["maximum"] = *attr.Validation.Max
+		}
+	case TypeBoolean:
+		prop["type"] = "boolean"
+	case TypeEnum:
+		opts := attr.Validation.EnumOptions
+		if len(opts) == 0 || len(opts) > MaxEnumOptions {
+			return nil, nil, fmt.Errorf("%w: enum %q must have 1..%d options", ErrInvalidSchemaDefinition, attr.Name, MaxEnumOptions)
+		}
+		prop["type"] = "string"
+		prop["enum"] = opts
+	case TypeArray:
+		maxItems := MaxArrayItems
+		if attr.Validation.MaxItems != nil && *attr.Validation.MaxItems > 0 && *attr.Validation.MaxItems <= MaxArrayItems {
+			maxItems = *attr.Validation.MaxItems
+		}
+		itemSchema, err := scalarItemSchema(attr.Validation.ArrayItemType)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: array %q %v", ErrInvalidSchemaDefinition, attr.Name, err)
+		}
+		prop["type"] = "array"
+		prop["maxItems"] = maxItems
+		prop["items"] = itemSchema
+	default:
+		return nil, nil, fmt.Errorf("%w: unsupported attribute type %q", ErrInvalidSchemaDefinition, attr.Type)
+	}
+
+	return prop, re, nil
+}
+
+func scalarItemSchema(t AttributeType) (map[string]any, error) {
+	switch t {
+	case "", TypeString:
+		return map[string]any{"type": "string", "maxLength": MaxStringValueLen}, nil
+	case TypeInteger:
+		return map[string]any{"type": "integer"}, nil
+	case TypeDecimal:
+		return map[string]any{"type": "number"}, nil
+	case TypeBoolean:
+		return map[string]any{"type": "boolean"}, nil
+	default:
+		return nil, fmt.Errorf("unsupported array_item_type %q (nested objects/arrays disallowed)", t)
+	}
+}
+
+// ValidateAttributes enforces JSON size cap, JSON Schema Draft 2020-12 compliance,
+// RE2 regexes, and domain-specific formats (email, cpf, phone, date, datetime).
+func (cs *CompiledSchema) ValidateAttributes(attrs map[string]any) (json.RawMessage, error) {
+	if attrs == nil {
+		attrs = map[string]any{}
+	}
+	raw, err := json.Marshal(attrs)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal attributes: %v", ErrInvalidUserAttributes, err)
+	}
+	if len(raw) > MaxAttributesJSONBytes {
+		return nil, ErrProfileTooLarge
+	}
+
+	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%w: decode attributes: %v", ErrInvalidUserAttributes, err)
+	}
+	if err := cs.jsonSchema.Validate(inst); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidUserAttributes, err)
+	}
+
+	for name, val := range attrs {
+		attr, ok := cs.byName[name]
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown attribute %q", ErrInvalidUserAttributes, name)
+		}
+		if err := cs.validateSpecializedValue(attr, val); err != nil {
+			return nil, err
+		}
+	}
+
+	return raw, nil
+}
+
+func (cs *CompiledSchema) validateSpecializedValue(attr AttributeDefinition, val any) error {
+	if val == nil {
+		return nil
+	}
+	strVal, isStr := val.(string)
+	if isStr {
+		if re := cs.compiledRegex[attr.Name]; re != nil && !re.MatchString(strVal) {
+			return fmt.Errorf("%w: attribute %q does not match pattern", ErrInvalidUserAttributes, attr.Name)
+		}
+	}
+
+	switch attr.Type {
+	case TypeEmail:
+		if _, err := NormalizeEmail(strVal); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+		}
+	case TypeCPF:
+		if _, err := NormalizeCPF(strVal); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+		}
+	case TypePhone:
+		if _, err := NormalizePhone(strVal); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+		}
+	case TypeDate:
+		if _, err := time.Parse("2006-01-02", strVal); err != nil {
+			return fmt.Errorf("%w: %s must be YYYY-MM-DD", ErrInvalidUserAttributes, attr.Name)
+		}
+	case TypeDateTime:
+		if _, err := time.Parse(time.RFC3339, strVal); err != nil {
+			return fmt.Errorf("%w: %s must be RFC3339", ErrInvalidUserAttributes, attr.Name)
+		}
+	}
+	return nil
+}
+
+// NormalizeUniqueValue returns the normalized index value for a unique attribute,
+// applying HMAC-SHA256 when the attribute is marked sensitive.
+func NormalizeUniqueValue(masterKey []byte, realmID uuid.UUID, attr AttributeDefinition, raw any) (string, error) {
+	strVal, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%w: unique attribute %q must be a string", ErrInvalidUserAttributes, attr.Name)
+	}
+	var normalized string
+	var err error
+	switch attr.Type {
+	case TypeEmail:
+		normalized, err = NormalizeEmail(strVal)
+	case TypeCPF:
+		normalized, err = NormalizeCPF(strVal)
+	case TypePhone:
+		normalized, err = NormalizePhone(strVal)
+	case TypeString:
+		caseSensitive := attr.Validation.CaseSensitive != nil && *attr.Validation.CaseSensitive
+		normalized, err = NormalizeStringIdentifier(strVal, caseSensitive)
+	default:
+		return "", fmt.Errorf("%w: type %q cannot be unique", ErrInvalidSchemaDefinition, attr.Type)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+	}
+	if attr.Sensitive {
+		return DeriveSensitiveIndexValue(masterKey, realmID, attr.ID, normalized)
+	}
+	return normalized, nil
+}
+
+// ValidateSchemaTransition checks compatibility between prev and next schema definitions,
+// rejecting destructive type changes on existing attributes and summarizing impact.
+func ValidateSchemaTransition(prev, next SchemaDefinition) (SchemaImpactReport, error) {
+	prevByID := make(map[uuid.UUID]AttributeDefinition, len(prev.Attributes))
+	for _, a := range prev.Attributes {
+		prevByID[a.ID] = a
+	}
+
+	nextByID := make(map[uuid.UUID]AttributeDefinition, len(next.Attributes))
+	var report SchemaImpactReport
+	for _, a := range next.Attributes {
+		nextByID[a.ID] = a
+		old, existed := prevByID[a.ID]
+		if !existed {
+			report.AddedAttributes = append(report.AddedAttributes, a.Name)
+			if a.Required {
+				report.NewlyRequiredIDs = append(report.NewlyRequiredIDs, a.ID)
+			}
+			if a.Unique {
+				report.NewlyUniqueIDs = append(report.NewlyUniqueIDs, a.ID)
+			}
+			if a.LoginIdentifier {
+				report.NewlyLoginIdentifierIDs = append(report.NewlyLoginIdentifierIDs, a.ID)
+			}
+			continue
+		}
+		if old.Type != a.Type {
+			return SchemaImpactReport{}, fmt.Errorf("%w: cannot change type of attribute %q from %s to %s",
+				ErrIncompatibleSchemaChange, a.Name, old.Type, a.Type)
+		}
+		if old.Name != a.Name {
+			// Stored profiles are keyed by name, so a rename would orphan existing values.
+			return SchemaImpactReport{}, fmt.Errorf("%w: cannot rename attribute %q to %q",
+				ErrIncompatibleSchemaChange, old.Name, a.Name)
+		}
+		if !old.Required && a.Required {
+			report.NewlyRequiredIDs = append(report.NewlyRequiredIDs, a.ID)
+		}
+		if !old.Unique && a.Unique {
+			report.NewlyUniqueIDs = append(report.NewlyUniqueIDs, a.ID)
+		}
+		if !old.LoginIdentifier && a.LoginIdentifier {
+			report.NewlyLoginIdentifierIDs = append(report.NewlyLoginIdentifierIDs, a.ID)
+		}
+	}
+
+	for _, old := range prev.Attributes {
+		if _, stillPresent := nextByID[old.ID]; !stillPresent {
+			report.RemovedAttributeIDs = append(report.RemovedAttributeIDs, old.ID)
+		}
+	}
+	return report, nil
+}
+
+// ClaimSource resolves attrName as the source of a token claim. Sensitive attributes are never
+// released, and the attribute type must be one of allowedTypes when that list is not empty.
+func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (AttributeDefinition, error) {
+	for _, a := range d.Attributes {
+		if a.Name != attrName {
+			continue
+		}
+		if a.Sensitive {
+			return AttributeDefinition{}, fmt.Errorf("%w: attribute %q is sensitive and cannot be released as a claim", ErrInvalidClaimSource, attrName)
+		}
+		if len(allowedTypes) > 0 && !slices.Contains(allowedTypes, string(a.Type)) {
+			return AttributeDefinition{}, fmt.Errorf("%w: attribute %q has type %s, expected one of %v", ErrInvalidClaimSource, attrName, a.Type, allowedTypes)
+		}
+		return a, nil
+	}
+	return AttributeDefinition{}, fmt.Errorf("%w: attribute %q does not exist in the published schema", ErrInvalidClaimSource, attrName)
+}

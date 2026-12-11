@@ -8,16 +8,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"uuid"
 
-	"github.com/google/uuid"
-
-	"github.com/DiogoBrazil/identra/internal/platform/httpserver"
-	"github.com/DiogoBrazil/identra/internal/platform/telemetry"
+	inboundhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http"
+	"github.com/DiogoBrazil/identra/internal/infrastructure/telemetry"
 	adminweb "github.com/DiogoBrazil/identra/web/admin"
 )
 
 func newE2ERouter(metrics *telemetry.Metrics) http.Handler {
-	return httpserver.NewRouter(httpserver.Dependencies{
+	return inboundhttp.NewRouter(inboundhttp.Dependencies{
 		Metrics:      metrics,
 		CookieSecure: true,
 		ReadyCheck: func(context.Context) error {

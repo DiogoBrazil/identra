@@ -1,0 +1,113 @@
+# Arquitetura do Backend do Identra (Hexagonal / Ports and Adapters)
+
+Este documento descreve a arquitetura hexagonal do backend Go do Identra, a direção permitida das dependências, o funcionamento da composição no `bootstrap`, as diretrizes para novas funcionalidades e o guia de substituição de adapters externos (incluindo o PostgreSQL).
+
+---
+
+## 1. Visão Geral das Camadas
+
+```text
+cmd/identra/                # Entrypoint fino da CLI (delega tudo para internal/bootstrap)
+internal/
+├── arch_test.go            # Verificação automatizada de fronteiras entre camadas (go/parser)
+├── domain/entities/        # Regras de negócio, entidades, VOs, invariantes e erros de domínio
+├── application/
+│   ├── port/inbound/       # Contratos dos casos de uso consumidos por HTTP, OIDC, CLI e workers
+│   ├── port/outbound/      # Contratos de saída (repositórios, TxManager, cripto, SMTP, rate limit, logout)
+│   └── usecase/            # Casos de uso / serviços de aplicação (orquestração e regras de aplicação)
+├── adapters/
+│   ├── inbound/            # Pontos de entrada (HTTP raiz, Admin REST API, API de gerenciamento, Auth SSR UI, OIDC Provider)
+│   └── outbound/           # Implementações concretas (PostgreSQL, Argon2id/AES-GCM/ES256/TOTP, SMTP, HTTP anti-SSRF, rate limiter)
+├── infrastructure/         # Configuração, pool/migrations PostgreSQL, factory *http.Server, logger/métricas
+├── bootstrap/              # Composition Root: único local que instancia e conecta implementações concretas
+├── shared/                 # Utilitários genuinamente transversais (correlation IDs e redaction)
+└── testsupport/            # Fakes em memória das portas outbound para testes isolados
+```
+
+### Responsabilidades de Cada Camada
+
+- **`internal/domain/entities/*`**: Contém exclusivamente entidades, value objects, regras de validação, normalização, mapeamento puro de claims OIDC e erros sentinela de domínio (`admin`, `audit`, `auth`, `client`, `identity`, `key`, `notify`, `oidc`, `realm`). Não depende de banco de dados, HTTP, bibliotecas OIDC ou infraestrutura.
+- **`internal/application/port/{inbound,outbound}`**: Define os contratos que isolam o núcleo da aplicação. Os ports `outbound` expressam as necessidades reais dos casos de uso sem vazar `pgx`, SQL, `net/http`, `zitadel/oidc` ou detalhes de bibliotecas criptográficas.
+- **`internal/application/usecase/*`**: Orquestra fluxos de negócio, validações cross-domain (ex.: `SchemaReferenceGuard`, `ValidateClaimSettings`, `ValidateClaimSources`), transações atômicas via `outbound.TxManager` e gravação de auditoria via `inbound.AuditUseCase`.
+- **`internal/adapters/inbound/*`**:
+  - `http/`: Router raiz, isolamento por host (`PUBLIC_BASE_URL` vs `ADMIN_BASE_URL`), `/healthz`, `/readyz`, middlewares de segurança (CSP, HSTS, limite de payload, request ID).
+  - `http/admin/`: REST API administrativa (`/api/v1/admin/*`), consumindo exclusivamente interfaces `inbound.*UseCase`.
+  - `http/auth/`: Páginas SSR de autenticação, MFA, recuperação de senha, verificação de e-mail e consentimento OIDC.
+  - `http/management/`: API de gerenciamento por realm (`/realms/{slug}/api/v1/*`) para contas de serviço (`client_credentials`), com checagem ao vivo de permissões ([ADR-0009](adr/0009-contas-de-servico-e-api-de-gerenciamento.md)).
+  - `http/sessioncookie/`: Nomes e limpeza de cookies SSO compartilhados apenas entre adapters HTTP inbound.
+  - `oidc/`: Provedor OAuth 2.0 / OpenID Connect multi-realm (`zitadel/oidc/v3`), usando `outbound.TxManager` e `TransactionalGrantStore` para trocas atômicas em `/token`. Também emite os tokens `client_credentials` das contas de serviço, fornece o verificador desses tokens (`ServiceAccountVerifier`) e encaminha `/realms/{slug}/api/v1/*` ao handler de gerenciamento com o realm já resolvido.
+- **`internal/adapters/outbound/*`**:
+  - `postgres/`: `TxManager` (propaga transações com `set_config` RLS via `context.Context`) e todos os repositórios PostgreSQL 19.
+  - `crypto/`: `EnvelopeCipher` (HKDF-SHA256 + AES-256-GCM), `PasswordHasher` (Argon2id), `ES256KeyGenerator`, `OTPProvider` (`pquerna/otp`) e `HKDFIndexHasher`.
+  - `mail/`: `SMTPSender` com proteção anti-SSRF e TLS obrigatório/configurável.
+  - `httpclient/`: `BackChannelLogoutDispatcher` com dialer anti-SSRF e assinatura JWT ES256 (`go-jose/v4`).
+  - `ratelimit/`: `MultiDimRateLimiter` em memória com janela deslizante por IP, `(realm, IP)` e `(realm, identifier)`.
+- **`internal/infrastructure/*`**: Componentes técnicos puros (`config`, `database`, `httpserver`, `telemetry`), sem conhecimento de domínio ou casos de uso.
+- **`internal/bootstrap/`**: Composition Root da aplicação (`RunServe`, `RunMigrate`, `RunBootstrapAdmin`, `RunRotateMasterKey`, `RunHealthcheck`).
+
+---
+
+## 2. Direção Permitida das Dependências (Verificada Automaticamente)
+
+As dependências sempre apontam **de fora para dentro** (para `application/port` e `domain/entities`). O teste automatizado [`internal/arch_test.go`](../internal/arch_test.go) falha `go test ./...` caso qualquer violação seja introduzida:
+
+| Camada | Pode importar | Proibido importar |
+|---|---|---|
+| `domain/entities/*` | stdlib, `uuid`, outros pacotes de `domain/entities` | `application`, `adapters`, `infrastructure`, `bootstrap`, `pgx`, `net/http`, `zitadel/oidc`, `go-jose`, `pquerna/otp`, `goose` |
+| `application/*` | `domain/entities`, `application/port`, `shared` | `adapters`, `infrastructure`, `bootstrap`, `pgx`, `net/http`, `zitadel/oidc`, `go-jose`, `pquerna/otp`, `goose` |
+| `adapters/inbound/*` | `application/port`, `domain/entities`, `shared`, `infrastructure/telemetry`, `web/*` | `adapters/outbound`, `infrastructure/database`, `bootstrap`, `pgx` |
+| `adapters/outbound/*` | `application/port`, `domain/entities`, `infrastructure/*`, `shared` | `adapters/inbound`, `bootstrap` |
+| `infrastructure/*` | stdlib, drivers/libs externas, `shared`, `migrations` | `domain`, `application`, `adapters`, `bootstrap` |
+| `cmd/*` | stdlib, `internal/bootstrap` | Qualquer outro pacote de `internal/` |
+
+---
+
+## 3. Composição e Injeção de Dependências no `bootstrap`
+
+Toda injeção de dependências é **explícita via construtores** (e structs `Deps` tipadas quando há múltiplas portas). Não existem frameworks de DI, singletons mutáveis, Service Locators nem setters opcionais (`Set...`).
+
+1. `bootstrap.RunServe()` carrega `config.Config`, inicializa `telemetry.NewLogger` e abre `*pgxpool.Pool`.
+2. Instancia os adapters outbound (`postgres.NewTxManager`, `crypto.*`, `ratelimit.*`, `httpclient.*`, `mail.NewSMTPSender` opcional e `postgres.New*Repository`).
+3. Instancia os casos de uso (`audit`, `realm`, `admin`, `client`, `key`, `identity`, `notify`, `auth/{service,mfa,recovery,verification}`), passando apenas interfaces.
+4. Instancia os handlers inbound (`adminhttp.NewHandler`, `authhttp.NewHandler`, `managementhttp.NewHandler`, `inboundoidc.NewMultiRealmHandler`, `inboundhttp.NewRouter`). O handler de gerenciamento entra no provedor OIDC por `ProviderConfig.Management`.
+5. Sobe os listeners HTTP/metrics e o worker assíncrono do outbox com graceful shutdown.
+
+### Transações e Isolamento Multi-Realm (RLS)
+
+Os casos de uso coordenam atomicidade (por exemplo, criação de usuário + registro de auditoria) por meio de `outbound.TxManager`:
+
+- `WithinRealm(ctx, realmID, fn)` abre uma transação com `set_config('identra.realm_id', realmID, true)` e propaga a transação no `ctx`.
+- Qualquer repositório PostgreSQL (inclusive `AuditRepository.Record`) chamado dentro de `fn` reutiliza automaticamente a mesma transação e a mesma política RLS; fora de `fn`, abre sua própria transação isolada.
+- Em testes unitários, `fakes.TxManager` executa `fn(ctx)` diretamente em memória, permitindo testar 100% dos casos de uso sem banco de dados.
+
+---
+
+## 4. Padrão para Implementar Novas Funcionalidades
+
+1. **Domínio**: Crie/estenda entidades, invariantes e erros em `internal/domain/entities/<domínio>/`.
+2. **Ports**: Declare as novas operações necessárias em `internal/application/port/outbound/` e o contrato de entrada em `internal/application/port/inbound/`.
+3. **Caso de uso**: Implemente a regra em `internal/application/usecase/<domínio>/` usando `outbound.TxManager` + `inbound.AuditUseCase` quando houver escrita auditável, acompanhado de testes unitários com fakes em memória.
+4. **Adapters**: Implemente a persistência/integração em `internal/adapters/outbound/` (com verificação `var _ outbound.Port = (*Impl)(nil)`) e o transporte em `internal/adapters/inbound/`.
+5. **Bootstrap**: Conecte as novas dependências em `internal/bootstrap/app.go`.
+6. **Validação**: Execute `go test -race ./...` (que inclui `TestArchitectureBoundaries`).
+
+---
+
+## 5. Como Substituir um Adapter Externo (ex.: PostgreSQL, SMTP, Criptografia)
+
+### Exemplo A: Substituir o provedor de e-mail (SMTP -> API HTTP de provedor externo)
+1. Crie um novo adapter em `internal/adapters/outbound/mail/` (ou `sendgrid/`, `ses/`) implementando `outbound.EmailSender`.
+2. Troque a instanciação em `internal/bootstrap/app.go`.
+3. Nenhum arquivo em `domain/`, `application/` ou `adapters/inbound/` precisa ser alterado.
+
+### Exemplo B: Substituir o PostgreSQL por outro banco de dados
+Os casos de uso (`internal/application/usecase/*`), o domínio (`internal/domain/entities/*`) e os handlers HTTP (`internal/adapters/inbound/http/*`) permanecem intactos. As mudanças concentram-se em:
+1. **`internal/infrastructure/database/`** e **`migrations/`**: conexão, driver e DDL/migrations do novo banco.
+2. **`internal/adapters/outbound/<novo-banco>/`**: implementação de `outbound.TxManager` e das interfaces de repositório (`AdminRepository`, `RealmRepository`, `ClientRepository`, `IdentityRepository`, `KeyStoreRepository`, `MasterKeyRotator`, `AuthRepository`, `MFARepository`, `ActionTokenRepository`, `VerificationTokenRepository`, `OutboxRepository`, `AuditRepository` e `OIDCRepository`).
+3. **`internal/bootstrap/`**: trocar os construtores `postgres.New*` pelos do novo adapter.
+
+### Limitações Tecnológicas Conhecidas e Justificativas
+
+- **PostgreSQL Row-Level Security (RLS) e Advisory Locks**: O isolamento multi-realm em profundidade (`ENABLE` + `FORCE ROW LEVEL SECURITY` e `pg_advisory_xact_lock`) é um requisito central de segurança do Identra (ADR-0003). Em uma eventual migração para um banco sem RLS nativo, o novo adapter de persistência deverá garantir isolamento equivalente em todas as consultas e transações.
+- **`zitadel/oidc/v3` na borda OIDC**: As interfaces `op.Storage` / `op.Client` / `op.AuthRequest` do `zitadel/oidc/v3` continuam encapsuladas exclusivamente nos adapters de protocolo (`internal/adapters/inbound/oidc` e `internal/adapters/outbound/postgres/oidc_repository.go`), mantendo `domain/entities/oidc` e toda a camada `application/` livres da biblioteca.
+- **JSON Schema Draft 2020-12 (`santhosh-tekuri/jsonschema/v6`)**: Mantido em `domain/entities/identity` por ser um motor determinístico de validação de invariantes do schema dinâmico em memória, sem I/O ou dependência de infraestrutura.

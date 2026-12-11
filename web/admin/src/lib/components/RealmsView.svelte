@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { createRealm, disableRealm, getPublishedSchema, getServerInfo, updateRealm } from '../api';
-  import { formatDateTime } from '../format';
+  import { ApiError, createRealm, deleteRealm, disableRealm, enableRealm, getPublishedSchema, getServerInfo, updateRealm } from '../api';
   import type { AttributeDefinition, Realm, ServerInfo, SessionActor } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
   import EmptyState from './ui/EmptyState.svelte';
   import Icon from './ui/Icon.svelte';
+  import IconAction from './ui/IconAction.svelte';
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
+  import Pagination from './ui/Pagination.svelte';
   import StatStrip from './ui/StatStrip.svelte';
 
   interface Props {
@@ -21,20 +22,26 @@
 
   let { actor, realms, selectedRealmID, onSelectRealm, onChanged }: Props = $props();
 
+  const PAGE_SIZE = 5;
+
   let createModal: Modal | undefined = $state();
   let editModal: Modal | undefined = $state();
   let disableModal: Modal | undefined = $state();
+  let deleteModal: Modal | undefined = $state();
 
   let searchQuery = $state('');
   let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
+  let currentPage = $state(1);
   let busy = $state(false);
   let feedback = $state('');
   let errorMsg = $state('');
+  let modalError = $state('');
+  let deleteBlocked = $state<{ usersCount: number; clientsCount: number } | null>(null);
+  let deleteConfirmSlug = $state('');
 
   // Create form state
   let newSlug = $state('');
   let newDisplayName = $state('');
-  let newSelfReg = $state(false);
   let newMfaPolicy = $state<'optional' | 'required'>('optional');
   let newMinPwLen = $state(15);
 
@@ -65,8 +72,9 @@
   const compatibleAttrs = (types: string[]) => editSchemaAttrs.filter((a) => !a.sensitive && (types.length === 0 || types.includes(a.type)));
   const emailAttrs = $derived(editSchemaAttrs.filter((a) => a.type === 'email'));
 
-  // Disable target
+  // Disable & Delete targets
   let disabling: Realm | null = $state(null);
+  let deleting: Realm | null = $state(null);
 
   const filteredRealms = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -76,6 +84,12 @@
       return r.slug.toLowerCase().includes(q) || r.display_name.toLowerCase().includes(q);
     });
   });
+
+  const totalPages = $derived(Math.max(1, Math.ceil(filteredRealms.length / PAGE_SIZE)));
+  const safePage = $derived(Math.min(currentPage, totalPages));
+  const pagedRealms = $derived(
+    filteredRealms.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
+  );
 
   const stats = $derived([
     {
@@ -101,17 +115,16 @@
   ]);
 
   function openCreate() {
-    errorMsg = '';
+    modalError = '';
     newSlug = '';
     newDisplayName = '';
-    newSelfReg = false;
     newMfaPolicy = 'optional';
     newMinPwLen = 15;
     createModal?.open();
   }
 
   function openEdit(r: Realm) {
-    errorMsg = '';
+    modalError = '';
     editing = r;
     editDisplayName = r.display_name;
     editSelfReg = r.settings.self_registration_enabled;
@@ -158,21 +171,29 @@
   }
 
   function openDisable(r: Realm) {
-    errorMsg = '';
+    modalError = '';
     disabling = r;
     disableModal?.open();
+  }
+
+  function openDelete(r: Realm) {
+    modalError = '';
+    deleteBlocked = null;
+    deleteConfirmSlug = '';
+    deleting = r;
+    deleteModal?.open();
   }
 
   async function submitCreate(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    errorMsg = '';
+    modalError = '';
     try {
       const created = await createRealm({
         slug: newSlug.trim(),
         display_name: newDisplayName.trim(),
         settings: {
-          self_registration_enabled: newSelfReg,
+          self_registration_enabled: false,
           mfa_policy: newMfaPolicy,
           password_min_length: newMinPwLen,
           session_ttl_seconds: 86400,
@@ -184,7 +205,7 @@
       onSelectRealm(created.id);
       await onChanged();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível criar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível criar o realm.';
     } finally {
       busy = false;
     }
@@ -194,7 +215,7 @@
     e.preventDefault();
     if (!editing) return;
     busy = true;
-    errorMsg = '';
+    modalError = '';
     try {
       await updateRealm(editing.id, editing.version, {
         display_name: editDisplayName.trim(),
@@ -219,7 +240,7 @@
       feedback = `Configurações do realm "${editing.slug}" atualizadas.`;
       await onChanged();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível atualizar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o realm.';
     } finally {
       busy = false;
     }
@@ -228,14 +249,84 @@
   async function confirmDisable() {
     if (!disabling) return;
     busy = true;
-    errorMsg = '';
+    modalError = '';
     try {
       await disableRealm(disabling.id, disabling.version);
       disableModal?.close();
       feedback = `Realm "${disabling.slug}" desativado.`;
       await onChanged();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível desativar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o realm.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleEnable(r: Realm) {
+    busy = true;
+    errorMsg = '';
+    try {
+      await enableRealm(r.id, r.version);
+      feedback = `Realm "${r.slug}" reativado.`;
+      await onChanged();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o realm.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function disableFromDeleteModal() {
+    if (!deleting) return;
+    busy = true;
+    modalError = '';
+    try {
+      const updated = await disableRealm(deleting.id, deleting.version);
+      deleting = updated;
+      feedback = `Realm "${updated.slug}" desativado.`;
+      await onChanged();
+    } catch (err) {
+      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o realm.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  function formatDependencySummary(usersCount: number, clientsCount: number): string {
+    const parts: string[] = [];
+    if (usersCount > 0) {
+      parts.push(`${usersCount} ${usersCount === 1 ? 'usuário vinculado' : 'usuários vinculados'}`);
+    }
+    if (clientsCount > 0) {
+      parts.push(`${clientsCount} ${clientsCount === 1 ? 'cliente OIDC vinculado' : 'clientes OIDC vinculados'}`);
+    }
+    return parts.join(' e ');
+  }
+
+  async function confirmDelete(e: SubmitEvent) {
+    e.preventDefault();
+    if (!deleting || deleting.status !== 'disabled') return;
+    if (deleteConfirmSlug.trim() !== deleting.slug) return;
+    busy = true;
+    modalError = '';
+    deleteBlocked = null;
+    try {
+      const targetSlug = deleting.slug;
+      await deleteRealm(deleting.id, deleting.version);
+      deleteModal?.close();
+      feedback = `Realm "${targetSlug}" excluído permanentemente.`;
+      await onChanged();
+    } catch (err) {
+      if (err instanceof ApiError && err.problem?.type?.endsWith('/realm_has_dependencies')) {
+        deleteBlocked = {
+          usersCount: err.problem.users_count ?? 0,
+          clientsCount: err.problem.clients_count ?? 0
+        };
+      } else if (err instanceof ApiError && err.problem?.type?.endsWith('/realm_not_disabled')) {
+        modalError = 'Este realm ainda está ativo. Desative-o antes de prosseguir com a exclusão permanente.';
+      } else {
+        modalError = err instanceof Error ? err.message : 'Não foi possível excluir o realm.';
+      }
     } finally {
       busy = false;
     }
@@ -263,6 +354,9 @@
   {#if feedback}
     <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
   {/if}
+  {#if errorMsg}
+    <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
+  {/if}
 
   <!-- Toolbar -->
   {#if realms.length > 0}
@@ -277,10 +371,16 @@
             aria-label="Filtrar realms"
             placeholder="Buscar por slug ou nome…"
             bind:value={searchQuery}
+            oninput={() => { currentPage = 1; }}
             class="input-field pl-9"
           />
         </div>
-        <select aria-label="Filtrar realms por status" bind:value={statusFilter} class="select-field w-auto min-w-36">
+        <select
+          aria-label="Filtrar realms por status"
+          bind:value={statusFilter}
+          onchange={() => { currentPage = 1; }}
+          class="select-field w-auto min-w-36"
+        >
           <option value="all">Todos os status</option>
           <option value="active">Somente ativos</option>
           <option value="disabled">Desativados</option>
@@ -326,29 +426,28 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper table-wrapper-dense">
+    <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper">
       <table class="responsive-table">
         <caption class="visually-hidden">Realms configurados no Identra</caption>
         <thead>
           <tr>
-            <th scope="col">Realm / Slug</th>
+            <th scope="col">Nome</th>
             <th scope="col">Status</th>
             <th scope="col">MFA</th>
             <th scope="col">Autocadastro</th>
-            <th scope="col">Atualizado</th>
-            <th scope="col" class="text-right">Ações</th>
+            <th scope="col">Ações</th>
           </tr>
         </thead>
         <tbody>
-          {#each filteredRealms as realmItem (realmItem.id)}
+          {#each pagedRealms as realmItem (realmItem.id)}
             <tr class:is-selected={realmItem.id === selectedRealmID}>
               <th scope="row">
-                <div class="flex flex-col gap-1">
-                  <div class="flex flex-wrap items-center gap-2">
+                <div class="flex flex-col items-center gap-1">
+                  <div class="flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
                       onclick={() => onSelectRealm(realmItem.id)}
-                      class="text-left font-semibold text-[#141619] hover:text-[#0d5c63] hover:underline underline-offset-2 cursor-pointer"
+                      class="font-semibold text-[#141619] hover:text-[#0d5c63] hover:underline underline-offset-2 cursor-pointer"
                     >
                       {realmItem.display_name}
                     </button>
@@ -356,75 +455,87 @@
                       <Badge tone="brand" label="Selecionado" />
                     {/if}
                   </div>
-                  <div class="flex items-center gap-1 text-xs text-[#656b75]">
+                  <div class="flex items-center justify-center gap-1 text-xs text-[#656b75]">
                     <span class="code-pill">{realmItem.slug}</span>
                     <CopyButton value={realmItem.slug} label="Copiar slug do realm" />
-                    <span class="font-mono text-[11px] text-[#7c8491] ml-1 tabular-nums">v{realmItem.version}</span>
                   </div>
                 </div>
               </th>
               <td data-label="Status">
-                <Badge
-                  tone={realmItem.status === 'active' ? 'success' : 'neutral'}
-                  dot
-                  label={realmItem.status === 'active' ? 'Ativo' : 'Desativado'}
-                />
+                <div class="flex justify-center">
+                  <Badge
+                    tone={realmItem.status === 'active' ? 'success' : 'neutral'}
+                    dot
+                    label={realmItem.status === 'active' ? 'Ativo' : 'Desativado'}
+                  />
+                </div>
               </td>
               <td data-label="MFA">
-                <Badge
-                  tone={realmItem.settings.mfa_policy === 'required' ? 'brand' : 'neutral'}
-                  icon={realmItem.settings.mfa_policy === 'required' ? 'shield' : undefined}
-                  label={realmItem.settings.mfa_policy === 'required' ? 'Obrigatória' : 'Opcional'}
-                />
+                <div class="flex justify-center">
+                  <Badge
+                    tone={realmItem.settings.mfa_policy === 'required' ? 'brand' : 'neutral'}
+                    icon={realmItem.settings.mfa_policy === 'required' ? 'shield' : undefined}
+                    label={realmItem.settings.mfa_policy === 'required' ? 'Obrigatória' : 'Opcional'}
+                  />
+                </div>
               </td>
               <td data-label="Autocadastro">
-                <span class="text-xs font-medium text-[#4a4f57]">
-                  {realmItem.settings.self_registration_enabled ? 'Ativado' : 'Desativado'}
-                </span>
-              </td>
-              <td data-label="Atualizado" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={realmItem.updated_at}>
-                {formatDateTime(realmItem.updated_at)}
+                <div class="flex justify-center">
+                  <Badge
+                    tone={realmItem.settings.self_registration_enabled ? 'success' : 'neutral'}
+                    label={realmItem.settings.self_registration_enabled ? 'Ativado' : 'Desativado'}
+                  />
+                </div>
               </td>
               <td data-label="Ações" class="whitespace-nowrap">
-                <div class="flex flex-wrap sm:flex-nowrap items-center sm:justify-end gap-1.5">
+                <div class="flex flex-wrap items-center justify-center gap-1.5">
                   {#if realmItem.status === 'active'}
-                    <a
+                    <IconAction
+                      icon="external"
                       href={`/realms/${realmItem.slug}/login`}
                       target="_blank"
-                      rel="noopener noreferrer"
-                      class="btn btn-ghost btn-sm"
-                      title="Abrir página de login deste realm em nova aba"
-                    >
-                      <Icon name="external" size={13} />
-                      <span>Login</span>
-                    </a>
+                      label="Abrir página de login"
+                    />
                   {/if}
                   {#if realmItem.id !== selectedRealmID}
-                    <button
-                      type="button"
+                    <IconAction
+                      icon="check-circle"
+                      variant="brand"
+                      label="Selecionar realm"
                       onclick={() => onSelectRealm(realmItem.id)}
-                      class="btn btn-secondary btn-sm"
-                    >
-                      Selecionar
-                    </button>
+                    />
                   {/if}
-                  <button
-                    type="button"
+                  <IconAction
+                    icon="edit"
+                    disabled={busy}
+                    label="Editar configurações"
                     onclick={() => openEdit(realmItem)}
-                    class="btn btn-secondary btn-sm"
-                  >
-                    <Icon name="edit" size={13} />
-                    <span>Editar</span>
-                  </button>
-                  {#if actor.is_global_admin && realmItem.status === 'active'}
-                    <button
-                      type="button"
-                      onclick={() => openDisable(realmItem)}
-                      class="btn btn-danger-outline btn-sm"
-                    >
-                      <Icon name="ban" size={13} />
-                      <span>Desativar</span>
-                    </button>
+                  />
+                  {#if actor.is_global_admin}
+                    {#if realmItem.status === 'active'}
+                      <IconAction
+                        icon="ban"
+                        variant="warning"
+                        disabled={busy}
+                        label="Desativar realm"
+                        onclick={() => openDisable(realmItem)}
+                      />
+                    {:else}
+                      <IconAction
+                        icon="power"
+                        variant="success"
+                        disabled={busy}
+                        label="Reativar realm"
+                        onclick={() => handleEnable(realmItem)}
+                      />
+                    {/if}
+                    <IconAction
+                      icon="trash"
+                      variant="danger"
+                      disabled={busy}
+                      label="Excluir realm"
+                      onclick={() => openDelete(realmItem)}
+                    />
                   {/if}
                 </div>
               </td>
@@ -433,6 +544,14 @@
         </tbody>
       </table>
     </div>
+
+    <Pagination
+      page={safePage}
+      pageSize={PAGE_SIZE}
+      totalItems={filteredRealms.length}
+      loading={busy}
+      onPageChange={(nextPage) => { currentPage = nextPage; }}
+    />
   {/if}
 </div>
 
@@ -443,8 +562,8 @@
   subtitle="O slug define a rota do emissor OIDC e não pode ser alterado após a criação."
   titleId="create-realm-title"
 >
-  {#if errorMsg}
-    <div class="mb-4"><Alert tone="error" message={errorMsg} /></div>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
   <form id="create-realm-form" onsubmit={submitCreate} class="space-y-4">
     <div>
@@ -498,10 +617,10 @@
       </div>
     </div>
 
-    <label class="check-option">
-      <input type="checkbox" bind:checked={newSelfReg} />
-      <span>Permitir autocadastro de novos usuários</span>
-    </label>
+    <p class="field-hint">
+      O autocadastro pode ser ativado depois de publicar o esquema de usuários com um atributo de e-mail:
+      o novo usuário define a senha pelo link de confirmação enviado por e-mail.
+    </p>
   </form>
 
   {#snippet footer()}
@@ -522,8 +641,8 @@
   subtitle="Ajuste políticas de autenticação, idioma padrão e cor da página de login do realm."
   titleId="edit-realm-title"
 >
-  {#if errorMsg}
-    <div class="mb-4"><Alert tone="error" message={errorMsg} /></div>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
   <form id="edit-realm-form" onsubmit={submitEdit} class="space-y-4">
     <div>
@@ -591,9 +710,14 @@
     </div>
 
     <label class="check-option">
-      <input type="checkbox" bind:checked={editSelfReg} />
+      <input type="checkbox" bind:checked={editSelfReg} disabled={editSchemaLoaded && emailAttrs.length === 0} />
       <span>Permitir autocadastro de novos usuários</span>
     </label>
+    {#if editSelfReg}
+      <span class="field-hint -mt-1">O cadastro não pede senha: o usuário a define pelo link de confirmação enviado ao e-mail.</span>
+    {:else if editSchemaLoaded && emailAttrs.length === 0}
+      <span class="field-hint -mt-1">Requer um atributo do tipo e-mail no esquema publicado.</span>
+    {/if}
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
       <legend class="text-sm font-semibold text-[#141619]">Sessão SSO</legend>
@@ -653,25 +777,24 @@
     </fieldset>
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Recuperação de senha</legend>
+      <legend class="text-sm font-semibold text-[#141619]">E-mail e recuperação de senha</legend>
       {#if serverInfo && !serverInfo.password_reset_delivery}
-        <Alert tone="warning" message="O envio de e-mail não está configurado nesta instância (variáveis SMTP_*). A recuperação ficará indisponível até lá." />
+        <Alert tone="warning" message="O envio de e-mail não está configurado nesta instância (variáveis SMTP_*). Links de confirmação e de recuperação não serão enviados até lá." />
       {/if}
+      <div>
+        <label for="edit-realm-recovery" class="field-label">Atributo de e-mail</label>
+        <span class="field-hint">Os usuários precisam confirmar este e-mail antes de entrar. Ele também recebe os links de recuperação de senha.</span>
+        <select id="edit-realm-recovery" bind:value={editRecoveryAttr} class="select-field" disabled={editSchemaLoaded && emailAttrs.length === 0}>
+          {#each emailAttrs as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
+        </select>
+        {#if editSchemaLoaded && emailAttrs.length === 0}
+          <span class="field-hint mt-1">Nenhum atributo do tipo e-mail no esquema publicado: sem ele não há confirmação de e-mail nem recuperação.</span>
+        {/if}
+      </div>
       <label class="check-option">
-        <input type="checkbox" bind:checked={editResetEnabled} />
+        <input type="checkbox" bind:checked={editResetEnabled} disabled={!editRecoveryAttr} />
         <span>Permitir que usuários redefinam a senha por e-mail</span>
       </label>
-      {#if editResetEnabled}
-        <div>
-          <label for="edit-realm-recovery" class="field-label">Atributo de e-mail para envio</label>
-          <select id="edit-realm-recovery" bind:value={editRecoveryAttr} class="select-field">
-            {#each emailAttrs as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
-          </select>
-          {#if editSchemaLoaded && emailAttrs.length === 0}
-            <span class="field-hint mt-1">Nenhum atributo do tipo e-mail no esquema publicado.</span>
-          {/if}
-        </div>
-      {/if}
     </fieldset>
   </form>
 
@@ -691,8 +814,8 @@
   title={`Desativar realm "${disabling?.slug ?? ''}"?`}
   titleId="disable-realm-title"
 >
-  {#if errorMsg}
-    <div class="mb-4"><Alert tone="error" message={errorMsg} /></div>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
   <Alert
     tone="warning"
@@ -709,5 +832,88 @@
       <Icon name="ban" size={15} />
       <span>{busy ? 'Desativando…' : 'Confirmar desativação'}</span>
     </button>
+  {/snippet}
+</Modal>
+
+<!-- Delete Realm Safe Confirmation Modal -->
+<Modal
+  bind:this={deleteModal}
+  title={`Excluir realm "${deleting?.display_name ?? ''}"?`}
+  subtitle={deleting ? `Slug: ${deleting.slug}` : undefined}
+  titleId="delete-realm-title"
+>
+  {#if modalError}
+    <div class="mb-4"><Alert tone="error" message={modalError} /></div>
+  {/if}
+
+  {#if deleteBlocked}
+    <div class="space-y-4">
+      <Alert
+        tone="warning"
+        title="Exclusão bloqueada por vinculações ativas"
+        message={`Não é possível excluir este realm porque ele ainda possui ${formatDependencySummary(deleteBlocked.usersCount, deleteBlocked.clientsCount)}.`}
+      />
+      <p class="text-xs text-[#4a4f57] leading-relaxed">
+        Para proteger a integridade dos acessos e evitar perda acidental de identidades ou aplicações, mantenha o realm
+        <strong>desativado</strong> ou acesse as abas de <strong>Clientes OIDC</strong> e <strong>Usuários</strong> para remover todas as vinculações antes de tentar novamente.
+      </p>
+    </div>
+  {:else if deleting?.status === 'active'}
+    <div class="space-y-4">
+      <Alert
+        tone="warning"
+        title="Desative o realm antes de excluir"
+        message="Por segurança, um realm ativo não pode ser removido diretamente. Desative-o primeiro para interromper emissores OIDC e logins com segurança."
+      />
+      <p class="text-xs text-[#4a4f57]">
+        Você pode desativar o realm agora mesmo ou apenas mantê-lo desativado sem excluí-lo.
+      </p>
+    </div>
+  {:else if deleting}
+    <form id="delete-realm-form" onsubmit={confirmDelete} class="space-y-4">
+      <Alert
+        tone="error"
+        title="Exclusão permanente e irreversível"
+        message="Chaves criptográficas, versões de esquema de usuários e vínculos de administradores do realm serão removidos em definitivo. O histórico de auditoria será preservado no plano global."
+      />
+
+      <div>
+        <label for="delete-realm-confirm-slug" class="field-label">
+          Para confirmar, digite o slug <code class="code-pill">{deleting.slug}</code>
+        </label>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          id="delete-realm-confirm-slug"
+          type="text"
+          autofocus
+          autocomplete="off"
+          placeholder={deleting.slug}
+          bind:value={deleteConfirmSlug}
+          class="input-field font-mono"
+        />
+      </div>
+    </form>
+  {/if}
+
+  {#snippet footer()}
+    <button type="button" onclick={() => deleteModal?.close()} class="btn btn-secondary">
+      {deleteBlocked ? 'Entendi' : 'Cancelar'}
+    </button>
+    {#if !deleteBlocked && deleting?.status === 'active'}
+      <button type="button" disabled={busy} onclick={disableFromDeleteModal} class="btn btn-danger">
+        <Icon name="ban" size={15} />
+        <span>{busy ? 'Desativando…' : 'Desativar realm agora'}</span>
+      </button>
+    {:else if !deleteBlocked && deleting?.status === 'disabled'}
+      <button
+        type="submit"
+        form="delete-realm-form"
+        disabled={busy || deleteConfirmSlug.trim() !== deleting.slug}
+        class="btn btn-danger"
+      >
+        <Icon name="trash" size={15} />
+        <span>{busy ? 'Excluindo…' : 'Excluir realm permanentemente'}</span>
+      </button>
+    {/if}
   {/snippet}
 </Modal>

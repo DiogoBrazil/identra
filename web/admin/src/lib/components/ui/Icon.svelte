@@ -33,7 +33,11 @@
     | 'rotate'
     | 'globe'
     | 'ban'
-    | 'spark';
+    | 'spark'
+    | 'link'
+    | 'power'
+    | 'monitor'
+    | 'mail';
 
   interface Props {
     name: IconName;
@@ -165,5 +169,17 @@
     <path d="m6 6 12 12" />
   {:else if name === 'spark'}
     <path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8" />
+  {:else if name === 'link'}
+    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+  {:else if name === 'power'}
+    <path d="M12 3v9" />
+    <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+  {:else if name === 'monitor'}
+    <rect x="3" y="4" width="18" height="12" rx="2" />
+    <path d="M8 20h8M12 16v4" />
+  {:else if name === 'mail'}
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m3.5 6.5 8.5 6.5 8.5-6.5" />
   {/if}
 </svg>

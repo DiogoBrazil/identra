@@ -11,6 +11,12 @@
   </svg>
   <span>{{.Error}}</span>
 </div>
+{{if .EmailUnverified}}
+<form method="post" action="/realms/{{.RealmSlug}}/verify-email/resend" class="inline-form">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  <button class="btn btn-secondary" type="submit">{{.Msg.VerifyResendButton}}</button>
+</form>
+{{end}}
 {{end}}
 {{if .Success}}
 <div class="alert alert-success" role="status">

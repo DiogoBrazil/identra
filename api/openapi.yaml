@@ -67,6 +67,168 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "401":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          description: >-
+            Too many sign-in attempts (`rate_limited`) for this client IP or administrator e-mail.
+            Both the password step and the TOTP step count. Retry after the `Retry-After` delay.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /auth/mfa:
+    get:
+      tags: [Auth]
+      summary: TOTP state of the signed-in administrator
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Whether TOTP is active and whether an enrollment awaits confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, pending]
+                properties:
+                  enabled:
+                    type: boolean
+                  pending:
+                    type: boolean
+        "401":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/mfa/enroll:
+    post:
+      tags: [Auth]
+      summary: Start a TOTP enrollment (or a device change)
+      description: >-
+        Requires the current password and, while a factor is active, a current code from it (its
+        timestep is consumed). The new secret stays pending; an active factor keeps working until the
+        new one is confirmed, and confirming it ends every other session of the administrator. A wrong
+        password answers 400 `invalid_password`, a wrong code 400 `invalid_mfa_code`, never 401.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+                  format: password
+                code:
+                  type: string
+                  description: Current code of the active factor; required while one is active.
+      responses:
+        "200":
+          description: "Pending enrollment, shown once (`Cache-Control: no-store`)"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secret, otpauth_uri]
+                properties:
+                  secret:
+                    type: string
+                  otpauth_uri:
+                    type: string
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/mfa/qr:
+    get:
+      tags: [Auth]
+      summary: QR code of the pending TOTP enrollment
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: "PNG image (`Cache-Control: no-store`)"
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/mfa/confirm:
+    post:
+      tags: [Auth]
+      summary: Activate the pending TOTP enrollment
+      description: The code is consumed and cannot be reused to sign in. Attempts are rate limited.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+      responses:
+        "204":
+          description: TOTP active
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/ProblemError"
+
+  /auth/mfa/disable:
+    post:
+      tags: [Auth]
+      summary: Turn TOTP off
+      description: Requires the current password and a current code. Attempts are rate limited.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, code]
+              properties:
+                password:
+                  type: string
+                  format: password
+                code:
+                  type: string
+      responses:
+        "204":
+          description: TOTP disabled
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/ProblemError"
 
   /auth/logout:
     post:
@@ -209,6 +371,31 @@ paths:
           $ref: "#/components/responses/ProblemError"
     delete:
       tags: [Realms]
+      summary: Permanently delete a disabled realm with no linked users or clients (global admin only)
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "204":
+          description: Realm permanently deleted
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/disable:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    post:
+      tags: [Realms]
       summary: Disable realm (global admin only, optimistic concurrency)
       security:
         - adminSessionCookie: []
@@ -349,6 +536,13 @@ paths:
                 password:
                   type: string
                   format: password
+                  description: Optional. Without it the user chooses the password through the verification link.
+                email_verified:
+                  type: boolean
+                  default: false
+                  description: >
+                    Creates the user with the e-mail already verified. Otherwise a verification link is e-mailed when the
+                    realm has an e-mail attribute and the instance has SMTP, and the user can sign in only after using it.
       responses:
         "201":
           description: User created
@@ -359,7 +553,14 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                allOf:
+                  - $ref: "#/components/schemas/User"
+                  - type: object
+                    required: [verification_email_sent]
+                    properties:
+                      verification_email_sent:
+                        type: boolean
+                        description: True when a verification link was e-mailed to the new user.
         "400":
           $ref: "#/components/responses/ProblemError"
         "409":
@@ -395,6 +596,9 @@ paths:
     patch:
       tags: [Users]
       summary: Update user attributes with optimistic concurrency
+      description: >
+        Changing the realm e-mail attribute clears the verification and e-mails a link to the new address, unless the
+        same request sets email_verified=true. A request with only email_verified does not create a new profile version.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -406,13 +610,15 @@ paths:
           application/json:
             schema:
               type: object
-              required: [attributes]
               properties:
                 version:
                   type: integer
                 attributes:
                   type: object
                   additionalProperties: true
+                email_verified:
+                  type: boolean
+                  description: Marks the e-mail verified or unverified.
       responses:
         "200":
           description: User updated
@@ -543,6 +749,28 @@ paths:
           $ref: "#/components/responses/ProblemError"
     delete:
       tags: [Clients]
+      summary: Permanently delete a realm client
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "204":
+          description: Client permanently deleted
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/clients/{client_id}/disable:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - $ref: "#/components/parameters/ClientUUIDParam"
+    post:
+      tags: [Clients]
       summary: Disable a realm client
       security:
         - adminSessionCookie: []
@@ -591,6 +819,38 @@ paths:
                 properties:
                   client_secret:
                     type: string
+
+  /realms/{id}/users/{user_id}/send-verification:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Users]
+      summary: E-mail a new verification link to an unverified user
+      description: >
+        Retires any previous link. The link is valid for 24 hours; it asks the user to choose a password when none
+        is set, otherwise it only confirms the address.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      responses:
+        "202":
+          description: Verification e-mail queued
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "422":
+          $ref: "#/components/responses/ProblemError"
+        "503":
+          $ref: "#/components/responses/ProblemError"
 
   /realms/{id}/users/{user_id}/sessions:
     parameters:
@@ -880,6 +1140,10 @@ components:
           type: string
         instance:
           type: string
+        users_count:
+          type: integer
+        clients_count:
+          type: integer
 
     SessionActor:
       type: object
@@ -1170,6 +1434,10 @@ components:
         updated_at:
           type: string
           format: date-time
+        email_verified_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the user verified the realm e-mail attribute; null while unverified.
 
     ClaimMapping:
       type: object
@@ -1226,6 +1494,34 @@ components:
           maxItems: 32
           items:
             $ref: "#/components/schemas/ClaimMapping"
+        service_account:
+          $ref: "#/components/schemas/ServiceAccount"
+
+    ServiceAccount:
+      type: object
+      description: >
+        Machine-to-machine access for a confidential client with JWT access tokens: the client
+        obtains its own token with the client_credentials grant (client_secret_basic) and calls the
+        realm management API (/realms/{slug}/api/v1, see api/management-openapi.yaml) with the
+        permissions listed, always limited to its own realm. A client with a service account needs
+        no redirect URI. Scopes starting with "identra:" are reserved and cannot be listed in
+        allowed_scopes or default_scopes.
+      required: [enabled, permissions]
+      properties:
+        enabled:
+          type: boolean
+        permissions:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum:
+              - identra:users:read
+              - identra:users:write
+              - identra:clients:read
+              - identra:clients:write
+              - identra:realm:read
+              - identra:realm:write
 
     Client:
       type: object
@@ -1288,7 +1584,7 @@ components:
 
     CreateClientRequest:
       type: object
-      required: [client_id, name, client_type, redirect_uris]
+      required: [client_id, name, client_type]
       properties:
         client_id:
           type: string
@@ -1301,6 +1597,7 @@ components:
           enum: [public, confidential]
         redirect_uris:
           type: array
+          description: At least one, unless settings.service_account is enabled.
           items:
             type: string
         post_logout_redirect_uris:
@@ -1316,6 +1613,7 @@ components:
           items:
             type: string
         allowed_scopes:
+          description: Scopes starting with "identra:" are reserved for service account permissions and refused.
           type: array
           items:
             type: string
@@ -1357,6 +1655,7 @@ components:
           items:
             type: string
         allowed_scopes:
+          description: Scopes starting with "identra:" are reserved for service account permissions and refused.
           type: array
           items:
             type: string
@@ -1412,6 +1711,9 @@ components:
           type: string
         actor_type:
           type: string
+          description: >
+            administrator (Admin API), user (realm user on the SSR pages), client (service account
+            through the realm management API, actor_id = the client's id) or cli.
         actor_id:
           type: string
           format: uuid

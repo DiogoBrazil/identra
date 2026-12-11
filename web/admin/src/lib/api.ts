@@ -13,6 +13,7 @@ import type {
   SchemaVersion,
   ServerInfo,
   SessionActor,
+  CreatedUser,
   User,
   UserSession
 } from './types';
@@ -119,7 +120,38 @@ export async function getMe(): Promise<SessionActor> {
   return request<SessionActor>('/auth/me');
 }
 
-export async function listRealms(limit = 50, offset = 0): Promise<Realm[]> {
+export interface AdminMFAStatus {
+  enabled: boolean;
+  pending: boolean;
+}
+
+export interface AdminMFAEnrollment {
+  secret: string;
+  otpauth_uri: string;
+}
+
+/** Path of the pending enrollment's QR code image, served with the admin session cookie. */
+export const ADMIN_MFA_QR_PATH = `${BASE}/auth/mfa/qr`;
+
+export async function getAdminMFAStatus(): Promise<AdminMFAStatus> {
+  return request<AdminMFAStatus>('/auth/mfa');
+}
+
+/** Starts an enrollment; replacing an active factor also takes a current code from it. */
+export async function enrollAdminMFA(password: string, code = ''): Promise<AdminMFAEnrollment> {
+  const body = code.trim() ? { password, code: code.trim() } : { password };
+  return request<AdminMFAEnrollment>('/auth/mfa/enroll', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function confirmAdminMFA(code: string): Promise<void> {
+  return request<void>('/auth/mfa/confirm', { method: 'POST', body: JSON.stringify({ code: code.trim() }) });
+}
+
+export async function disableAdminMFA(password: string, code: string): Promise<void> {
+  return request<void>('/auth/mfa/disable', { method: 'POST', body: JSON.stringify({ password, code: code.trim() }) });
+}
+
+export async function listRealms(limit = 100, offset = 0): Promise<Realm[]> {
   const res = await request<{ items: Realm[] }>(`/realms?limit=${limit}&offset=${offset}`);
   return res.items ?? [];
 }
@@ -154,13 +186,24 @@ export async function updateRealm(
 }
 
 export async function disableRealm(realmID: string, expectedVersion: number): Promise<Realm> {
-  return request<Realm>(`/realms/${realmID}`, {
+  return request<Realm>(`/realms/${realmID}/disable`, {
+    method: 'POST',
+    expectedVersion
+  });
+}
+
+export async function enableRealm(realmID: string, expectedVersion: number): Promise<Realm> {
+  return updateRealm(realmID, expectedVersion, { status: 'active' });
+}
+
+export async function deleteRealm(realmID: string, expectedVersion: number): Promise<void> {
+  await request<void>(`/realms/${realmID}`, {
     method: 'DELETE',
     expectedVersion
   });
 }
 
-export async function listClients(realmID: string, limit = 50, offset = 0): Promise<Client[]> {
+export async function listClients(realmID: string, limit = 100, offset = 0): Promise<Client[]> {
   const res = await request<{ items: Client[] }>(`/realms/${realmID}/clients?limit=${limit}&offset=${offset}`);
   return res.items ?? [];
 }
@@ -221,7 +264,26 @@ export async function disableClient(
   clientUUID: string,
   expectedVersion: number
 ): Promise<Client> {
-  return request<Client>(`/realms/${realmID}/clients/${clientUUID}`, {
+  return request<Client>(`/realms/${realmID}/clients/${clientUUID}/disable`, {
+    method: 'POST',
+    expectedVersion
+  });
+}
+
+export async function enableClient(
+  realmID: string,
+  clientUUID: string,
+  expectedVersion: number
+): Promise<Client> {
+  return updateClient(realmID, clientUUID, expectedVersion, { status: 'active' });
+}
+
+export async function deleteClient(
+  realmID: string,
+  clientUUID: string,
+  expectedVersion: number
+): Promise<void> {
+  await request<void>(`/realms/${realmID}/clients/${clientUUID}`, {
     method: 'DELETE',
     expectedVersion
   });
@@ -256,12 +318,32 @@ export async function listUsers(realmID: string, limit = 50, offset = 0): Promis
 export async function createUser(
   realmID: string,
   attributes: Record<string, unknown>,
-  password?: string
-): Promise<User> {
-  return request<User>(`/realms/${realmID}/users`, {
+  password?: string,
+  emailVerified = false
+): Promise<CreatedUser> {
+  return request<CreatedUser>(`/realms/${realmID}/users`, {
     method: 'POST',
-    body: JSON.stringify({ attributes, password: password || undefined })
+    body: JSON.stringify({ attributes, password: password || undefined, email_verified: emailVerified })
   });
+}
+
+/** Marks the user's e-mail as verified or unverified without changing the profile. */
+export async function setUserEmailVerified(
+  realmID: string,
+  userID: string,
+  expectedVersion: number,
+  verified: boolean
+): Promise<User> {
+  return request<User>(`/realms/${realmID}/users/${userID}`, {
+    method: 'PATCH',
+    expectedVersion,
+    body: JSON.stringify({ version: expectedVersion, email_verified: verified })
+  });
+}
+
+/** E-mails a new verification link to an unverified user. */
+export async function sendUserVerification(realmID: string, userID: string): Promise<void> {
+  await request<void>(`/realms/${realmID}/users/${userID}/send-verification`, { method: 'POST' });
 }
 
 export async function updateUser(

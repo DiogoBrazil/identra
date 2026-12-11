@@ -4,6 +4,8 @@ export interface ProblemDetail {
   status: number;
   detail?: string;
   instance?: string;
+  users_count?: number;
+  clients_count?: number;
 }
 
 export interface SessionActor {
@@ -140,6 +142,13 @@ export interface User {
   version: number;
   created_at: string;
   updated_at: string;
+  /** Set once the user confirmed the realm e-mail attribute; null while unverified. */
+  email_verified_at?: string | null;
+}
+
+export interface CreatedUser extends User {
+  /** True when a verification link was e-mailed to the new user. */
+  verification_email_sent: boolean;
 }
 
 export type TokenDestination = 'access_token' | 'id_token' | 'userinfo';
@@ -163,6 +172,21 @@ export interface ClientSettings {
   standard_claims_in_id_token?: boolean;
   standard_claims_in_access_token?: boolean;
   claim_mappings?: ClaimMapping[];
+  /** Machine-to-machine access (client_credentials) to the realm management API. */
+  service_account?: ServiceAccount;
+}
+
+export type ManagementPermission =
+  | 'identra:users:read'
+  | 'identra:users:write'
+  | 'identra:clients:read'
+  | 'identra:clients:write'
+  | 'identra:realm:read'
+  | 'identra:realm:write';
+
+export interface ServiceAccount {
+  enabled: boolean;
+  permissions: ManagementPermission[];
 }
 
 export interface Client {

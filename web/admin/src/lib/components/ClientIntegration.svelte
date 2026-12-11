@@ -30,6 +30,13 @@
     { label: 'Introspecção', value: `${issuer}/introspect` },
     { label: 'JWKS', value: `${issuer}/jwks` }
   ]);
+  const serviceAccount = $derived(!!client?.settings.service_account?.enabled);
+  const managementBase = $derived(`${issuer}/api/v1`);
+  const clientCredentialsExample = $derived(
+    `curl -s -u '${client?.client_id ?? '<client_id>'}:<client_secret>' \\\n` +
+      `  -d grant_type=client_credentials \\\n  ${issuer}/token\n\n` +
+      `curl -s -H "Authorization: Bearer <access_token>" \\\n  ${managementBase}/users`
+  );
   const pages = $derived([
     { label: 'Login', value: `${issuer}/login` },
     { label: 'Cadastro', value: `${issuer}/register` },
@@ -89,7 +96,31 @@
           </div>
         {/each}
       </dl>
+      <p class="text-xs text-[#656b75] mt-3">
+        APIs validam o access token pela assinatura (JWKS) e conferem <code>iss</code>, <code>aud</code>, <code>exp</code> e o
+        cabeçalho <code>typ: at+jwt</code>; o ID token é emitido só para o próprio client e não serve como bearer. A introspecção
+        exige um client confidencial que seja o emissor do token ou esteja em suas audiências.
+      </p>
     </section>
+
+    {#if serviceAccount}
+      <section aria-labelledby="int-sa" class="space-y-3">
+        <h2 id="int-sa" class="text-sm font-semibold text-[#141619]">Conta de serviço</h2>
+        <p class="text-xs text-[#656b75]">
+          A aplicação obtém o próprio token no endpoint de token com <code>client_credentials</code> (client_id e segredo via
+          HTTP Basic) e chama a API de gerenciamento do realm. O token é endereçado só a essa API (<code>aud</code>) e carrega
+          as permissões concedidas em <code>scope</code>: {(client?.settings.service_account?.permissions ?? []).join(', ') || 'nenhuma'}.
+        </p>
+        <div class="flex flex-wrap items-center gap-2 text-xs text-[#4b515b]">
+          <span>API de gerenciamento:</span>
+          <span class="code-pill break-all">{managementBase}</span>
+          <CopyButton value={managementBase} label="Copiar URL da API de gerenciamento" />
+        </div>
+        <div class="rounded-lg bg-[#111315] border border-[#262a30] p-3">
+          <pre class="font-mono text-[11px] text-[#7ee2c6] whitespace-pre-wrap break-all">{clientCredentialsExample}</pre>
+        </div>
+      </section>
+    {/if}
 
     <section aria-labelledby="int-pages">
       <h2 id="int-pages" class="text-sm font-semibold text-[#141619] mb-2">Páginas de autenticação</h2>
