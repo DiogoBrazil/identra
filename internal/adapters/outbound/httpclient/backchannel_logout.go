@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -205,6 +206,8 @@ func (d *BackChannelLogoutDispatcher) Dispatch(ctx context.Context, targetURI, l
 		return err
 	}
 	defer resp.Body.Close()
+	// Drain a bounded amount so the keep-alive connection can be reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("back-channel logout endpoint returned status %d", resp.StatusCode)
 	}
