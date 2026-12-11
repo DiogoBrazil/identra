@@ -169,17 +169,27 @@ func (r *OIDCRepository) RealmKeySet(ctx context.Context, realmID uuid.UUID) ([]
 
 // SignatureAlgorithms lists algorithms supported by realmID.
 func (r *OIDCRepository) SignatureAlgorithms(ctx context.Context, realmID uuid.UUID) ([]jose.SignatureAlgorithm, error) {
-	keys, err := r.RealmKeySet(ctx, realmID)
-	if err != nil || len(keys) == 0 {
-		return []jose.SignatureAlgorithm{jose.ES256}, nil
-	}
-	algs := make([]jose.SignatureAlgorithm, 0, len(keys))
-	seen := make(map[jose.SignatureAlgorithm]struct{})
-	for _, k := range keys {
-		if _, ok := seen[k.Algorithm()]; !ok {
-			seen[k.Algorithm()] = struct{}{}
-			algs = append(algs, k.Algorithm())
+	var algs []jose.SignatureAlgorithm
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		// Only the algorithm column is needed: the public JWKs are not parsed here.
+		rows, err := tx.Query(ctx, `
+			SELECT algorithm
+			FROM signing_keys
+			WHERE realm_id = $1 AND (status = 'active' OR (status = 'verify_only' AND expires_at > clock_timestamp()))
+			GROUP BY algorithm
+			ORDER BY max(created_at) DESC
+		`, realmID)
+		if err != nil {
+			return err
 		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		for _, n := range names {
+			algs = append(algs, jose.SignatureAlgorithm(n))
+		}
+		return err
+	})
+	if err != nil || len(algs) == 0 {
+		return []jose.SignatureAlgorithm{jose.ES256}, nil
 	}
 	return algs, nil
 }
