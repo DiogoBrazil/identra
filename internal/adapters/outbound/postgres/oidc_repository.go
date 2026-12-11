@@ -29,6 +29,7 @@ import (
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
+	"github.com/DiogoBrazil/identra/internal/shared/reqmemo"
 )
 
 var (
@@ -87,7 +88,7 @@ func (r *OIDCRepository) RealmAllowsOrigin(ctx context.Context, realmID uuid.UUI
 
 // GetClient loads an active client in realmID and adapts it to op.Client.
 func (r *OIDCRepository) GetClient(ctx context.Context, realmID uuid.UUID, clientID string) (op.Client, error) {
-	c, err := r.clients.GetByClientID(ctx, realmID, clientID)
+	c, err := r.clientByClientID(ctx, realmID, clientID)
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +106,12 @@ func (r *OIDCRepository) VerifyClientSecret(ctx context.Context, realmID uuid.UU
 
 // ActiveSigningKey loads and decrypts the realm's active signing key inside WithinRealmTx.
 func (r *OIDCRepository) ActiveSigningKey(ctx context.Context, realmID uuid.UUID) (op.SigningKey, error) {
+	return reqmemo.Do(ctx, activeSigningKey{realmID}, func() (op.SigningKey, error) {
+		return r.loadActiveSigningKey(ctx, realmID)
+	})
+}
+
+func (r *OIDCRepository) loadActiveSigningKey(ctx context.Context, realmID uuid.UUID) (op.SigningKey, error) {
 	var out *ecdsaSigningKey
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var kid, alg string
@@ -357,7 +364,7 @@ func (r *OIDCRepository) CreateAccessToken(ctx context.Context, realmID uuid.UUI
 	if pgReq, ok := req.(*pgAuthRequest); ok {
 		clientRefID = pgReq.clientRefID
 		userSessionID = pgReq.userSessionID
-		if c, err := r.clients.GetByID(ctx, realmID, clientRefID); err == nil {
+		if c, err := r.clientByID(ctx, realmID, clientRefID); err == nil {
 			ttl = c.Settings.AccessTokenTTL()
 		}
 	}
@@ -447,7 +454,7 @@ func (r *OIDCRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UU
 		return "", "", time.Time{}, zoidc.ErrInvalidGrant()
 	}
 
-	c, err := r.clients.GetByID(ctx, realmID, clientRefID)
+	c, err := r.clientByID(ctx, realmID, clientRefID)
 	if err != nil || c.Status != cliententity.StatusActive {
 		return "", "", time.Time{}, zoidc.ErrInvalidClient()
 	}
@@ -974,25 +981,51 @@ func (r *OIDCRepository) loadClaimSubject(ctx context.Context, realmID uuid.UUID
 	if err != nil {
 		return oidcentity.ClaimSubject{}, cliententity.Client{}, errors.New("invalid subject")
 	}
-	c, err := r.clients.GetByClientID(ctx, realmID, clientID)
+	c, err := r.clientByClientID(ctx, realmID, clientID)
 	if err != nil {
 		return oidcentity.ClaimSubject{}, cliententity.Client{}, err
 	}
-	var rawAttrs, rawSchema, rawRealm []byte
-	var emailVerified bool
-	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+	sub, err := reqmemo.Do(ctx, claimSubjectKey{realmID, subUUID}, func() (oidcentity.ClaimSubject, error) {
+		var rawAttrs, rawSchema, rawRealm []byte
+		var emailVerified bool
+		err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
 			SELECT u.attributes, s.definition, rl.settings, u.email_verified_at IS NOT NULL FROM users u
 			JOIN realms rl ON rl.id = u.realm_id
 			LEFT JOIN user_schema_versions s ON s.realm_id = u.realm_id AND s.status = 'published'
 			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema, &rawRealm, &emailVerified)
+		})
+		if err != nil {
+			return oidcentity.ClaimSubject{}, err
+		}
+		sub, err := oidcentity.DecodeClaimSubject(subUUID, rawAttrs, rawSchema, rawRealm)
+		sub.EmailVerified = emailVerified
+		return sub, err
 	})
-	if err != nil {
-		return oidcentity.ClaimSubject{}, cliententity.Client{}, err
-	}
-	sub, err := oidcentity.DecodeClaimSubject(subUUID, rawAttrs, rawSchema, rawRealm)
-	sub.EmailVerified = emailVerified
 	return sub, c, err
+}
+
+// Memo keys for lookups repeated while one token response is built (see reqmemo).
+type (
+	clientIDKey struct {
+		realmID  uuid.UUID
+		clientID string
+	}
+	clientRefKey     struct{ realmID, id uuid.UUID }
+	claimSubjectKey  struct{ realmID, userID uuid.UUID }
+	activeSigningKey struct{ realmID uuid.UUID }
+)
+
+func (r *OIDCRepository) clientByClientID(ctx context.Context, realmID uuid.UUID, clientID string) (cliententity.Client, error) {
+	return reqmemo.Do(ctx, clientIDKey{realmID, clientID}, func() (cliententity.Client, error) {
+		return r.clients.GetByClientID(ctx, realmID, clientID)
+	})
+}
+
+func (r *OIDCRepository) clientByID(ctx context.Context, realmID, id uuid.UUID) (cliententity.Client, error) {
+	return reqmemo.Do(ctx, clientRefKey{realmID, id}, func() (cliententity.Client, error) {
+		return r.clients.GetByID(ctx, realmID, id)
+	})
 }
 
 func populateUserInfo(userinfo *zoidc.UserInfo, sub oidcentity.ClaimSubject, c cliententity.Client, scopes []string, destination string) {
