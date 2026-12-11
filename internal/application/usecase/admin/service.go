@@ -13,8 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -83,10 +82,7 @@ func (s *Service) BootstrapGlobalAdmin(ctx context.Context, email, password stri
 		return adminentity.Administrator{}, err
 	}
 
-	id, err := uuid.NewV7()
-	if err != nil {
-		return adminentity.Administrator{}, err
-	}
+	id := uuid.NewV7()
 
 	adm := adminentity.Administrator{
 		ID:            id,
@@ -128,7 +124,7 @@ func (s *Service) BootstrapGlobalAdmin(ctx context.Context, email, password stri
 func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, clientIP string) (inbound.AdminLoginResult, error) {
 	// Administrators are global, so the budget is keyed by the nil realm. Every attempt counts,
 	// including the second step that carries the TOTP code.
-	if s.limiter != nil && !s.limiter.AllowAttempt(uuid.Nil, clientIP, "admin:"+strings.ToLower(strings.TrimSpace(email))) {
+	if s.limiter != nil && !s.limiter.AllowAttempt(uuid.Nil(), clientIP, "admin:"+strings.ToLower(strings.TrimSpace(email))) {
 		s.recordAuthFailure(ctx, nil, strings.ToLower(strings.TrimSpace(email)), "rate_limited")
 		return inbound.AdminLoginResult{}, adminentity.ErrRateLimited
 	}
@@ -185,10 +181,7 @@ func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, c
 		return inbound.AdminLoginResult{}, err
 	}
 
-	sessID, err := uuid.NewV7()
-	if err != nil {
-		return inbound.AdminLoginResult{}, err
-	}
+	sessID := uuid.NewV7()
 	now := s.now()
 	session := adminentity.Session{
 		ID:              sessID,

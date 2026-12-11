@@ -1,7 +1,7 @@
 package crypto
 
 import (
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"

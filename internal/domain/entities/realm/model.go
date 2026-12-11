@@ -9,8 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // Status represents whether a realm is active or disabled.

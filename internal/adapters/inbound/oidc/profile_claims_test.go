@@ -2,8 +2,7 @@ package oidc
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
@@ -20,7 +19,7 @@ func claimTestSubject(standard map[string]string) oidcentity.ClaimSubject {
 		{Name: "birth", Type: identityentity.TypeDate},
 	}}
 	return oidcentity.ClaimSubject{
-		UserID: uuid.New(),
+		UserID: uuid.NewV7(),
 		Attributes: map[string]any{
 			"full_name":  "Synthetic User",
 			"email":      "user@example.test",

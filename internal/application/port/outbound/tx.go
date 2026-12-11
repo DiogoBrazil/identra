@@ -5,8 +5,7 @@ package outbound
 
 import (
 	"context"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // TxManager abstracts atomic transactional boundaries and multi-realm isolation scopes

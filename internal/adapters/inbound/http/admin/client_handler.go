@@ -4,8 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -27,17 +26,17 @@ func (h *Handler) registerClientRoutes(mux *http.ServeMux) {
 func (h *Handler) authorizeClientRealm(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor, action string) (uuid.UUID, bool) {
 	if h.clientSvc == nil {
 		writeProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "Client service not configured")
-		return uuid.Nil, false
+		return uuid.Nil(), false
 	}
 	realmID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
-		return uuid.Nil, false
+		return uuid.Nil(), false
 	}
 	if err := h.adminSvc.AuthorizeRealm(actor, realmID); err != nil {
 		h.recordDenied(r, actor, "realm", realmID.String(), action)
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Insufficient permissions for target realm")
-		return uuid.Nil, false
+		return uuid.Nil(), false
 	}
 	return realmID, true
 }

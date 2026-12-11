@@ -6,8 +6,7 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
@@ -45,7 +44,7 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(key)
 	auditor := auditusecase.NewService(postgres.NewAuditRepository(pool))
 	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditor)
-	r, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "schema-tx-" + uuid.NewString()[:8], DisplayName: "Schema Transaction"})
+	r, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "schema-tx-" + uuid.NewV4().String()[:8], DisplayName: "Schema Transaction"})
 	if err != nil {
 		t.Fatal(err)
 	}

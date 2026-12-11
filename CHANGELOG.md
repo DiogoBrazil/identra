@@ -41,6 +41,7 @@ All notable changes to this project will be documented in this file.
 - Retention janitor removing expired grants, sessions, action tokens, admin sessions and finished e-mail jobs every 15 minutes (migration `00013`).
 
 ### Changed
+- UUIDs come from the standard library `uuid` package (Go 1.27) instead of `github.com/google/uuid`. Generated identifiers stay version 7, like the database defaults (`uuidv7()`). Test slugs that use a UUID prefix as a random suffix use version 4, since a version 7 prefix is a timestamp.
 - Scopes starting with `identra:` are reserved and refused in `allowed_scopes` and `default_scopes`.
 - Use cases that write clients, update the realm or delete users take the audit actor type (`administrator` or `client`).
 - JWT access tokens follow RFC 9068: header `typ: at+jwt` and a `scope` claim. ID tokens are issued with `aud = [client_id]` only.

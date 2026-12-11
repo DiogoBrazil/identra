@@ -10,8 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/infrastructure/telemetry"
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
@@ -114,7 +113,7 @@ func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metr
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
 		if !safeRequestIDRegexp.MatchString(reqID) {
-			reqID = uuid.NewString()
+			reqID = uuid.NewV7().String()
 		}
 		ctx := correlation.WithRequestID(r.Context(), reqID)
 		ctx = correlation.WithCorrelationID(ctx, reqID)

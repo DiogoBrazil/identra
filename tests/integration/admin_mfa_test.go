@@ -6,8 +6,7 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
@@ -32,7 +31,7 @@ func TestPostgreSQL19AdminTOTPLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close) // registered first so it runs after the row cleanup below
-	id := uuid.New()
+	id := uuid.NewV7()
 	if _, err := pool.Exec(ctx, `INSERT INTO administrators (id, email, password_hash) VALUES ($1, $2, 'x')`, id, "mfa-"+id.String()+"@example.test"); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +47,7 @@ func TestPostgreSQL19AdminTOTPLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Two sessions opened before the factor: the one confirming it survives, the other ends.
-	confirming, stale := uuid.New(), uuid.New()
+	confirming, stale := uuid.NewV7(), uuid.NewV7()
 	for _, sid := range []uuid.UUID{confirming, stale} {
 		if err := repo.CreateSession(ctx, adminentity.Session{
 			ID: sid, AdministratorID: id, TokenHash: []byte(sid.String()), CSRFTokenHash: []byte("csrf"),

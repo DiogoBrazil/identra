@@ -8,8 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -166,11 +166,8 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 
 	for i := range def.Attributes {
 		attr := &def.Attributes[i]
-		if attr.ID == uuid.Nil {
-			id, err := uuid.NewV7()
-			if err != nil {
-				return nil, err
-			}
+		if attr.ID == uuid.Nil() {
+			id := uuid.NewV7()
 			attr.ID = id
 		}
 		if _, dup := seenIDs[attr.ID]; dup {

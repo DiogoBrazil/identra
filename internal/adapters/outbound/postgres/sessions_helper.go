@@ -3,8 +3,8 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
@@ -13,7 +13,7 @@ import (
 // revokeSessionsTx terminates the selected active SSO sessions and, in the same transaction, every
 // grant bound to them: client sessions, refresh token families and tokens, and issued access tokens.
 func revokeSessionsTx(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, scope authentity.SessionScope) ([]uuid.UUID, []authentity.LogoutTarget, error) {
-	if scope.UserID == uuid.Nil {
+	if scope.UserID == uuid.Nil() {
 		return nil, nil, fmt.Errorf("revoke sessions: user is required")
 	}
 	limit := len(scope.SessionIDs) > 0
@@ -21,7 +21,7 @@ func revokeSessionsTx(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, scope a
 	if ids == nil {
 		ids = []uuid.UUID{}
 	}
-	except := uuid.Nil
+	except := uuid.Nil()
 	if scope.ExceptID != nil {
 		except = *scope.ExceptID
 	}

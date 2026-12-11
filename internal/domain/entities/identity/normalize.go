@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"uuid"
 
-	"github.com/google/uuid"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/text/unicode/norm"
 )
@@ -155,7 +155,7 @@ func DeriveSensitiveIndexValue(masterKey []byte, realmID, attrID uuid.UUID, norm
 	if len(masterKey) < 32 {
 		return "", errors.New("master key must be at least 32 bytes")
 	}
-	if realmID == uuid.Nil || attrID == uuid.Nil {
+	if realmID == uuid.Nil() || attrID == uuid.Nil() {
 		return "", errors.New("realmID and attrID are required")
 	}
 	info := fmt.Sprintf("identra:sensitive-index:v1:%s:%s", realmID.String(), attrID.String())

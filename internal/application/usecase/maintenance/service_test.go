@@ -5,8 +5,7 @@ import (
 	"errors"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 )
@@ -39,7 +38,7 @@ func (r *recordingRepo) PurgeGlobal(_ context.Context, _ outbound.RetentionCutof
 }
 
 func TestRunOncePurgesEveryRealmAndKeepsGoingAfterAFailure(t *testing.T) {
-	bad, good := uuid.New(), uuid.New()
+	bad, good := uuid.NewV7(), uuid.NewV7()
 	repo := &recordingRepo{realms: []uuid.UUID{bad, good}, failOn: bad}
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	svc := NewService(repo)

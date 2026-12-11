@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	zitadel "github.com/zitadel/oidc/v3/pkg/oidc"
@@ -115,7 +115,7 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 	f := &lifecycleFixture{t: t, ctx: ctx, pool: pool, realms: map[string]*lifecycleRealm{}, realmSvc: realms, clientSvc: clients, identitySvc: identities}
 	lookup := multiRealmLookup{}
 	for _, prefix := range slugs {
-		rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: prefix + "-" + uuid.NewString()[:8], DisplayName: "Lifecycle " + prefix})
+		rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: prefix + "-" + uuid.NewV4().String()[:8], DisplayName: "Lifecycle " + prefix})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -186,12 +186,12 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 // newSession inserts an active SSO session and returns its ID and raw cookie value.
 func (f *lifecycleFixture) newSession(lr *lifecycleRealm, absolute, idle time.Duration) (uuid.UUID, string) {
 	f.t.Helper()
-	sessionID, raw := uuid.New(), "raw-session-"+uuid.NewString()
+	sessionID, raw := uuid.NewV7(), "raw-session-"+uuid.NewV7().String()
 	if err := database.WithinRealmTx(f.ctx, f.pool, lr.realm.ID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(f.ctx, `
 			INSERT INTO user_sessions (id, realm_id, user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
 			VALUES ($1, $2, $3, $4, $5, NOW() + $6::interval, NOW() + $7::interval)`,
-			sessionID, lr.realm.ID, lr.userID, authentity.HashSessionToken(raw), []byte(uuid.NewString()),
+			sessionID, lr.realm.ID, lr.userID, authentity.HashSessionToken(raw), []byte(uuid.NewV7().String()),
 			absolute.String(), idle.String())
 		return err
 	}); err != nil {
@@ -204,7 +204,7 @@ func (f *lifecycleFixture) newSession(lr *lifecycleRealm, absolute, idle time.Du
 func (f *lifecycleFixture) issueTokens(lr *lifecycleRealm, sessionID uuid.UUID, scopes ...string) zitadel.AccessTokenResponse {
 	f.t.Helper()
 	challenge := sha256.Sum256([]byte(lifecycleVerifier))
-	requestID := uuid.New()
+	requestID := uuid.NewV7()
 	if err := database.WithinRealmTx(f.ctx, f.pool, lr.realm.ID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(f.ctx, `
 			INSERT INTO auth_requests (id, realm_id, client_ref_id, client_id, redirect_uri, code_challenge, code_challenge_method,
@@ -220,7 +220,7 @@ func (f *lifecycleFixture) issueTokens(lr *lifecycleRealm, sessionID uuid.UUID, 
 	if err := f.repo.CompleteAuthRequest(f.ctx, lr.realm.ID, requestID.String(), session, true); err != nil {
 		f.t.Fatal(err)
 	}
-	code := uuid.NewString()
+	code := uuid.NewV7().String()
 	if err := f.repo.SaveAuthCode(f.ctx, lr.realm.ID, requestID.String(), code); err != nil {
 		f.t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestPostgreSQL19RefreshExtendsIdleAndNeverOutlivesSession(t *testing.T) {
 // issueTokensExpectFailure reports whether a code exchange for sessionID unexpectedly succeeded.
 func (f *lifecycleFixture) issueTokensExpectFailure(lr *lifecycleRealm, sessionID uuid.UUID) bool {
 	f.t.Helper()
-	requestID := uuid.New()
+	requestID := uuid.NewV7()
 	challenge := sha256.Sum256([]byte(lifecycleVerifier))
 	if err := database.WithinRealmTx(f.ctx, f.pool, lr.realm.ID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(f.ctx, `
@@ -540,7 +540,7 @@ func TestPostgreSQL19PasswordResetIsAtomicAndSingleUse(t *testing.T) {
 	sessionID, _ := f.newSession(lr, time.Hour, 30*time.Minute)
 	issued := f.issueTokens(lr, sessionID, "openid", "offline_access")
 
-	raw := "reset-" + uuid.NewString()
+	raw := "reset-" + uuid.NewV7().String()
 	hash := authentity.HashSessionToken(raw) // same SHA-256 lookup hash as action tokens
 	if err := tokens.CreateActionToken(f.ctx, lr.realm.ID, lr.userID, authentity.PurposePasswordReset, nil, "", hash, time.Now().Add(15*time.Minute)); err != nil {
 		t.Fatal(err)
@@ -638,7 +638,7 @@ func TestPostgreSQL19PasswordResetVerifiesOnlyTheAddressItWasSentTo(t *testing.T
 	}
 	issue := func(target string) []byte {
 		t.Helper()
-		hash := authentity.HashSessionToken("reset-" + uuid.NewString())
+		hash := authentity.HashSessionToken("reset-" + uuid.NewV7().String())
 		if err := tokens.CreateActionToken(f.ctx, lr.realm.ID, lr.userID, authentity.PurposePasswordReset, nil, target, hash, time.Now().Add(15*time.Minute)); err != nil {
 			t.Fatal(err)
 		}

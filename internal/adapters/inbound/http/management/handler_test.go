@@ -9,8 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -135,13 +134,13 @@ func serviceAccount(perms ...string) cliententity.Settings {
 }
 
 func newHarness(tokenScopes []string, perms ...string) *harness {
-	t := &harness{realmID: uuid.New()}
-	t.svc = cliententity.Client{ID: uuid.New(), ClientID: "svc", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Settings: serviceAccount(perms...), Version: 1}
-	t.other = cliententity.Client{ID: uuid.New(), ClientID: "web", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Version: 4}
-	t.otherSvc = cliententity.Client{ID: uuid.New(), ClientID: "svc2", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Settings: serviceAccount(cliententity.PermissionUsersRead), Version: 2}
+	t := &harness{realmID: uuid.NewV7()}
+	t.svc = cliententity.Client{ID: uuid.NewV7(), ClientID: "svc", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Settings: serviceAccount(perms...), Version: 1}
+	t.other = cliententity.Client{ID: uuid.NewV7(), ClientID: "web", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Version: 4}
+	t.otherSvc = cliententity.Client{ID: uuid.NewV7(), ClientID: "svc2", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Settings: serviceAccount(cliententity.PermissionUsersRead), Version: 2}
 	t.clients = &fakeClients{byID: map[uuid.UUID]cliententity.Client{t.svc.ID: t.svc, t.other.ID: t.other, t.otherSvc.ID: t.otherSvc}}
 	t.identity = &fakeIdentity{
-		user: identityentity.User{ID: uuid.New(), Version: 2, Attributes: map[string]any{"name": "Alice", "email": "alice@example.com", "cpf": "123"}},
+		user: identityentity.User{ID: uuid.NewV7(), Version: 2, Attributes: map[string]any{"name": "Alice", "email": "alice@example.com", "cpf": "123"}},
 		schema: identityentity.SchemaVersion{Definition: identityentity.SchemaDefinition{Attributes: []identityentity.AttributeDefinition{
 			{Name: "name"}, {Name: "email"}, {Name: "cpf", Sensitive: true},
 		}}},
@@ -245,7 +244,7 @@ func TestUserReadsMaskSensitiveAttributes(t *testing.T) {
 	if h.identity.user.Attributes["cpf"] != "123" {
 		t.Fatal("masking changed the stored user")
 	}
-	if rec := h.do(http.MethodGet, "/api/v1/users/"+uuid.NewString(), "token-svc", ""); rec.Code != http.StatusNotFound {
+	if rec := h.do(http.MethodGet, "/api/v1/users/"+uuid.NewV7().String(), "token-svc", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown user: got %d", rec.Code)
 	}
 }

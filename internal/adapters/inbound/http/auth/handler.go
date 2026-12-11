@@ -22,8 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
@@ -295,7 +294,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.authSvc.AuthenticatePassword(r.Context(), rl, identifier, password, h.clientIP(r), r.UserAgent())
 	if err != nil {
-		if errors.Is(err, authentity.ErrMFARequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil {
+		if errors.Is(err, authentity.ErrMFARequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil() {
 			if !h.issueMFAChallengeCookie(w, r, rl, res.User.ID, mfaPurposeVerify, authReqID) {
 				h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
 				return
@@ -303,7 +302,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/mfa", http.StatusSeeOther)
 			return
 		}
-		if errors.Is(err, authentity.ErrMFASetupRequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil {
+		if errors.Is(err, authentity.ErrMFASetupRequired) && h.mfaSvc != nil && res.User.ID != uuid.Nil() {
 			if !h.issueMFAChallengeCookie(w, r, rl, res.User.ID, mfaPurposeSetup, authReqID) {
 				h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
 				return
@@ -314,7 +313,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 		data.PrefillIdentifier = identifier
-		if errors.Is(err, authentity.ErrEmailNotVerified) && res.User.ID != uuid.Nil {
+		if errors.Is(err, authentity.ErrEmailNotVerified) && res.User.ID != uuid.Nil() {
 			// The password was proven: a short-lived signed cookie lets this browser ask for a new link.
 			data.Error = msg.EmailNotVerified
 			if h.canSendVerification(rl) && h.issueMFAChallengeCookie(w, r, rl, res.User.ID, mfaPurposeVerifyEmail, authReqID) {
@@ -436,7 +435,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := h.authSvc.RegisterSelf(r.Context(), rl, attrs, h.clientIP(r), authReqID)
-	if err != nil && created.ID != uuid.Nil {
+	if err != nil && created.ID != uuid.Nil() {
 		// The account exists but the e-mail could not be queued; "forgot password" or a later
 		// sign-in attempt can still deliver a link, so the user gets the same confirmation page.
 		slog.ErrorContext(r.Context(), "verification e-mail after self-registration failed", "realm", rl.Slug, "error", err)
@@ -906,7 +905,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, nam
 
 // authRequestOrigin returns the origin of the pending authorization request's redirect_uri, or "".
 func (h *Handler) authRequestOrigin(r *http.Request, data pageData) string {
-	if h.flowStore == nil || data.AuthRequestID == "" || data.realmID == uuid.Nil {
+	if h.flowStore == nil || data.AuthRequestID == "" || data.realmID == uuid.Nil() {
 		return ""
 	}
 	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), data.realmID, data.AuthRequestID)

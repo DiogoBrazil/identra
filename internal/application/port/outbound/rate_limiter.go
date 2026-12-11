@@ -1,6 +1,6 @@
 package outbound
 
-import "github.com/google/uuid"
+import "uuid"
 
 // AuthRateLimiter enforces multi-dimensional rate limiting on authentication and recovery attempts.
 type AuthRateLimiter interface {

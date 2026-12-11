@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	"github.com/zitadel/oidc/v3/pkg/crypto"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
@@ -40,7 +40,7 @@ type serviceAccountHarness struct {
 
 func newServiceAccountHarness(t *testing.T) *serviceAccountHarness {
 	t.Helper()
-	h := &serviceAccountHarness{repo: fakes.NewMemoryPoCRepository(), realmA: uuid.New(), realmB: uuid.New()}
+	h := &serviceAccountHarness{repo: fakes.NewMemoryPoCRepository(), realmA: uuid.NewV7(), realmB: uuid.NewV7()}
 	h.keyA = generateTestES256Key(t, "kid-a")
 	h.repo.RegisterRealmKey(h.realmA, h.keyA)
 	h.repo.RegisterRealmKey(h.realmB, generateTestES256Key(t, "kid-b"))
@@ -209,7 +209,7 @@ func TestServiceAccountVerifierRejections(t *testing.T) {
 	valid := func() map[string]any {
 		return map[string]any{
 			"iss": saIssuerA, "sub": "svc", "client_id": "svc", "aud": []string{saIssuerA + "/api/v1"},
-			"exp": now.Add(time.Minute).Unix(), "iat": now.Unix(), "nbf": now.Unix(), "jti": uuid.NewString(),
+			"exp": now.Add(time.Minute).Unix(), "iat": now.Unix(), "nbf": now.Unix(), "jti": uuid.NewV7().String(),
 			"scope": "identra:users:read",
 		}
 	}
@@ -220,7 +220,7 @@ func TestServiceAccountVerifierRejections(t *testing.T) {
 		t.Fatalf("valid token rejected: %v", err)
 	}
 	cases := map[string]string{
-		"user token (sub is not the client)": signTestJWT(t, h.keyA, accessTokenJWTType, with("sub", uuid.NewString())),
+		"user token (sub is not the client)": signTestJWT(t, h.keyA, accessTokenJWTType, with("sub", uuid.NewV7().String())),
 		"resource server audience":           signTestJWT(t, h.keyA, accessTokenJWTType, with("aud", []string{"orders-api"})),
 		"other issuer":                       signTestJWT(t, h.keyA, accessTokenJWTType, with("iss", saIssuerB)),
 		"expired":                            signTestJWT(t, h.keyA, accessTokenJWTType, with("exp", now.Add(-time.Minute).Unix())),
@@ -241,7 +241,7 @@ func TestServiceAccountVerifierRejections(t *testing.T) {
 
 func TestManagementPathsReachManagementHandler(t *testing.T) {
 	repo := fakes.NewMemoryPoCRepository()
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid"))
 	var gotPath string
 	var gotRealm oidcentity.RealmContext

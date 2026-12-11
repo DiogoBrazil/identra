@@ -3,8 +3,7 @@ package inbound
 import (
 	"context"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"

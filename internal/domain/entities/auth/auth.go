@@ -6,8 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"

@@ -10,8 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
@@ -46,7 +45,7 @@ func (m *memIdentityRepo) CreateSchemaDraft(_ context.Context, realmID uuid.UUID
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sv := identityentity.SchemaVersion{
-		ID:            uuid.New(),
+		ID:            uuid.NewV7(),
 		RealmID:       realmID,
 		VersionNumber: len(m.schemas[realmID]) + 1,
 		Status:        identityentity.SchemaStatusDraft,
@@ -372,7 +371,7 @@ func setupAuthTestService(t *testing.T, selfReg bool) (*Service, *identityusecas
 	settings := realmentity.DefaultSettings()
 	settings.SelfRegistrationEnabled = selfReg
 	testRealm := realmentity.Realm{
-		ID:          uuid.New(),
+		ID:          uuid.NewV7(),
 		Slug:        "acme",
 		DisplayName: "Acme Corp",
 		Status:      realmentity.StatusActive,

@@ -8,8 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
@@ -70,25 +69,25 @@ func (m *memVerificationRepo) CompleteVerification(ctx context.Context, realmID 
 	defer m.mu.Unlock()
 	t, err := m.pending(realmID, hash)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil(), err
 	}
 	t.consumed = true
 	u, err := m.idRepo.GetUserByID(ctx, realmID, t.userID)
 	if err != nil {
-		return uuid.Nil, authentity.ErrActionTokenInvalid
+		return uuid.Nil(), authentity.ErrActionTokenInvalid
 	}
 	if !strings.EqualFold(identityusecase.EmailAddress(u, emailAttr), t.target) {
-		return uuid.Nil, authentity.ErrActionTokenInvalid
+		return uuid.Nil(), authentity.ErrActionTokenInvalid
 	}
 	if newHash != "" {
 		m.idRepo.mu.Lock()
 		m.idRepo.creds[realmID][t.userID] = newHash
 		m.idRepo.mu.Unlock()
 	} else if _, ok := m.idRepo.creds[realmID][t.userID]; !ok {
-		return uuid.Nil, authentity.ErrPasswordRequired
+		return uuid.Nil(), authentity.ErrPasswordRequired
 	}
 	if _, err := m.idRepo.SetEmailVerified(ctx, realmID, t.userID, true); err != nil {
-		return uuid.Nil, err
+		return uuid.Nil(), err
 	}
 	return t.userID, nil
 }

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
@@ -91,7 +91,7 @@ func generateTestOpaque(bytesLen int) (string, error) {
 func newLifecycleRepo(t *testing.T) (*lifecycleRepo, string) {
 	t.Helper()
 	cipher, _ := outcrypto.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 	k, _ := outcrypto.GenerateES256Key(cipher, realmID.String())
 	priv, _ := outcrypto.DecryptES256PrivateKey(cipher, realmID.String(), k.PrivateKeyEnc)
 
@@ -100,7 +100,7 @@ func newLifecycleRepo(t *testing.T) (*lifecycleRepo, string) {
 		realm: realmentity.Realm{ID: realmID, Slug: "realm-a", DisplayName: "Realm A", Status: realmentity.StatusActive},
 		key:   &idoidc.ECDSASigningKey{KeyID: k.KID, Alg: jose.ES256, PrivKey: priv},
 		client: cliententity.Client{
-			ID:            uuid.New(),
+			ID:            uuid.NewV7(),
 			RealmID:       realmID,
 			ClientID:      "app-lifecycle",
 			Name:          "Lifecycle App",
@@ -150,7 +150,7 @@ func (r *lifecycleRepo) CreateAuthRequest(_ context.Context, _ uuid.UUID, req *z
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ar := &ssoAuthReq{
-		id:           uuid.NewString(),
+		id:           uuid.NewV7().String(),
 		clientRefID:  r.client.ID,
 		clientID:     r.client.ClientID,
 		audiences:    []string{r.client.ClientID},
@@ -201,7 +201,7 @@ func (r *lifecycleRepo) DeleteAuthRequest(_ context.Context, _ uuid.UUID, id str
 func (r *lifecycleRepo) CreateAccessToken(_ context.Context, _ uuid.UUID, req op.TokenRequest) (string, time.Time, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	id := uuid.NewString()
+	id := uuid.NewV7().String()
 	r.accessToks[id] = &memAT{id: id, userID: req.GetSubject(), clientID: r.client.ClientID, scopes: slices.Clone(req.GetScopes())}
 	return id, time.Now().UTC().Add(5 * time.Minute), nil
 }
@@ -210,7 +210,7 @@ func (r *lifecycleRepo) RotateRefreshToken(_ context.Context, _ uuid.UUID, req o
 	defer r.mu.Unlock()
 	var famID uuid.UUID
 	if curRT == "" {
-		famID = uuid.New()
+		famID = uuid.NewV7()
 	} else {
 		cur := r.refreshToks[curRT]
 		if cur == nil || cur.rotatedAt != nil || cur.revokedAt != nil {
@@ -226,13 +226,13 @@ func (r *lifecycleRepo) RotateRefreshToken(_ context.Context, _ uuid.UUID, req o
 
 	newRT, _ := generateTestOpaque(24)
 	r.refreshToks[newRT] = &memRT{
-		id:       uuid.New(),
+		id:       uuid.NewV7(),
 		familyID: famID,
 		userID:   req.GetSubject(),
 		clientID: r.client.ClientID,
 		scopes:   slices.Clone(req.GetScopes()),
 	}
-	atID := uuid.NewString()
+	atID := uuid.NewV7().String()
 	r.accessToks[atID] = &memAT{id: atID, userID: req.GetSubject(), clientID: r.client.ClientID, scopes: slices.Clone(req.GetScopes())}
 	return atID, newRT, time.Now().UTC().Add(5 * time.Minute), nil
 }
@@ -325,7 +325,7 @@ func TestRefreshRotationReuseDetectionIntrospectRevokeAndBackChannelSSRF(t *test
 	sum := sha256.Sum256([]byte(verifier))
 	chal := base64.RawURLEncoding.EncodeToString(sum[:])
 
-	userID := uuid.New()
+	userID := uuid.NewV7()
 	ar, err := repo.CreateAuthRequest(context.Background(), repo.realm.ID, &zoidc.AuthRequest{
 		ClientID:            "app-lifecycle",
 		RedirectURI:         "https://app.example.com/cb",

@@ -6,8 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
@@ -19,7 +18,7 @@ func TestRecoveryPagesAntiEnumerationContextAndRealmIsolation(t *testing.T) {
 	rlA.Settings.PasswordResetEnabled = true
 	rlA.Settings.RecoveryEmailAttribute = "email"
 	rlB := realmentity.Realm{
-		ID:          uuid.New(),
+		ID:          uuid.NewV7(),
 		Slug:        "beta",
 		DisplayName: "Beta",
 		Status:      realmentity.StatusActive,

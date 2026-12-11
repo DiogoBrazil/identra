@@ -2,8 +2,7 @@ package oidc
 
 import (
 	"context"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // RealmContext identifies the resolved realm for the active OIDC request.

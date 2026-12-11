@@ -4,8 +4,7 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
 	maintenanceusecase "github.com/DiogoBrazil/identra/internal/application/usecase/maintenance"
@@ -46,14 +45,14 @@ func TestPostgreSQL19RetentionCleanupRemovesOnlyDeadRows(t *testing.T) {
 	// An expired, never-completed authorization request and an expired action token.
 	exec(`UPDATE auth_requests SET expires_at = NOW() - interval '2 hours' WHERE user_session_id = $1`, dead)
 	exec(`INSERT INTO action_tokens (realm_id, user_id, purpose, token_hash, expires_at) VALUES ($1, $2, 'password_reset', $3, NOW() - interval '2 days')`,
-		lr.realm.ID, lr.userID, authentity.HashSessionToken("dead-"+uuid.NewString()))
+		lr.realm.ID, lr.userID, authentity.HashSessionToken("dead-"+uuid.NewV7().String()))
 	exec(`INSERT INTO action_tokens (realm_id, user_id, purpose, token_hash, expires_at) VALUES ($1, $2, 'password_reset', $3, NOW() + interval '10 minutes')`,
-		lr.realm.ID, lr.userID, authentity.HashSessionToken("live-"+uuid.NewString()))
+		lr.realm.ID, lr.userID, authentity.HashSessionToken("live-"+uuid.NewV7().String()))
 	exec(`INSERT INTO notification_outbox (realm_id, channel, recipient_enc, template, payload_enc, status, created_at, sent_at)
 		VALUES ($1, 'smtp', 'x', 'password_reset', 'x', 'sent', NOW() - interval '8 days', NOW() - interval '8 days'),
 		       ($1, 'smtp', 'x', 'password_reset', 'x', 'pending', NOW() - interval '8 days', NULL)`, lr.realm.ID)
 
-	adminID := uuid.New()
+	adminID := uuid.NewV7()
 	if _, err := f.pool.Exec(f.ctx, `INSERT INTO administrators (id, email, password_hash) VALUES ($1, $2, 'x')`, adminID, "janitor-"+adminID.String()+"@example.test"); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +65,7 @@ func TestPostgreSQL19RetentionCleanupRemovesOnlyDeadRows(t *testing.T) {
 		INSERT INTO admin_sessions (administrator_id, token_hash, csrf_token_hash, expires_at, idle_expires_at)
 		VALUES ($1, $2, 'c', NOW() - interval '2 days', NOW() - interval '2 days'),
 		       ($1, $3, 'c', NOW() + interval '1 hour', NOW() + interval '1 hour')`,
-		adminID, []byte(uuid.NewString()), []byte(uuid.NewString())); err != nil {
+		adminID, []byte(uuid.NewV7().String()), []byte(uuid.NewV7().String())); err != nil {
 		t.Fatal(err)
 	}
 

@@ -4,8 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"
 )

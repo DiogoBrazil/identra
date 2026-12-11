@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
@@ -55,7 +55,7 @@ func TestPostgreSQL19EmailVerificationLinks(t *testing.T) {
 	identities := identityusecase.NewService(postgres.NewIdentityRepository(pool), hasher, indexHasher, txManager, events, nil)
 	tokens := postgres.NewVerificationTokenRepository(pool)
 
-	rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "verify-" + uuid.NewString()[:8], DisplayName: "Verify"})
+	rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "verify-" + uuid.NewV4().String()[:8], DisplayName: "Verify"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestPostgreSQL19EmailVerificationLinks(t *testing.T) {
 	}
 
 	// RLS: another realm cannot see or use the token.
-	other, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "verify-other-" + uuid.NewString()[:8], DisplayName: "Other"})
+	other, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "verify-other-" + uuid.NewV4().String()[:8], DisplayName: "Other"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestPostgreSQL19EmailVerificationBackfillUnderForcedRLS(t *testing.T) {
 	// Users as they existed before the migration: no verification date, in two realms.
 	legacy := map[uuid.UUID]uuid.UUID{} // user -> realm
 	for _, prefix := range []string{"backfill-a-", "backfill-b-"} {
-		rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: prefix + uuid.NewString()[:8], DisplayName: "Backfill"})
+		rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: prefix + uuid.NewV4().String()[:8], DisplayName: "Backfill"})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -9,8 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
@@ -23,7 +22,7 @@ func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 	rlA := env.realm
 	env.enableVerification(&rlA)
 	rlB := realmentity.Realm{
-		ID:          uuid.New(),
+		ID:          uuid.NewV7(),
 		Slug:        "beta",
 		DisplayName: "Beta Corp",
 		Status:      realmentity.StatusActive,
@@ -275,7 +274,7 @@ func TestOIDCLoginAndConsentFlow(t *testing.T) {
 		requests: map[string]oidcentity.PendingAuthRequest{
 			"req-consent": {
 				ID:             "req-consent",
-				ClientRefID:    uuid.New(),
+				ClientRefID:    uuid.NewV7(),
 				ClientID:       "client-1",
 				ClientName:     "Demo App",
 				RedirectURI:    "https://app.example.test/cb",
@@ -286,7 +285,7 @@ func TestOIDCLoginAndConsentFlow(t *testing.T) {
 			},
 			"req-none": {
 				ID:          "req-none",
-				ClientRefID: uuid.New(),
+				ClientRefID: uuid.NewV7(),
 				ClientID:    "client-1",
 				ClientName:  "Demo App",
 				RedirectURI: "https://app.example.test/cb",

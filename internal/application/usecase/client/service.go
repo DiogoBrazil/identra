@@ -13,8 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -106,10 +105,7 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 		}
 	}
 
-	id, err := uuid.NewV7()
-	if err != nil {
-		return inbound.CreateClientResult{}, err
-	}
+	id := uuid.NewV7()
 
 	c := cliententity.Client{
 		ID:                     id,
@@ -151,6 +147,7 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 		}
 		return nil
 	}
+	var err error
 	if s.tx != nil {
 		err = s.tx.WithinRealm(ctx, realmID, run)
 	} else {

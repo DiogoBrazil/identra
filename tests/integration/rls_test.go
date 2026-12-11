@@ -7,8 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
@@ -51,8 +51,8 @@ func TestPostgreSQL19RLSAndRealmIsolation(t *testing.T) {
 	auditSvc := auditusecase.NewService(postgres.NewAuditRepository(pool))
 	realmSvc := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditSvc)
 
-	slugA := "rls-a-" + uuid.NewString()[:8]
-	slugB := "rls-b-" + uuid.NewString()[:8]
+	slugA := "rls-a-" + uuid.NewV4().String()[:8]
+	slugB := "rls-b-" + uuid.NewV4().String()[:8]
 	realmA, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: slugA, DisplayName: "RLS A"})
 	if err != nil {
 		t.Fatalf("create realmA: %v", err)
@@ -135,11 +135,11 @@ func TestPostgreSQL19IdentitySchemaUniquenessAndRLS(t *testing.T) {
 	realmSvc := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditSvc)
 	idSvc := identityusecase.NewService(postgres.NewIdentityRepository(pool), hasher, indexHasher, txManager, auditSvc, nil)
 
-	realmA, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: "id-a-" + uuid.NewString()[:8], DisplayName: "ID A"})
+	realmA, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: "id-a-" + uuid.NewV4().String()[:8], DisplayName: "ID A"})
 	if err != nil {
 		t.Fatalf("create realmA: %v", err)
 	}
-	realmB, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: "id-b-" + uuid.NewString()[:8], DisplayName: "ID B"})
+	realmB, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: "id-b-" + uuid.NewV4().String()[:8], DisplayName: "ID B"})
 	if err != nil {
 		t.Fatalf("create realmB: %v", err)
 	}

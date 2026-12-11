@@ -18,8 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"

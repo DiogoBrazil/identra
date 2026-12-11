@@ -6,8 +6,7 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
@@ -53,7 +52,7 @@ func TestPostgreSQL19PasswordChangeRollsBackWhenAuditFails(t *testing.T) {
 	if _, err := observer.Exec(ctx, `
 		INSERT INTO user_sessions (realm_id, user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
 		VALUES ($1,$2,$3,$4,NOW()+interval '5 minutes',NOW()+interval '5 minutes')`,
-		realmID, userID, []byte(uuid.NewString()), []byte(uuid.NewString())); err != nil {
+		realmID, userID, []byte(uuid.NewV7().String()), []byte(uuid.NewV7().String())); err != nil {
 		t.Fatal(err)
 	}
 	failedAudit := auditusecase.NewService(failedPasswordChangeAudit{AuditRepository: postgres.NewAuditRepository(pool)})
@@ -100,7 +99,7 @@ func TestPostgreSQL19PasswordChangeRetiresPendingResetLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := postgres.NewActionTokenRepository(pool)
-	resetHash := authentity.HashSessionToken("reset-" + uuid.NewString())
+	resetHash := authentity.HashSessionToken("reset-" + uuid.NewV7().String())
 	if err := tokens.CreateActionToken(ctx, realmID, userID, authentity.PurposePasswordReset, nil, "", resetHash, time.Now().Add(15*time.Minute)); err != nil {
 		t.Fatal(err)
 	}

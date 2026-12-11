@@ -3,8 +3,7 @@ package outbound
 import (
 	"context"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 )

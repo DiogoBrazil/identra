@@ -3,8 +3,7 @@ package outbound
 import (
 	"context"
 	"crypto/ecdsa"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 )

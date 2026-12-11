@@ -3,8 +3,7 @@ package audit
 import (
 	"context"
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
@@ -48,7 +47,7 @@ func TestAuditServiceRedactsSecretsAndAttachesCorrelation(t *testing.T) {
 func TestAuditServiceListClampsPaginationAndFilters(t *testing.T) {
 	repo := &fakes.AuditRepository{}
 	svc := NewService(repo)
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 
 	for i := 0; i < 3; i++ {
 		_ = svc.Record(context.Background(), auditentity.Event{

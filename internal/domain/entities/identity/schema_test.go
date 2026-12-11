@@ -4,8 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 func TestSchemaCompilationLimitsAndValidation(t *testing.T) {
@@ -90,7 +89,7 @@ func TestSchemaCompilationLimitsAndValidation(t *testing.T) {
 	})
 
 	t.Run("validates schema transitions and blocks type changes", func(t *testing.T) {
-		attrID := uuid.New()
+		attrID := uuid.NewV7()
 		prev := SchemaDefinition{
 			Attributes: []AttributeDefinition{
 				{ID: attrID, Name: "registration", Label: "Registration", Type: TypeString},

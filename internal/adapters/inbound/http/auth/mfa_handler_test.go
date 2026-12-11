@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
@@ -342,7 +342,7 @@ func TestMFAChallengeRateLimitEndsTheChallenge(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 
-	userID := uuid.New()
+	userID := uuid.NewV7()
 	env.mfaRateLimited = true
 	issue := httptest.NewRecorder()
 	h.issueMFAChallengeCookie(issue, httptest.NewRequest(http.MethodPost, "/realms/acme/login", nil), rl, userID, mfaPurposeVerify, "")

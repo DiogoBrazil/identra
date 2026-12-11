@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 
@@ -60,7 +60,7 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
 	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
-	rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "tok-shape-" + uuid.NewString()[:8], DisplayName: "Token Shape"})
+	rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "tok-shape-" + uuid.NewV4().String()[:8], DisplayName: "Token Shape"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 
 	const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier-length-ok"
 	challenge := sha256.Sum256([]byte(verifier))
-	userID, sessionID, requestID := uuid.New(), uuid.New(), uuid.New()
+	userID, sessionID, requestID := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 	if err := database.WithinRealmTx(ctx, pool, rl.ID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO users (id, realm_id) VALUES ($1, $2)`, userID, rl.ID); err != nil {
 			return err
@@ -86,7 +86,7 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO user_sessions (id, realm_id, user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
 			VALUES ($1, $2, $3, $4, $5, NOW() + interval '10 minutes', NOW() + interval '5 minutes')`,
-			sessionID, rl.ID, userID, []byte(uuid.NewString()), []byte(uuid.NewString())); err != nil {
+			sessionID, rl.ID, userID, []byte(uuid.NewV7().String()), []byte(uuid.NewV7().String())); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
@@ -105,7 +105,7 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 	if err := repo.CompleteAuthRequest(ctx, rl.ID, requestID.String(), session, true); err != nil {
 		t.Fatal(err)
 	}
-	code := uuid.NewString()
+	code := uuid.NewV7().String()
 	if err := repo.SaveAuthCode(ctx, rl.ID, requestID.String(), code); err != nil {
 		t.Fatal(err)
 	}

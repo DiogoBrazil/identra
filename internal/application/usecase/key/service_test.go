@@ -4,8 +4,7 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
@@ -38,7 +37,7 @@ func (f *fakeKeyRepo) RotateRealmKey(_ context.Context, realmID uuid.UUID, newKe
 		}
 	}
 	meta := keyentity.RealmKeyMetadata{
-		ID:        uuid.New(),
+		ID:        uuid.NewV7(),
 		RealmID:   realmID,
 		KID:       newKey.KID,
 		Algorithm: newKey.Algorithm,
@@ -59,8 +58,8 @@ func TestKeyServiceRotatesAndAuditsAtomically(t *testing.T) {
 	auditUC := auditusecase.NewService(auditRepo)
 	svc := NewService(repo, nil, keyGen, tx, auditUC)
 
-	realmID := uuid.New()
-	actorID := uuid.New()
+	realmID := uuid.NewV7()
+	actorID := uuid.NewV7()
 
 	meta, err := svc.RotateRealmKey(context.Background(), realmID, &actorID, keyentity.RotationPeriodic, time.Hour)
 	if err != nil {

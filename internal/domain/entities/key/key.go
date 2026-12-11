@@ -5,8 +5,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // Status represents the lifecycle state of a realm's signing key.

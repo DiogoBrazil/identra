@@ -6,8 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
@@ -165,7 +164,7 @@ func (s *Service) adminWithPassword(ctx context.Context, actor adminentity.Sessi
 
 // allowMFAAttempt shares the sign-in limiter, keyed by administrator, for code-guessing endpoints.
 func (s *Service) allowMFAAttempt(adminID uuid.UUID) error {
-	if s.limiter != nil && !s.limiter.AllowAttempt(uuid.Nil, "", "admin-mfa:"+adminID.String()) {
+	if s.limiter != nil && !s.limiter.AllowAttempt(uuid.Nil(), "", "admin-mfa:"+adminID.String()) {
 		return adminentity.ErrRateLimited
 	}
 	return nil

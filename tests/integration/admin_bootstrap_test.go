@@ -7,8 +7,8 @@ import (
 	"os"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
@@ -40,7 +40,7 @@ func TestPostgreSQL19SingleAdministratorBootstrap(t *testing.T) {
 		t.Fatalf("bootstrap regression requires a disposable database with no administrators: count=%d err=%v", existing, err)
 	}
 
-	name := "bootstrap-" + uuid.NewString()
+	name := "bootstrap-" + uuid.NewV7().String()
 	workerDSN, err := url.Parse(appDSN)
 	if err != nil {
 		t.Fatal(err)

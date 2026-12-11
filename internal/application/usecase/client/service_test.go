@@ -6,8 +6,7 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -46,7 +45,7 @@ func (m *memClientRepo) Create(_ context.Context, c cliententity.Client, initial
 	m.clients[c.RealmID][c.ID] = c
 	if initialSecretHash != "" {
 		m.secrets[c.RealmID][c.ID] = []cliententity.ClientSecret{{
-			ID:          uuid.New(),
+			ID:          uuid.NewV7(),
 			RealmID:     c.RealmID,
 			ClientRefID: c.ID,
 			SecretHash:  initialSecretHash,
@@ -143,7 +142,7 @@ func (m *memClientRepo) RotateSecret(_ context.Context, realmID, clientRefID uui
 		}
 	}
 	list = append(list, cliententity.ClientSecret{
-		ID:          uuid.New(),
+		ID:          uuid.NewV7(),
 		RealmID:     realmID,
 		ClientRefID: clientRefID,
 		SecretHash:  newSecretHash,
@@ -162,7 +161,7 @@ func (m *memClientRepo) ListActiveSecretHashes(_ context.Context, realmID uuid.U
 			refID = c.ID
 		}
 	}
-	if refID == uuid.Nil {
+	if refID == uuid.Nil() {
 		return nil, nil
 	}
 	now := time.Now().UTC()
@@ -178,7 +177,7 @@ func (m *memClientRepo) ListActiveSecretHashes(_ context.Context, realmID uuid.U
 func TestClientSecretGenerationAndRotation(t *testing.T) {
 	ctx := context.Background()
 	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil)
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 
 	res, err := svc.Create(ctx, realmID, "administrator", nil, inbound.CreateClientParams{
 		ClientID:     "my-web-app",
@@ -225,7 +224,7 @@ func TestClientSecretGenerationAndRotation(t *testing.T) {
 func TestClaimMappingScopesMustBeAllowedByClient(t *testing.T) {
 	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil)
 	ctx := context.Background()
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 	settings := cliententity.DefaultSettings()
 	settings.ClaimMappings = []cliententity.ClaimMapping{{SourceAttribute: "department", TargetClaim: "dept", RequiredScope: "org"}}
 	_, err := svc.Create(ctx, realmID, "administrator", nil, inbound.CreateClientParams{
@@ -250,7 +249,7 @@ func TestClaimMappingScopesMustBeAllowedByClient(t *testing.T) {
 func TestServiceAccountRules(t *testing.T) {
 	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil)
 	ctx := context.Background()
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 	withSA := func(enabled bool, perms ...string) *cliententity.Settings {
 		s := cliententity.DefaultSettings()
 		s.ServiceAccount = &cliententity.ServiceAccount{Enabled: enabled, Permissions: perms}

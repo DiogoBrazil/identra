@@ -6,8 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -83,10 +82,7 @@ func (s *Service) Create(ctx context.Context, actorID *uuid.UUID, params inbound
 		return realmentity.Realm{}, err
 	}
 
-	realmID, err := uuid.NewV7()
-	if err != nil {
-		return realmentity.Realm{}, err
-	}
+	realmID := uuid.NewV7()
 	key, err := s.keyGen.GenerateES256Key(realmID.String())
 	if err != nil {
 		return realmentity.Realm{}, err

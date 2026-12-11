@@ -11,8 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -41,7 +40,7 @@ func (m *memoryIdentityRepo) CreateSchemaDraft(_ context.Context, realmID uuid.U
 	defer m.mu.Unlock()
 	next := len(m.schemas[realmID]) + 1
 	sv := identityentity.SchemaVersion{
-		ID:            uuid.New(),
+		ID:            uuid.NewV7(),
 		RealmID:       realmID,
 		VersionNumber: next,
 		Status:        identityentity.SchemaStatusDraft,
@@ -280,9 +279,9 @@ func TestMultiRealmDynamicSchemasConcurrencyAndSensitiveLookup(t *testing.T) {
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	svc := NewService(repo, hasher, indexHasher, nil, nil, nil)
 
-	realmA := uuid.New()
-	realmB := uuid.New()
-	adminID := uuid.New()
+	realmA := uuid.NewV7()
+	realmB := uuid.NewV7()
+	adminID := uuid.NewV7()
 
 	// Realm A: email + name
 	draftA, err := svc.CreateSchemaDraft(ctx, realmA, &adminID, identityentity.SchemaDefinition{

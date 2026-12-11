@@ -7,8 +7,7 @@ import (
 	"errors"
 	"slices"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"

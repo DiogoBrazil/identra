@@ -8,8 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 )
@@ -27,7 +26,7 @@ func (f *fakeBootstrapper) BootstrapGlobalAdmin(_ context.Context, email, passwo
 	if f.err != nil {
 		return adminentity.Administrator{}, f.err
 	}
-	return adminentity.Administrator{ID: uuid.New(), Email: email}, nil
+	return adminentity.Administrator{ID: uuid.NewV7(), Email: email}, nil
 }
 
 func TestEnsureBootstrapAdmin(t *testing.T) {

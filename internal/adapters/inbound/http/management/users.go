@@ -5,8 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
@@ -212,7 +211,7 @@ func pathUUID(w http.ResponseWriter, r *http.Request, name, detail string) (uuid
 	id, err := uuid.Parse(r.PathValue(name))
 	if err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id", detail)
-		return uuid.Nil, false
+		return uuid.Nil(), false
 	}
 	return id, true
 }

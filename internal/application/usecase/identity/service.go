@@ -9,8 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -204,10 +203,7 @@ func (s *Service) CreateUserWithOptions(ctx context.Context, realmID uuid.UUID, 
 		}
 	}
 
-	userID, err := uuid.NewV7()
-	if err != nil {
-		return identityentity.User{}, err
-	}
+	userID := uuid.NewV7()
 
 	clonedAttrs := maps.Clone(attrs)
 	if clonedAttrs == nil {

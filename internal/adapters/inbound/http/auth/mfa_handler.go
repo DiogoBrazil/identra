@@ -12,8 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"

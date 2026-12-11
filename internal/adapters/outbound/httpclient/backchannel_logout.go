@@ -13,9 +13,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 )
@@ -172,7 +172,7 @@ func (d *BackChannelLogoutDispatcher) SignLogoutToken(issuer, clientID, subject,
 		Audience:   []string{clientID},
 		IssuedAt:   now.Unix(),
 		Expiration: now.Add(logoutTokenTTL).Unix(),
-		JTI:        uuid.NewString(),
+		JTI:        uuid.NewV7().String(),
 		SessionID:  sid,
 		Events: map[string]any{
 			backChannelLogoutEventURI: map[string]any{},

@@ -8,8 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )

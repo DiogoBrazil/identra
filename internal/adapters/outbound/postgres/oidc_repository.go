@@ -12,9 +12,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
@@ -191,10 +191,7 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 		return nil, errors.New("client not found or disabled")
 	}
 
-	reqID, err := uuid.NewV7()
-	if err != nil {
-		return nil, err
-	}
+	reqID := uuid.NewV7()
 	var maxAge *int
 	if req.MaxAge != nil {
 		v := int(*req.MaxAge)
@@ -357,10 +354,7 @@ func (r *OIDCRepository) CreateAccessToken(ctx context.Context, realmID uuid.UUI
 		}
 	}
 
-	tokenID, err := uuid.NewV7()
-	if err != nil {
-		return "", time.Time{}, err
-	}
+	tokenID := uuid.NewV7()
 	exp := time.Now().UTC().Add(ttl)
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
@@ -466,20 +460,14 @@ func (r *OIDCRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UU
 	rawNewRefresh = "identra_rt_" + rawNewRefresh
 	newRefreshHash := sha256Bytes(rawNewRefresh)
 
-	accessTokenID, err := uuid.NewV7()
-	if err != nil {
-		return "", "", time.Time{}, err
-	}
+	accessTokenID := uuid.NewV7()
 	now := time.Now().UTC()
 	accessExp := now.Add(accessTTL)
 	refreshExp := now.Add(refreshTTL)
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		if previous == nil {
-			familyID, err = uuid.NewV7()
-			if err != nil {
-				return err
-			}
+			familyID = uuid.NewV7()
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO refresh_token_families (realm_id, id, user_id, user_session_id, client_ref_id, audiences)
 				VALUES ($1,$2,$3,$4,$5,$6)`, realmID, familyID, userID, userSessionID, clientRefID, nonNilTextSlice(req.GetAudience())); err != nil {
@@ -758,8 +746,8 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 	}
 	state, _ := oidcentity.LogoutCookieStateFromContext(ctx)
 
-	hintUser := uuid.Nil
-	hintSID := uuid.Nil
+	hintUser := uuid.Nil()
+	hintSID := uuid.Nil()
 	if req.UserID != "" {
 		parsed, err := uuid.Parse(req.UserID)
 		if err != nil {
@@ -774,10 +762,10 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 	}
 
 	var targets []authentity.LogoutTarget
-	cookieOwner := uuid.Nil
+	cookieOwner := uuid.Nil()
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		sessionsByUser := make(map[uuid.UUID][]uuid.UUID)
-		if hintSID != uuid.Nil && hintUser != uuid.Nil {
+		if hintSID != uuid.Nil() && hintUser != uuid.Nil() {
 			var owner uuid.UUID
 			err := tx.QueryRow(ctx, `SELECT user_id FROM user_sessions WHERE realm_id = $1 AND id = $2`, realmID, hintSID).Scan(&owner)
 			if err == nil && owner == hintUser {
@@ -794,10 +782,10 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 				realmID, authentity.HashSessionToken(state.RawSessionCookie)).Scan(&sid, &cookieOwner)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
-				cookieOwner = uuid.Nil
+				cookieOwner = uuid.Nil()
 			case err != nil:
 				return err
-			case hintUser == uuid.Nil || cookieOwner == hintUser:
+			case hintUser == uuid.Nil() || cookieOwner == hintUser:
 				// Without a hint the browser session is the one being logged out. With a hint, the
 				// browser session is ended only when it belongs to the same user.
 				if !slices.Contains(sessionsByUser[cookieOwner], sid) {
@@ -836,7 +824,7 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 	}
 	if state != nil && state.RawSessionCookie != "" {
 		// Clear the browser cookie unless it belongs to another, still active, user.
-		state.ClearCookie = cookieOwner == uuid.Nil || hintUser == uuid.Nil || cookieOwner == hintUser
+		state.ClearCookie = cookieOwner == uuid.Nil() || hintUser == uuid.Nil() || cookieOwner == hintUser
 	}
 	r.NotifyLogout(ctx, realmID, rc.Slug, targets)
 	return redirectURI, nil

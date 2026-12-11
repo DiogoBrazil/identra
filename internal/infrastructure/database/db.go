@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -65,7 +65,7 @@ func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 // WithinRealmTx starts a transaction scoped strictly to realmID using PostgreSQL
 // transaction-local configuration (`set_config(..., true)`), preventing context leakage across pooled connections.
 func WithinRealmTx(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, fn func(tx pgx.Tx) error) error {
-	if realmID == uuid.Nil {
+	if realmID == uuid.Nil() {
 		return errors.New("realmID must not be nil")
 	}
 	if bound, ok := ctx.Value(boundTxKey{}).(boundTx); ok {

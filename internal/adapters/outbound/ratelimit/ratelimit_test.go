@@ -4,8 +4,7 @@ import (
 	"strconv"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 func TestMultiDimRateLimiterIsolationAndWindowReset(t *testing.T) {
@@ -17,8 +16,8 @@ func TestMultiDimRateLimiterIsolationAndWindowReset(t *testing.T) {
 	)
 	rl.now = func() time.Time { return now }
 
-	realmA := uuid.New()
-	realmB := uuid.New()
+	realmA := uuid.NewV7()
+	realmB := uuid.NewV7()
 
 	// Account limit (2) triggers for alice@example.com on realmA
 	if !rl.AllowAttempt(realmA, "10.0.0.1", "alice@example.com") {
@@ -51,7 +50,7 @@ func TestMultiDimRateLimiterStaysBoundedUnderAFloodOfLiveBuckets(t *testing.T) {
 	rl := NewMultiDimRateLimiter(RateLimitRule{}, RateLimitRule{}, RateLimitRule{})
 	rl.now = func() time.Time { return now }
 	rl.maxBuckets = 100
-	realm := uuid.New()
+	realm := uuid.NewV7()
 
 	// Every identifier is new and every bucket is still inside its window, so none is expired.
 	for i := range 1000 {

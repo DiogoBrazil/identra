@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
@@ -58,18 +58,18 @@ func TestPostgreSQL19OutboxWorkerDeliversRealmJobs(t *testing.T) {
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
 	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
-	rlA, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "outbox-a-" + uuid.NewString()[:8], DisplayName: "Outbox A"})
+	rlA, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "outbox-a-" + uuid.NewV4().String()[:8], DisplayName: "Outbox A"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rlB, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "outbox-b-" + uuid.NewString()[:8], DisplayName: "Outbox B"})
+	rlB, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "outbox-b-" + uuid.NewV4().String()[:8], DisplayName: "Outbox B"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	sender := &recordingSender{}
 	svc := notifyusecase.NewService(postgres.NewOutboxRepository(pool), cipher, sender)
-	recipient := "outbox-" + uuid.NewString()[:8] + "@example.test"
+	recipient := "outbox-" + uuid.NewV4().String()[:8] + "@example.test"
 	if err := svc.EnqueueEmailVerification(ctx, rlA.ID, recipient, "https://id.example.test/verify", "Outbox A", "pt-BR", true); err != nil {
 		t.Fatal(err)
 	}

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
@@ -190,7 +190,7 @@ func (m *memActionTokenRepo) ConsumeActionToken(_ context.Context, realmID uuid.
 	k := realmID.String() + ":" + string(tokenHash)
 	tok, ok := m.tokens[k]
 	if !ok || tok.purpose != purpose || tok.consumedAt != nil || time.Now().UTC().After(tok.expiresAt) {
-		return uuid.Nil, nil, "", authentity.ErrActionTokenInvalid
+		return uuid.Nil(), nil, "", authentity.ErrActionTokenInvalid
 	}
 	now := time.Now().UTC()
 	tok.consumedAt = &now
@@ -208,7 +208,7 @@ func (m *memActionTokenRepo) ActionTokenValid(_ context.Context, realmID uuid.UU
 func (m *memActionTokenRepo) ResetPassword(ctx context.Context, realmID uuid.UUID, tokenHash []byte, newHash, _ string) (uuid.UUID, []authentity.LogoutTarget, error) {
 	userID, _, _, err := m.ConsumeActionToken(ctx, realmID, authentity.PurposePasswordReset, tokenHash)
 	if err != nil {
-		return uuid.Nil, nil, err
+		return uuid.Nil(), nil, err
 	}
 	m.mu.Lock()
 	for k, tok := range m.tokens {

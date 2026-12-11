@@ -10,9 +10,9 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 )
@@ -252,7 +252,7 @@ func (r *MemoryPoCRepository) CreateAuthRequest(_ context.Context, realmID uuid.
 	if r.authRequests[realmID] == nil {
 		r.authRequests[realmID] = make(map[string]*MemoryAuthRequest)
 	}
-	id := uuid.NewString()
+	id := uuid.NewV7().String()
 	ar := &MemoryAuthRequest{
 		ID:           id,
 		ClientID:     req.ClientID,
@@ -322,7 +322,7 @@ func (r *MemoryPoCRepository) DeleteAuthRequest(_ context.Context, realmID uuid.
 }
 
 func (r *MemoryPoCRepository) CreateAccessToken(_ context.Context, _ uuid.UUID, _ op.TokenRequest) (string, time.Time, error) {
-	return uuid.NewString(), time.Now().UTC().Add(5 * time.Minute), nil
+	return uuid.NewV7().String(), time.Now().UTC().Add(5 * time.Minute), nil
 }
 
 func (r *MemoryPoCRepository) RotateRefreshToken(context.Context, uuid.UUID, op.TokenRequest, string) (string, string, time.Time, error) {

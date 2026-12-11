@@ -12,8 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -407,10 +406,7 @@ func (s *Service) issueSessionWithAMR(ctx context.Context, rl realmentity.Realm,
 	if err != nil {
 		return authentity.AuthResult{}, err
 	}
-	sessID, err := uuid.NewV7()
-	if err != nil {
-		return authentity.AuthResult{}, err
-	}
+	sessID := uuid.NewV7()
 
 	now := s.now()
 	absTTL := effectiveSessionTTL(rl)

@@ -15,9 +15,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
@@ -49,8 +49,8 @@ func generateTestES256Key(t *testing.T, kid string) *fakes.ECDSASigningKey {
 }
 
 func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
-	realmAID := uuid.New()
-	realmBID := uuid.New()
+	realmAID := uuid.NewV7()
+	realmBID := uuid.NewV7()
 
 	repo := fakes.NewMemoryPoCRepository()
 	keyA := generateTestES256Key(t, "kid-realm-a")
@@ -184,7 +184,7 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 	}
 
 	// Simulate user login completion
-	subjectID := uuid.NewString()
+	subjectID := uuid.NewV7().String()
 	if err := repo.CompleteAuthRequest(realmAID, authReqID, subjectID); err != nil {
 		t.Fatalf("CompleteAuthRequest: %v", err)
 	}
@@ -281,7 +281,7 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 }
 
 func TestCORSAllowsOnlyRegisteredOriginsWithoutCredentials(t *testing.T) {
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 	repo := fakes.NewMemoryPoCRepository()
 	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid-cors"))
 	repo.RegisterAllowedOrigin(realmID, "https://spa.example.com")
@@ -328,7 +328,7 @@ func (d *denyingLimiter) AllowAttempt(_ uuid.UUID, clientIP, _ string) bool {
 }
 
 func TestTokenAndIntrospectionEndpointsAreRateLimited(t *testing.T) {
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 	repo := fakes.NewMemoryPoCRepository()
 	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid-limited"))
 	limiter := &denyingLimiter{}

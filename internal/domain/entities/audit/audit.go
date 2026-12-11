@@ -3,8 +3,7 @@ package audit
 
 import (
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // Outcome classifies the result of an audited action.

@@ -6,8 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
@@ -33,17 +32,17 @@ func (h *Handler) registerIdentityRoutes(mux *http.ServeMux) {
 func (h *Handler) authorizeRealmAccess(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor, action string) (uuid.UUID, bool) {
 	if h.identitySvc == nil {
 		writeProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "Identity service not configured")
-		return uuid.Nil, false
+		return uuid.Nil(), false
 	}
 	realmID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
-		return uuid.Nil, false
+		return uuid.Nil(), false
 	}
 	if err := h.adminSvc.AuthorizeRealm(actor, realmID); err != nil {
 		h.recordDenied(r, actor, "realm", realmID.String(), action)
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Insufficient permissions for target realm")
-		return uuid.Nil, false
+		return uuid.Nil(), false
 	}
 	return realmID, true
 }

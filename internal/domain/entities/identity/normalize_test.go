@@ -3,8 +3,7 @@ package identity
 import (
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 func TestNormalizeEmail(t *testing.T) {
@@ -61,9 +60,9 @@ func TestNormalizePhoneAndStringIdentifier(t *testing.T) {
 
 func TestDeriveSensitiveIndexValueIsolation(t *testing.T) {
 	masterKey := []byte("0123456789abcdef0123456789abcdef")
-	realmA := uuid.New()
-	realmB := uuid.New()
-	attrID := uuid.New()
+	realmA := uuid.NewV7()
+	realmB := uuid.NewV7()
+	attrID := uuid.NewV7()
 
 	valA, err := DeriveSensitiveIndexValue(masterKey, realmA, attrID, "00000000191")
 	if err != nil {

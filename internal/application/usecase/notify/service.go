@@ -9,8 +9,7 @@ import (
 	"net/mail"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -41,31 +40,28 @@ func NewService(repo outbound.OutboxRepository, cipher outbound.EnvelopeCipher, 
 func (s *Service) Enqueue(ctx context.Context, realmID *uuid.UUID, channel, recipient, templateName string, payload map[string]any) (uuid.UUID, error) {
 	addr, err := mail.ParseAddress(strings.TrimSpace(recipient))
 	if err != nil || addr.Address != strings.TrimSpace(recipient) {
-		return uuid.Nil, errors.New("invalid notification recipient email")
+		return uuid.Nil(), errors.New("invalid notification recipient email")
 	}
 	if templateName == "" {
-		return uuid.Nil, errors.New("template name is required")
+		return uuid.Nil(), errors.New("template name is required")
 	}
 	if channel == "" {
 		channel = "smtp"
 	}
 
-	id, err := uuid.NewV7()
-	if err != nil {
-		return uuid.Nil, err
-	}
+	id := uuid.NewV7()
 	aad := notifyentity.OutboxAAD(realmID, id)
 	recEnc, err := s.cipher.Encrypt(notifyentity.OutboxPurpose, aad, []byte(addr.Address))
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil(), err
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil(), err
 	}
 	payEnc, err := s.cipher.Encrypt(notifyentity.OutboxPurpose, aad, payloadBytes)
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil(), err
 	}
 
 	err = s.repo.Enqueue(ctx, notifyentity.OutboxItem{
@@ -79,7 +75,7 @@ func (s *Service) Enqueue(ctx context.Context, realmID *uuid.UUID, channel, reci
 		NextAttemptAt: s.now(),
 	})
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil(), err
 	}
 	return id, nil
 }

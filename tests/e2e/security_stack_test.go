@@ -8,8 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	inboundhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/telemetry"

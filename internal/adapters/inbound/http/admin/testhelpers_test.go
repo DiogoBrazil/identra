@@ -11,8 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -126,7 +125,7 @@ func (f *fakeAdminUseCase) BootstrapGlobalAdmin(_ context.Context, email, passwo
 	defer f.mu.Unlock()
 	norm := strings.ToLower(strings.TrimSpace(email))
 	adm := adminentity.Administrator{
-		ID:            uuid.New(),
+		ID:            uuid.NewV7(),
 		Email:         norm,
 		IsGlobalAdmin: true,
 		Enabled:       true,
@@ -143,7 +142,7 @@ func (f *fakeAdminUseCase) AddRealmAdmin(email, password string, realmIDs ...uui
 	defer f.mu.Unlock()
 	norm := strings.ToLower(strings.TrimSpace(email))
 	adm := adminentity.Administrator{
-		ID:            uuid.New(),
+		ID:            uuid.NewV7(),
 		Email:         norm,
 		IsGlobalAdmin: false,
 		Enabled:       true,
@@ -171,11 +170,11 @@ func (f *fakeAdminUseCase) Authenticate(_ context.Context, email, password, _, c
 	if !ok || rec.password != password || !rec.admin.Enabled {
 		return inbound.AdminLoginResult{}, adminentity.ErrInvalidCredentials
 	}
-	rawSess := "sess-" + uuid.NewString()
-	rawCSRF := "csrf-" + uuid.NewString()
+	rawSess := "sess-" + uuid.NewV7().String()
+	rawCSRF := "csrf-" + uuid.NewV7().String()
 	csrfSum := sha256.Sum256([]byte(rawCSRF))
 	actor := adminentity.SessionActor{
-		SessionID:     uuid.New(),
+		SessionID:     uuid.NewV7(),
 		AdminID:       rec.admin.ID,
 		Email:         rec.admin.Email,
 		IsGlobalAdmin: rec.admin.IsGlobalAdmin,
@@ -273,7 +272,7 @@ func (f *fakeRealmUseCase) Create(_ context.Context, _ *uuid.UUID, params inboun
 	}
 	now := time.Now().UTC()
 	rl := realmentity.Realm{
-		ID:          uuid.New(),
+		ID:          uuid.NewV7(),
 		Slug:        params.Slug,
 		DisplayName: params.DisplayName,
 		Status:      realmentity.StatusActive,
@@ -405,8 +404,8 @@ func newFakeAuditUseCase() *fakeAuditUseCase {
 func (f *fakeAuditUseCase) Record(_ context.Context, event auditentity.Event) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
+	if event.ID == uuid.Nil() {
+		event.ID = uuid.NewV7()
 	}
 	if event.OccurredAt.IsZero() {
 		event.OccurredAt = time.Now().UTC()
@@ -416,8 +415,8 @@ func (f *fakeAuditUseCase) Record(_ context.Context, event auditentity.Event) er
 }
 
 func (f *fakeAuditUseCase) Prepare(_ context.Context, event auditentity.Event) (auditentity.Event, error) {
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
+	if event.ID == uuid.Nil() {
+		event.ID = uuid.NewV7()
 	}
 	return event, nil
 }
@@ -491,7 +490,7 @@ func (f *fakeClientUseCase) Create(_ context.Context, realmID uuid.UUID, _ strin
 	}
 	now := time.Now().UTC()
 	c := cliententity.Client{
-		ID:                     uuid.New(),
+		ID:                     uuid.NewV7(),
 		RealmID:                realmID,
 		ClientID:               params.ClientID,
 		Name:                   params.Name,
@@ -513,7 +512,7 @@ func (f *fakeClientUseCase) Create(_ context.Context, realmID uuid.UUID, _ strin
 	f.clients[realmID][c.ID] = c
 	res := inbound.CreateClientResult{Client: c}
 	if params.ClientType == cliententity.TypeConfidential {
-		res.PlainSecret = "secret-" + uuid.NewString()
+		res.PlainSecret = "secret-" + uuid.NewV7().String()
 	}
 	return res, nil
 }
@@ -596,7 +595,7 @@ func (f *fakeClientUseCase) RotateSecret(_ context.Context, realmID uuid.UUID, _
 	if _, ok := f.clients[realmID][clientRefID]; !ok {
 		return "", cliententity.ErrClientNotFound
 	}
-	return "rotated-secret-" + uuid.NewString(), nil
+	return "rotated-secret-" + uuid.NewV7().String(), nil
 }
 
 func (f *fakeClientUseCase) VerifySecret(_ context.Context, _ uuid.UUID, _, _ string) error {
@@ -632,7 +631,7 @@ func (f *fakeIdentityUseCase) CreateSchemaDraft(_ context.Context, realmID uuid.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	sv := identityentity.SchemaVersion{
-		ID:            uuid.New(),
+		ID:            uuid.NewV7(),
 		RealmID:       realmID,
 		VersionNumber: len(f.schemas[realmID]) + 1,
 		Status:        identityentity.SchemaStatusDraft,
@@ -724,7 +723,7 @@ func (f *fakeIdentityUseCase) CreateUserWithOptions(ctx context.Context, realmID
 		verifiedAt = &now
 	}
 	u := identityentity.User{
-		ID:              uuid.New(),
+		ID:              uuid.NewV7(),
 		RealmID:         realmID,
 		Enabled:         true,
 		SchemaVersion:   sv.VersionNumber,
@@ -887,7 +886,7 @@ func (f *fakeKeyUseCase) RotateRealmKey(_ context.Context, realmID uuid.UUID, _ 
 			list[i].ExpiresAt = &now
 		}
 	}
-	kid := "kid-" + uuid.NewString()
+	kid := "kid-" + uuid.NewV7().String()
 	pubJWK, _ := json.Marshal(keyentity.PublicECJWK{
 		Kty: "EC",
 		Crv: "P-256",
@@ -898,7 +897,7 @@ func (f *fakeKeyUseCase) RotateRealmKey(_ context.Context, realmID uuid.UUID, _ 
 		Y:   "test-y-coord",
 	})
 	created := keyentity.RealmKeyMetadata{
-		ID:         uuid.New(),
+		ID:         uuid.NewV7(),
 		RealmID:    realmID,
 		KID:        kid,
 		Algorithm:  "ES256",

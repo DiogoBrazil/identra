@@ -2,8 +2,7 @@ package outbound
 
 import (
 	"context"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"

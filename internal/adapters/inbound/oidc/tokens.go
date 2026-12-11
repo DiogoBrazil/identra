@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 )

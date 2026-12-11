@@ -2,8 +2,7 @@ package inbound
 
 import (
 	"context"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 )

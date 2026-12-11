@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
@@ -63,7 +63,7 @@ func TestPostgreSQL19TOTPRotationKeepsActiveFactorUntilConfirmed(t *testing.T) {
 	if err := observer.QueryRow(ctx, `
 		INSERT INTO user_sessions (realm_id, user_id, session_token_hash, csrf_token_hash, expires_at, idle_expires_at)
 		VALUES ($1,$2,$3,$4,NOW()+interval '5 minutes',NOW()+interval '5 minutes') RETURNING id`,
-		realmID, userID, []byte(uuid.NewString()), []byte(uuid.NewString())).Scan(&preMFA); err != nil {
+		realmID, userID, []byte(uuid.NewV7().String()), []byte(uuid.NewV7().String())).Scan(&preMFA); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ConfirmTOTP(ctx, rl, userID, code(first.Secret), &sessionID); err != nil {

@@ -18,9 +18,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
@@ -147,7 +147,7 @@ func (h *ssoHarness) GetActiveBySlug(ctx context.Context, slug string) (oidcenti
 func (h *ssoHarness) CreateSchemaDraft(_ context.Context, realmID uuid.UUID, def identityentity.SchemaDefinition, js json.RawMessage) (identityentity.SchemaVersion, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	sv := identityentity.SchemaVersion{ID: uuid.New(), RealmID: realmID, VersionNumber: len(h.schemas[realmID]) + 1, Status: identityentity.SchemaStatusDraft, Definition: def, JSONSchema: js}
+	sv := identityentity.SchemaVersion{ID: uuid.NewV7(), RealmID: realmID, VersionNumber: len(h.schemas[realmID]) + 1, Status: identityentity.SchemaStatusDraft, Definition: def, JSONSchema: js}
 	h.schemas[realmID] = append(h.schemas[realmID], sv)
 	return sv, nil
 }
@@ -421,7 +421,7 @@ func (h *ssoHarness) CreateAuthRequest(_ context.Context, realmID uuid.UUID, req
 		maxAge = &v
 	}
 	ar := &ssoAuthReq{
-		id:           uuid.NewString(),
+		id:           uuid.NewV7().String(),
 		clientRefID:  c.ID,
 		clientID:     c.ClientID,
 		clientName:   c.Name,
@@ -479,7 +479,7 @@ func (h *ssoHarness) CreateAccessToken(_ context.Context, realmID uuid.UUID, req
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ar := req.(*ssoAuthReq)
-	tokID := uuid.NewString()
+	tokID := uuid.NewV7().String()
 	if h.accessTokens[realmID] == nil {
 		h.accessTokens[realmID] = make(map[string]ssoTokenMeta)
 	}
@@ -646,8 +646,8 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 		Audit:    auditSvc,
 	})
 
-	realmA := realmentity.Realm{ID: uuid.New(), Slug: "realm-a", DisplayName: "Realm A", Status: realmentity.StatusActive, Settings: realmentity.DefaultSettings()}
-	realmB := realmentity.Realm{ID: uuid.New(), Slug: "realm-b", DisplayName: "Realm B", Status: realmentity.StatusActive, Settings: realmentity.DefaultSettings()}
+	realmA := realmentity.Realm{ID: uuid.NewV7(), Slug: "realm-a", DisplayName: "Realm A", Status: realmentity.StatusActive, Settings: realmentity.DefaultSettings()}
+	realmB := realmentity.Realm{ID: uuid.NewV7(), Slug: "realm-b", DisplayName: "Realm B", Status: realmentity.StatusActive, Settings: realmentity.DefaultSettings()}
 	h.realms[realmA.Slug] = realmA
 	h.realms[realmB.Slug] = realmB
 

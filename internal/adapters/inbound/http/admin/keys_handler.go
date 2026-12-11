@@ -3,8 +3,7 @@ package adminhttp
 import (
 	"net/http"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"

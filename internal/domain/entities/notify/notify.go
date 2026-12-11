@@ -5,8 +5,7 @@ package notify
 import (
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 const (

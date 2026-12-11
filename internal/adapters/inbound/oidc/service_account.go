@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	"github.com/zitadel/oidc/v3/pkg/crypto"
 	httphelper "github.com/zitadel/oidc/v3/pkg/http"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
@@ -106,10 +106,7 @@ func serviceAccountScopes(requested, granted []string) ([]string, error) {
 
 func signServiceAccountToken(ctx context.Context, storage op.Storage, client serviceAccountClient, scopes []string) (string, time.Duration, error) {
 	issuer := op.IssuerFromContext(ctx)
-	id, err := uuid.NewV7()
-	if err != nil {
-		return "", 0, err
-	}
+	id := uuid.NewV7()
 	lifetime := client.AccessTokenLifetime()
 	exp := time.Now().UTC().Add(lifetime)
 	claims := zoidc.NewAccessTokenClaims(issuer, client.GetID(), []string{oidcentity.ManagementAudience(issuer)}, exp, id.String(), client.GetID(), 0)

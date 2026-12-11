@@ -3,8 +3,7 @@ package outbound
 import (
 	"context"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // RetentionCutoffs are the instants before which dead rows are removed. A row qualifies when it

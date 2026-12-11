@@ -5,9 +5,9 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"time"
+	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"github.com/google/uuid"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
@@ -71,7 +71,7 @@ func NewStorage(repo RealmRepository) *Storage {
 
 func requireRealm(ctx context.Context) (oidcentity.RealmContext, error) {
 	rc, ok := oidcentity.RealmFromContext(ctx)
-	if !ok || rc.ID == uuid.Nil {
+	if !ok || rc.ID == uuid.Nil() {
 		return oidcentity.RealmContext{}, zoidc.ErrServerError().WithDescription("missing realm context")
 	}
 	return rc, nil

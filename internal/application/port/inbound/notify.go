@@ -3,8 +3,7 @@ package inbound
 import (
 	"context"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // RecoveryNotifier enqueues outbound password reset notifications.

@@ -2,8 +2,7 @@ package adminhttp
 
 import (
 	"net/http"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
@@ -47,26 +46,26 @@ type sessionView struct {
 func (h *Handler) userSessionTarget(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor, action string) (realmentity.Realm, uuid.UUID, bool) {
 	if h.authSvc == nil {
 		writeProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "Session service not configured")
-		return realmentity.Realm{}, uuid.Nil, false
+		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	realmID, ok := h.authorizeRealmAccess(w, r, actor, action)
 	if !ok {
-		return realmentity.Realm{}, uuid.Nil, false
+		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	userID, err := uuid.Parse(r.PathValue("user_id"))
 	if err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid user UUID")
-		return realmentity.Realm{}, uuid.Nil, false
+		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	rl, err := h.realmSvc.GetByID(r.Context(), realmID)
 	if err != nil {
 		writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
-		return realmentity.Realm{}, uuid.Nil, false
+		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	// The user must exist in this realm: RLS already scopes the lookup to realmID.
 	if _, err := h.identitySvc.GetUser(r.Context(), realmID, userID); err != nil {
 		h.writeIdentityError(w, r, err)
-		return realmentity.Realm{}, uuid.Nil, false
+		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	return rl, userID, true
 }

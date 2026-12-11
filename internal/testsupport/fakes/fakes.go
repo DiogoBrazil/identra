@@ -5,8 +5,7 @@ package fakes
 import (
 	"context"
 	"sync"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"

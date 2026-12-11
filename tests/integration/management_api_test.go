@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 
@@ -79,7 +79,7 @@ func TestPostgreSQL19ServiceAccountManagementAPI(t *testing.T) {
 		userID uuid.UUID
 	}
 	newRealm := func(prefix string, perms ...string) realmFixture {
-		rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: prefix + "-" + uuid.NewString()[:8], DisplayName: prefix})
+		rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: prefix + "-" + uuid.NewV4().String()[:8], DisplayName: prefix})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,7 +214,7 @@ func TestPostgreSQL19ServiceAccountManagementAPI(t *testing.T) {
 	if _, err := clients.Disable(ctx, a.realm.ID, "administrator", nil, cur.ID, cur.Version); err != nil {
 		t.Fatal(err)
 	}
-	if rec := call(http.MethodDelete, a, "/users/"+uuid.NewString(), at, "If-Match", `"1"`); rec.Code != http.StatusUnauthorized {
+	if rec := call(http.MethodDelete, a, "/users/"+uuid.NewV7().String(), at, "If-Match", `"1"`); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("disabled client: got %d", rec.Code)
 	}
 	if rec := token(a, a.svc.PlainSecret); rec.Code == http.StatusOK {

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
@@ -105,7 +105,7 @@ type fakeRecoveryToken struct {
 }
 
 func newTestEnv(selfReg bool) *testEnv {
-	rlID := uuid.New()
+	rlID := uuid.NewV7()
 	settings := realmentity.DefaultSettings()
 	settings.SelfRegistrationEnabled = selfReg
 	rl := realmentity.Realm{
@@ -118,7 +118,7 @@ func newTestEnv(selfReg bool) *testEnv {
 	def := identityentity.SchemaDefinition{
 		Attributes: []identityentity.AttributeDefinition{
 			{
-				ID:             uuid.New(),
+				ID:             uuid.NewV7(),
 				Name:           "name",
 				Label:          "Full Name",
 				Type:           identityentity.TypeString,
@@ -127,7 +127,7 @@ func newTestEnv(selfReg bool) *testEnv {
 				EditableByUser: true,
 			},
 			{
-				ID:              uuid.New(),
+				ID:              uuid.NewV7(),
 				Name:            "email",
 				Label:           "Email",
 				Type:            identityentity.TypeEmail,
@@ -142,7 +142,7 @@ func newTestEnv(selfReg bool) *testEnv {
 	return &testEnv{
 		realm: rl,
 		schema: identityentity.SchemaVersion{
-			ID:            uuid.New(),
+			ID:            uuid.NewV7(),
 			RealmID:       rlID,
 			VersionNumber: 1,
 			Status:        identityentity.SchemaStatusPublished,
@@ -205,7 +205,7 @@ func (e *testEnv) issueSessionLocked(rl realmentity.Realm, u identityentity.User
 	rawCSRF := randomTok()
 	now := e.now()
 	sess := authentity.Session{
-		ID:               uuid.New(),
+		ID:               uuid.NewV7(),
 		RealmID:          rl.ID,
 		UserID:           u.ID,
 		SessionTokenHash: authentity.HashSessionToken(rawSess),
@@ -271,7 +271,7 @@ func (e *testEnv) CreateUserWithOptions(_ context.Context, realmID uuid.UUID, _ 
 		verifiedAt = &now
 	}
 	u := identityentity.User{
-		ID:              uuid.New(),
+		ID:              uuid.NewV7(),
 		RealmID:         realmID,
 		Enabled:         true,
 		Attributes:      copied,

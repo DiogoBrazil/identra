@@ -3,8 +3,7 @@ package identity
 import (
 	"errors"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 )
 
 var (

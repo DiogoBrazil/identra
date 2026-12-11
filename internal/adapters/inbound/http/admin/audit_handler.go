@@ -3,8 +3,7 @@ package adminhttp
 import (
 	"net/http"
 	"strings"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"

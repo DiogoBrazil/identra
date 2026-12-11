@@ -8,8 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	notifyentity "github.com/DiogoBrazil/identra/internal/domain/entities/notify"
@@ -91,7 +90,7 @@ func TestOutboxEncryptionRetriesAndBackoff(t *testing.T) {
 	now := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return now }
 
-	realmID := uuid.New()
+	realmID := uuid.NewV7()
 	if err := svc.EnqueuePasswordReset(ctx, realmID, "user@example.com", "https://id.example.test/realms/acme/reset-password?token=secret-reset-tok", "Acme", "pt-BR"); err != nil {
 		t.Fatalf("EnqueuePasswordReset: %v", err)
 	}
