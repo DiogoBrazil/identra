@@ -176,22 +176,27 @@ func (t Theme) Validate() error {
 	default:
 		return fmtError(ErrInvalidTheme, "default_locale must be pt-BR or en")
 	}
-	if t.LogoBase64 != "" || t.LogoMIME != "" {
-		if t.LogoBase64 == "" || t.LogoMIME == "" {
-			return ErrInvalidLogo
-		}
-		if t.LogoMIME != "image/png" && t.LogoMIME != "image/webp" {
-			return ErrInvalidLogo
-		}
-		raw, err := base64.StdEncoding.DecodeString(t.LogoBase64)
-		if err != nil || len(raw) == 0 || len(raw) > MaxLogoBytes {
-			return ErrInvalidLogo
-		}
-		if !matchesMagicBytes(t.LogoMIME, raw) {
-			return ErrInvalidLogo
+	if t.HasLogo() || t.LogoMIME != "" {
+		if _, err := t.LogoBytes(); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// HasLogo reports whether the theme carries a logo.
+func (t Theme) HasLogo() bool { return t.LogoBase64 != "" }
+
+// LogoBytes decodes the logo and checks it is a PNG or WebP of at most MaxLogoBytes.
+func (t Theme) LogoBytes() ([]byte, error) {
+	if t.LogoBase64 == "" || (t.LogoMIME != "image/png" && t.LogoMIME != "image/webp") {
+		return nil, ErrInvalidLogo
+	}
+	raw, err := base64.StdEncoding.DecodeString(t.LogoBase64)
+	if err != nil || len(raw) == 0 || len(raw) > MaxLogoBytes || !matchesMagicBytes(t.LogoMIME, raw) {
+		return nil, ErrInvalidLogo
+	}
+	return raw, nil
 }
 
 func matchesMagicBytes(mime string, data []byte) bool {

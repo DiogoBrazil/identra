@@ -230,11 +230,7 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if err := rl.Theme.Validate(); err != nil || rl.Theme.LogoBase64 == "" {
-			http.NotFound(w, r)
-			return
-		}
-		raw, err := base64.StdEncoding.DecodeString(rl.Theme.LogoBase64)
+		raw, err := rl.Theme.LogoBytes()
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -857,7 +853,8 @@ type sessionView struct {
 
 func (h *Handler) basePageData(rl realmentity.Realm, msg authweb.Messages, title string, wide bool, csrfToken string) pageData {
 	hasTheme := safeHexCSS(rl.Theme.PrimaryColor) != "" || safeHexCSS(rl.Theme.BackgroundColor) != ""
-	hasLogo := rl.Theme.LogoBase64 != "" && rl.Theme.Validate() == nil
+	// Themes are validated when saved; the logo endpoint checks the image again when serving it.
+	hasLogo := rl.Theme.HasLogo()
 	return pageData{
 		realmID:        rl.ID,
 		Msg:            msg,
