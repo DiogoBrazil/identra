@@ -1,0 +1,323 @@
+package management
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+)
+
+// fakeVerifier accepts "token-<client_id>" and grants the scopes registered for it.
+type fakeVerifier map[string][]string
+
+func (f fakeVerifier) Verify(_ context.Context, raw string) (Token, error) {
+	clientID, ok := strings.CutPrefix(raw, "token-")
+	scopes, known := f[clientID]
+	if !ok || !known {
+		return Token{}, errors.New("invalid token")
+	}
+	return Token{ClientID: clientID, Scopes: scopes}, nil
+}
+
+type fakeClients struct {
+	inbound.ClientUseCase
+	byID      map[uuid.UUID]cliententity.Client
+	updated   *outbound.ClientUpdateParams
+	actorType string
+}
+
+func (f *fakeClients) GetByClientID(_ context.Context, _ uuid.UUID, clientID string) (cliententity.Client, error) {
+	for _, c := range f.byID {
+		if c.ClientID == clientID {
+			return c, nil
+		}
+	}
+	return cliententity.Client{}, cliententity.ErrClientNotFound
+}
+
+func (f *fakeClients) GetByID(_ context.Context, _ uuid.UUID, id uuid.UUID) (cliententity.Client, error) {
+	c, ok := f.byID[id]
+	if !ok {
+		return cliententity.Client{}, cliententity.ErrClientNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeClients) Update(_ context.Context, _ uuid.UUID, actorType string, _ *uuid.UUID, params outbound.ClientUpdateParams) (cliententity.Client, error) {
+	f.updated, f.actorType = &params, actorType
+	return f.byID[params.ID], nil
+}
+
+func (f *fakeClients) RotateSecret(context.Context, uuid.UUID, string, *uuid.UUID, uuid.UUID, time.Duration) (string, error) {
+	return "new-secret", nil
+}
+
+type fakeIdentity struct {
+	inbound.IdentityUseCase
+	user    identityentity.User
+	schema  identityentity.SchemaVersion
+	deleted bool
+	actor   string
+}
+
+func (f *fakeIdentity) GetUser(_ context.Context, _ uuid.UUID, id uuid.UUID) (identityentity.User, error) {
+	if id != f.user.ID {
+		return identityentity.User{}, identityentity.ErrUserNotFound
+	}
+	return f.user, nil
+}
+
+func (f *fakeIdentity) ListUsers(context.Context, uuid.UUID, int, int, bool) ([]identityentity.User, error) {
+	return []identityentity.User{f.user}, nil
+}
+
+func (f *fakeIdentity) GetPublishedSchema(context.Context, uuid.UUID) (identityentity.SchemaVersion, error) {
+	return f.schema, nil
+}
+
+func (f *fakeIdentity) DeleteUser(_ context.Context, _ uuid.UUID, actorType string, _ *uuid.UUID, _ uuid.UUID, _ int) error {
+	f.deleted, f.actor = true, actorType
+	return nil
+}
+
+type fakeRealms struct {
+	inbound.RealmUseCase
+	updated *outbound.RealmUpdateParams
+}
+
+func (f *fakeRealms) GetByID(_ context.Context, id uuid.UUID) (realmentity.Realm, error) {
+	return realmentity.Realm{ID: id, Slug: "acme", Version: 3}, nil
+}
+
+func (f *fakeRealms) Update(_ context.Context, _ string, _ *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error) {
+	f.updated = &params
+	return realmentity.Realm{ID: params.ID, Version: params.ExpectedVersion + 1}, nil
+}
+
+type recordingAudit struct {
+	inbound.AuditUseCase
+	events []auditentity.Event
+}
+
+func (a *recordingAudit) Record(_ context.Context, ev auditentity.Event) error {
+	a.events = append(a.events, ev)
+	return nil
+}
+
+type harness struct {
+	h        *Handler
+	realmID  uuid.UUID
+	clients  *fakeClients
+	identity *fakeIdentity
+	realms   *fakeRealms
+	audit    *recordingAudit
+	svc      cliententity.Client // the caller: a service account
+	other    cliententity.Client // a regular confidential client
+	otherSvc cliententity.Client // another service account
+}
+
+func serviceAccount(perms ...string) cliententity.Settings {
+	return cliententity.Settings{ServiceAccount: &cliententity.ServiceAccount{Enabled: true, Permissions: perms}}
+}
+
+func newHarness(tokenScopes []string, perms ...string) *harness {
+	t := &harness{realmID: uuid.New()}
+	t.svc = cliententity.Client{ID: uuid.New(), ClientID: "svc", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Settings: serviceAccount(perms...), Version: 1}
+	t.other = cliententity.Client{ID: uuid.New(), ClientID: "web", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Version: 4}
+	t.otherSvc = cliententity.Client{ID: uuid.New(), ClientID: "svc2", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Settings: serviceAccount(cliententity.PermissionUsersRead), Version: 2}
+	t.clients = &fakeClients{byID: map[uuid.UUID]cliententity.Client{t.svc.ID: t.svc, t.other.ID: t.other, t.otherSvc.ID: t.otherSvc}}
+	t.identity = &fakeIdentity{
+		user: identityentity.User{ID: uuid.New(), Version: 2, Attributes: map[string]any{"name": "Alice", "email": "alice@example.com", "cpf": "123"}},
+		schema: identityentity.SchemaVersion{Definition: identityentity.SchemaDefinition{Attributes: []identityentity.AttributeDefinition{
+			{Name: "name"}, {Name: "email"}, {Name: "cpf", Sensitive: true},
+		}}},
+	}
+	t.realms = &fakeRealms{}
+	t.audit = &recordingAudit{}
+	t.h = NewHandler(Deps{
+		Verifier: fakeVerifier{"svc": tokenScopes, "svc2": {cliententity.PermissionUsersRead}},
+		Clients:  t.clients, Identity: t.identity, Realms: t.realms, Audit: t.audit,
+	})
+	return t
+}
+
+func (t *harness) do(method, path, token, body string, headers ...string) *httptest.ResponseRecorder {
+	var req *http.Request
+	if body != "" {
+		req = httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req = httptest.NewRequest(method, path, nil)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	ctx := oidcentity.WithRealmContext(req.Context(), oidcentity.RealmContext{ID: t.realmID, Slug: "acme", Issuer: "https://sso/realms/acme"})
+	rec := httptest.NewRecorder()
+	t.h.ServeHTTP(rec, req.WithContext(ctx))
+	return rec
+}
+
+func TestAuthentication(t *testing.T) {
+	h := newHarness([]string{cliententity.PermissionUsersRead}, cliententity.PermissionUsersRead)
+	for name, token := range map[string]string{"missing": "", "invalid": "garbage", "unknown client": "token-ghost"} {
+		rec := h.do(http.MethodGet, "/api/v1/users", token, "")
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("WWW-Authenticate"), "Bearer") {
+			t.Errorf("%s token: got %d", name, rec.Code)
+		}
+	}
+	if rec := h.do(http.MethodGet, "/api/v1/users", "token-svc", ""); rec.Code != http.StatusOK {
+		t.Fatalf("valid token: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLiveClientChecks(t *testing.T) {
+	cases := map[string]func(c *cliententity.Client){
+		"disabled client":          func(c *cliententity.Client) { c.Status = cliententity.StatusDisabled },
+		"service account disabled": func(c *cliententity.Client) { c.Settings.ServiceAccount.Enabled = false },
+		"became public":            func(c *cliententity.Client) { c.ClientType = cliententity.TypePublic },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness([]string{cliententity.PermissionUsersRead}, cliententity.PermissionUsersRead)
+			c := h.clients.byID[h.svc.ID]
+			mutate(&c)
+			h.clients.byID[h.svc.ID] = c
+			if rec := h.do(http.MethodGet, "/api/v1/users", "token-svc", ""); rec.Code != http.StatusUnauthorized {
+				t.Fatalf("got %d, want 401", rec.Code)
+			}
+		})
+	}
+}
+
+func TestPermissionMustBeInTokenAndStillGranted(t *testing.T) {
+	// Withdrawn after the token was issued: the token still lists it, the client no longer has it.
+	h := newHarness([]string{cliententity.PermissionUsersRead}, cliententity.PermissionClientsRead)
+	rec := h.do(http.MethodGet, "/api/v1/users", "token-svc", "")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Header().Get("WWW-Authenticate"), "insufficient_scope") {
+		t.Fatalf("withdrawn permission: got %d", rec.Code)
+	}
+	if len(h.audit.events) != 1 || h.audit.events[0].ActorType != auditentity.ActorClient || h.audit.events[0].Outcome != auditentity.OutcomeDenied {
+		t.Fatalf("denied access not audited: %+v", h.audit.events)
+	}
+	// Granted now, but not requested in this token.
+	h = newHarness([]string{cliententity.PermissionClientsRead}, cliententity.PermissionUsersRead, cliententity.PermissionClientsRead)
+	if rec := h.do(http.MethodGet, "/api/v1/users", "token-svc", ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("scope missing from token: got %d", rec.Code)
+	}
+	// Read does not imply write.
+	h = newHarness([]string{cliententity.PermissionUsersRead}, cliententity.PermissionUsersRead)
+	if rec := h.do(http.MethodDelete, "/api/v1/users/"+h.identity.user.ID.String(), "token-svc", "", "If-Match", `"2"`); rec.Code != http.StatusForbidden {
+		t.Fatalf("delete with read permission: got %d", rec.Code)
+	}
+}
+
+func TestUserReadsMaskSensitiveAttributes(t *testing.T) {
+	h := newHarness([]string{cliententity.PermissionUsersRead}, cliententity.PermissionUsersRead)
+	rec := h.do(http.MethodGet, "/api/v1/users/"+h.identity.user.ID.String(), "token-svc", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get user: %d %s", rec.Code, rec.Body.String())
+	}
+	var u identityentity.User
+	if err := json.Unmarshal(rec.Body.Bytes(), &u); err != nil {
+		t.Fatal(err)
+	}
+	if u.Attributes["name"] != "Alice" || u.Attributes["email"] != "alice@example.com" || u.Attributes["cpf"] != sensitivePlaceholder {
+		t.Fatalf("attributes = %v", u.Attributes)
+	}
+	if h.identity.user.Attributes["cpf"] != "123" {
+		t.Fatal("masking changed the stored user")
+	}
+	if rec := h.do(http.MethodGet, "/api/v1/users/"+uuid.NewString(), "token-svc", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown user: got %d", rec.Code)
+	}
+}
+
+func TestUserDeleteIsAuditedAsClient(t *testing.T) {
+	h := newHarness([]string{cliententity.PermissionUsersWrite}, cliententity.PermissionUsersWrite)
+	path := "/api/v1/users/" + h.identity.user.ID.String()
+	if rec := h.do(http.MethodDelete, path, "token-svc", ""); rec.Code != http.StatusPreconditionRequired {
+		t.Fatalf("delete without If-Match: got %d", rec.Code)
+	}
+	if rec := h.do(http.MethodDelete, path, "token-svc", "", "If-Match", `"2"`); rec.Code != http.StatusNoContent || !h.identity.deleted || h.identity.actor != auditentity.ActorClient {
+		t.Fatalf("delete: code=%d deleted=%v actor=%q", rec.Code, h.identity.deleted, h.identity.actor)
+	}
+}
+
+func TestClientWritesCannotEscalate(t *testing.T) {
+	h := newHarness([]string{cliententity.PermissionClientsWrite}, cliententity.PermissionClientsWrite)
+	ifMatch := []string{"If-Match", `"4"`}
+	cases := []struct {
+		name, method, path, body string
+	}{
+		{"update itself", http.MethodPatch, "/api/v1/clients/" + h.svc.ID.String(), `{"name":"x"}`},
+		{"rotate own secret", http.MethodPost, "/api/v1/clients/" + h.svc.ID.String() + "/secrets/rotate", ""},
+		{"rotate a service account's secret", http.MethodPost, "/api/v1/clients/" + h.otherSvc.ID.String() + "/secrets/rotate", ""},
+		{"update a service account", http.MethodPatch, "/api/v1/clients/" + h.otherSvc.ID.String(), `{"name":"x"}`},
+		{"delete a service account", http.MethodDelete, "/api/v1/clients/" + h.otherSvc.ID.String(), ""},
+		{"grant a service account", http.MethodPatch, "/api/v1/clients/" + h.other.ID.String(), `{"settings":{"service_account":{"enabled":true,"permissions":["identra:realm:write"]}}}`},
+		{"create a service account", http.MethodPost, "/api/v1/clients", `{"client_id":"evil","name":"evil","client_type":"confidential","settings":{"service_account":{"enabled":true,"permissions":["identra:clients:write"]}}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if rec := h.do(tc.method, tc.path, "token-svc", tc.body, ifMatch...); rec.Code != http.StatusForbidden {
+				t.Fatalf("got %d %s, want 403", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if h.clients.updated != nil {
+		t.Fatal("a refused request reached the use case")
+	}
+
+	// A regular client in the realm can be changed, attributed to the service account.
+	rec := h.do(http.MethodPatch, "/api/v1/clients/"+h.other.ID.String(), "token-svc", `{"name":"renamed"}`, ifMatch...)
+	if rec.Code != http.StatusOK || h.clients.updated == nil || h.clients.actorType != auditentity.ActorClient || h.clients.updated.ExpectedVersion != 4 {
+		t.Fatalf("update regular client: code=%d params=%+v actor=%q", rec.Code, h.clients.updated, h.clients.actorType)
+	}
+	if rec := h.do(http.MethodPost, "/api/v1/clients/"+h.other.ID.String()+"/secrets/rotate", "token-svc", ""); rec.Code != http.StatusOK {
+		t.Fatalf("rotate regular client secret: %d", rec.Code)
+	}
+}
+
+func TestRealmUpdateCannotChangeStatus(t *testing.T) {
+	h := newHarness([]string{cliententity.PermissionRealmWrite}, cliententity.PermissionRealmWrite)
+	if rec := h.do(http.MethodPatch, "/api/v1/realm", "token-svc", `{"version":3,"status":"disabled"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("status change: got %d", rec.Code)
+	}
+	rec := h.do(http.MethodPatch, "/api/v1/realm", "token-svc", `{"version":3,"display_name":"Acme"}`)
+	if rec.Code != http.StatusOK || h.realms.updated == nil || h.realms.updated.ID != h.realmID || h.realms.updated.Status != nil {
+		t.Fatalf("update realm: code=%d params=%+v", rec.Code, h.realms.updated)
+	}
+}
+
+func TestUnknownRouteAndRateLimit(t *testing.T) {
+	h := newHarness(nil)
+	if rec := h.do(http.MethodGet, "/api/v1/realms", "token-svc", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("other realms are not reachable: got %d", rec.Code)
+	}
+	h.h.deps.Limiter = denyAll{}
+	if rec := h.do(http.MethodGet, "/api/v1/users", "token-svc", ""); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate limit: got %d", rec.Code)
+	}
+}
+
+type denyAll struct{}
+
+func (denyAll) AllowAttempt(uuid.UUID, string, string) bool { return false }

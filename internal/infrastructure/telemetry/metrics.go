@@ -72,6 +72,8 @@ func ClassifyRoute(path string) string {
 			return "/realms/*/" + parts[1]
 		case "static":
 			return "/realms/*/static/*"
+		case "api":
+			return "/realms/*/api/*"
 		default:
 			return "/realms/*"
 		}

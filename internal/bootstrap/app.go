@@ -17,6 +17,7 @@ import (
 	inboundhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http"
 	adminhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http/admin"
 	authhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http/auth"
+	managementhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http/management"
 	inboundoidc "github.com/DiogoBrazil/identra/internal/adapters/inbound/oidc"
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/httpclient"
@@ -220,6 +221,23 @@ func RunServe() error {
 	authMux := http.NewServeMux()
 	authHandler.RegisterRoutes(authMux)
 
+	// Realm management API for service accounts (client_credentials tokens).
+	managementHandler := managementhttp.NewHandler(managementhttp.Deps{
+		Verifier:     serviceAccountVerifier{inboundoidc.NewServiceAccountVerifier(oidcRepo)},
+		Clients:      clientUC,
+		Identity:     identityUC,
+		Realms:       realmUC,
+		Verification: verificationUC,
+		Audit:        auditUC,
+		Limiter: ratelimit.NewMultiDimRateLimiter(
+			ratelimit.RateLimitRule{MaxAttempts: 1200, Window: time.Minute},
+			ratelimit.RateLimitRule{MaxAttempts: 600, Window: time.Minute},
+			ratelimit.RateLimitRule{},
+		),
+		TrustedProxies: cfg.TrustedProxies,
+		Logger:         logger,
+	})
+
 	tokenEncKey := sha256.Sum256(append([]byte("identra:oidc:token-enc:"), cfg.MasterKey...))
 	oidcHandler, err := inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
 		PublicBaseURL: cfg.PublicBaseURL,
@@ -238,6 +256,7 @@ func RunServe() error {
 			ratelimit.RateLimitRule{},
 		),
 		TrustedProxies: cfg.TrustedProxies,
+		Management:     managementHandler,
 	})
 	if err != nil {
 		return err
@@ -325,4 +344,17 @@ func (a *realmLookupAdapter) GetActiveBySlug(ctx context.Context, slug string) (
 		return oidcentity.RealmInfo{}, oidcentity.ErrRealmDisabled
 	}
 	return oidcentity.RealmInfo{ID: r.ID, Slug: r.Slug}, nil
+}
+
+// serviceAccountVerifier adapts the OIDC service account verifier to the management API port.
+type serviceAccountVerifier struct {
+	v *inboundoidc.ServiceAccountVerifier
+}
+
+func (a serviceAccountVerifier) Verify(ctx context.Context, raw string) (managementhttp.Token, error) {
+	tok, err := a.v.Verify(ctx, raw)
+	if err != nil {
+		return managementhttp.Token{}, err
+	}
+	return managementhttp.Token{ClientID: tok.ClientID, Scopes: tok.Scopes}, nil
 }
