@@ -18,6 +18,10 @@ const (
 // Actor types recorded in Event.ActorType.
 const (
 	ActorAdministrator = "administrator"
+	// ActorUser is an end user acting on their own account.
+	ActorUser = "user"
+	// ActorCLI is the operator command line.
+	ActorCLI = "cli"
 	// ActorClient is a service account acting through the realm management API.
 	ActorClient = "client"
 )

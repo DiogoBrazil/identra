@@ -156,7 +156,6 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 	}
 
 	seenIDs := make(map[uuid.UUID]struct{}, len(def.Attributes))
-	seenNames := make(map[string]struct{}, len(def.Attributes))
 	byName := make(map[string]AttributeDefinition, len(def.Attributes))
 	compiledRegex := make(map[string]*regexp.Regexp)
 
@@ -167,8 +166,7 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 	for i := range def.Attributes {
 		attr := &def.Attributes[i]
 		if attr.ID == uuid.Nil() {
-			id := uuid.NewV7()
-			attr.ID = id
+			attr.ID = uuid.NewV7()
 		}
 		if _, dup := seenIDs[attr.ID]; dup {
 			return nil, fmt.Errorf("%w: duplicate attribute id %s", ErrInvalidSchemaDefinition, attr.ID)
@@ -181,10 +179,10 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 		if slices.Contains(reservedAttributeNames, attr.Name) {
 			return nil, fmt.Errorf("%w: %q cannot be used as an attribute name", ErrReservedAttributeName, attr.Name)
 		}
-		if _, dup := seenNames[attr.Name]; dup {
+		// byName is filled for every accepted attribute, so it also detects duplicate names.
+		if _, dup := byName[attr.Name]; dup {
 			return nil, fmt.Errorf("%w: duplicate attribute name %q", ErrInvalidSchemaDefinition, attr.Name)
 		}
-		seenNames[attr.Name] = struct{}{}
 
 		if attr.Label == "" || len(attr.Label) > 100 {
 			return nil, fmt.Errorf("%w: attribute %q label must be 1..100 characters", ErrInvalidSchemaDefinition, attr.Name)
@@ -284,16 +282,11 @@ func buildPropertySchema(attr AttributeDefinition) (map[string]any, *regexp.Rege
 		if attr.Validation.MinLength != nil && *attr.Validation.MinLength >= 0 {
 			prop["minLength"] = *attr.Validation.MinLength
 		}
-	case TypeInteger:
-		prop["type"] = "integer"
-		if attr.Validation.Min != nil {
-			prop["minimum"] = *attr.Validation.Min
-		}
-		if attr.Validation.Max != nil {
-			prop["maximum"] = *attr.Validation.Max
-		}
-	case TypeDecimal:
+	case TypeInteger, TypeDecimal:
 		prop["type"] = "number"
+		if attr.Type == TypeInteger {
+			prop["type"] = "integer"
+		}
 		if attr.Validation.Min != nil {
 			prop["minimum"] = *attr.Validation.Min
 		}
