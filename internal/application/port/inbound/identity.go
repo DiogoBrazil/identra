@@ -26,6 +26,6 @@ type IdentityUseCase interface {
 	UpdateUserProfile(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, patchAttrs map[string]any, isSelfEdit bool) (identityentity.User, error)
 	SetEmailVerified(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, verified bool) (identityentity.User, error)
 	DisableUser(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int) (identityentity.User, error)
-	DeleteUser(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int) error
+	DeleteUser(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int) error
 	LookupByLoginIdentifier(ctx context.Context, realmID uuid.UUID, rawIdentifier string) (identityentity.User, error)
 }

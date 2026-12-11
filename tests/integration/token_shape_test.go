@@ -68,7 +68,7 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 	const apiAudience = "https://api.example.test"
 	const redirect = "https://app.example.test/callback"
 	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events)
-	registered, err := clients.Create(ctx, rl.ID, nil, inbound.CreateClientParams{
+	registered, err := clients.Create(ctx, rl.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID: "shape-client", Name: "Shape Client", ClientType: cliententity.TypePublic,
 		RedirectURIs: []string{redirect}, Audiences: []string{apiAudience},
 	})

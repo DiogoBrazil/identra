@@ -33,14 +33,15 @@ type CreateClientResult struct {
 }
 
 // ClientUseCase defines realm-isolated OAuth/OIDC client management and secret verification.
+// actorType names who acts in the audit trail (audit.ActorAdministrator, audit.ActorClient).
 type ClientUseCase interface {
-	Create(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, params CreateClientParams) (CreateClientResult, error)
+	Create(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params CreateClientParams) (CreateClientResult, error)
 	GetByID(ctx context.Context, realmID, id uuid.UUID) (cliententity.Client, error)
 	GetByClientID(ctx context.Context, realmID uuid.UUID, clientID string) (cliententity.Client, error)
 	List(ctx context.Context, realmID uuid.UUID, limit, offset int) ([]cliententity.Client, error)
-	Update(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, params outbound.ClientUpdateParams) (cliententity.Client, error)
-	Disable(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) (cliententity.Client, error)
-	Delete(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error
-	RotateSecret(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, clientRefID uuid.UUID, gracePeriod time.Duration) (string, error)
+	Update(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params outbound.ClientUpdateParams) (cliententity.Client, error)
+	Disable(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) (cliententity.Client, error)
+	Delete(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error
+	RotateSecret(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, clientRefID uuid.UUID, gracePeriod time.Duration) (string, error)
 	VerifySecret(ctx context.Context, realmID uuid.UUID, clientID, plainSecret string) error
 }

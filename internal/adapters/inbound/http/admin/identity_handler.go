@@ -351,7 +351,7 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 
-	if err := h.identitySvc.DeleteUser(r.Context(), realmID, &actor.AdminID, userID, expectedVersion); err != nil {
+	if err := h.identitySvc.DeleteUser(r.Context(), realmID, "administrator", &actor.AdminID, userID, expectedVersion); err != nil {
 		h.writeIdentityError(w, r, err)
 		return
 	}

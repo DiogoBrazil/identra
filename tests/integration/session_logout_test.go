@@ -134,7 +134,7 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 		rs := realmSettings
 		rs.MFAPolicy = "optional"
 		version := rl.Version
-		rl, err = realms.Update(ctx, nil, outbound.RealmUpdateParams{ID: rl.ID, ExpectedVersion: version, Settings: &rs})
+		rl, err = realms.Update(ctx, "administrator", nil, outbound.RealmUpdateParams{ID: rl.ID, ExpectedVersion: version, Settings: &rs})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 			t.Fatal(err)
 		}
 		cs := clientSettings
-		registered, err := clients.Create(ctx, rl.ID, nil, inbound.CreateClientParams{
+		registered, err := clients.Create(ctx, rl.ID, "administrator", nil, inbound.CreateClientParams{
 			ClientID: "lifecycle-app", Name: "Lifecycle App", ClientType: cliententity.TypePublic,
 			RedirectURIs: []string{lifecycleRedirect}, PostLogoutRedirectURIs: []string{lifecyclePostLogout},
 			AllowedScopes: []string{"openid", "profile", "email", "offline_access", "org"},

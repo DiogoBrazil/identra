@@ -99,6 +99,90 @@ type Settings struct {
 	// StandardClaimsInAccessToken copies granted realm standard claims into JWT access tokens.
 	StandardClaimsInAccessToken bool           `json:"standard_claims_in_access_token"`
 	ClaimMappings               []ClaimMapping `json:"claim_mappings,omitempty"`
+	// ServiceAccount lets a confidential client obtain its own tokens (client_credentials) to call
+	// the realm management API with the permissions listed. nil means disabled.
+	ServiceAccount *ServiceAccount `json:"service_account,omitempty"`
+}
+
+// Management API permissions a service account can hold. They are requested and carried as OAuth
+// scopes, always limited to the client's own realm.
+const (
+	PermissionUsersRead    = "identra:users:read"
+	PermissionUsersWrite   = "identra:users:write"
+	PermissionClientsRead  = "identra:clients:read"
+	PermissionClientsWrite = "identra:clients:write"
+	PermissionRealmRead    = "identra:realm:read"
+	PermissionRealmWrite   = "identra:realm:write"
+
+	// ReservedScopePrefix marks scopes that only the client_credentials grant issues. Regular
+	// clients cannot list them, so a user's token never carries a management permission.
+	ReservedScopePrefix = "identra:"
+)
+
+// ManagementPermissions lists every permission a service account may be granted.
+var ManagementPermissions = []string{
+	PermissionUsersRead, PermissionUsersWrite,
+	PermissionClientsRead, PermissionClientsWrite,
+	PermissionRealmRead, PermissionRealmWrite,
+}
+
+// ServiceAccount configures machine-to-machine access for a confidential client.
+type ServiceAccount struct {
+	Enabled     bool     `json:"enabled"`
+	Permissions []string `json:"permissions"`
+}
+
+// ServiceAccountEnabled reports whether the client may use the client_credentials grant.
+func (s Settings) ServiceAccountEnabled() bool {
+	return s.ServiceAccount != nil && s.ServiceAccount.Enabled
+}
+
+// GrantedPermissions returns the management permissions currently granted, or nil when the
+// service account is disabled.
+func (s Settings) GrantedPermissions() []string {
+	if !s.ServiceAccountEnabled() {
+		return nil
+	}
+	return s.ServiceAccount.Permissions
+}
+
+// HasPermission reports whether the enabled service account currently holds permission.
+func (s Settings) HasPermission(permission string) bool {
+	return slices.Contains(s.GrantedPermissions(), permission)
+}
+
+// IsReservedScope reports whether scope belongs to the management namespace.
+func IsReservedScope(scope string) bool {
+	return strings.HasPrefix(scope, ReservedScopePrefix)
+}
+
+// ValidateServiceAccount checks the service account settings against the client type: only an
+// enabled, confidential client with JWT access tokens may hold known, non-repeated permissions.
+func (s Settings) ValidateServiceAccount(clientType ClientType) error {
+	sa := s.ServiceAccount
+	if sa == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(sa.Permissions))
+	for _, p := range sa.Permissions {
+		if !slices.Contains(ManagementPermissions, p) {
+			return fmt.Errorf("%w: unknown service account permission %q", ErrInvalidClientConfig, p)
+		}
+		if _, dup := seen[p]; dup {
+			return fmt.Errorf("%w: duplicate service account permission %q", ErrInvalidClientConfig, p)
+		}
+		seen[p] = struct{}{}
+	}
+	if !sa.Enabled {
+		return nil
+	}
+	if clientType != TypeConfidential {
+		return fmt.Errorf("%w: only confidential clients can have a service account", ErrInvalidClientConfig)
+	}
+	if s.OpaqueAccessTokens() {
+		return fmt.Errorf("%w: a service account requires JWT access tokens", ErrInvalidClientConfig)
+	}
+	return nil
 }
 
 // DefaultSettings returns Secure-by-Default token TTLs (5m access/ID, 7d refresh).

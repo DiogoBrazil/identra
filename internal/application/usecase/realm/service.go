@@ -141,7 +141,7 @@ func (s *Service) List(ctx context.Context, isGlobal bool, allowedRealmIDs []uui
 	return s.repo.List(ctx, limit, offset)
 }
 
-func (s *Service) Update(ctx context.Context, actorID *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error) {
+func (s *Service) Update(ctx context.Context, actorType string, actorID *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error) {
 	if params.DisplayName != nil {
 		trimmed := strings.TrimSpace(*params.DisplayName)
 		if trimmed == "" || len(trimmed) > 120 {
@@ -174,7 +174,7 @@ func (s *Service) Update(ctx context.Context, actorID *uuid.UUID, params outboun
 			return s.audit.Record(txCtx, auditentity.Event{
 				RealmID:      &updated.ID,
 				EventType:    "realm.updated",
-				ActorType:    "administrator",
+				ActorType:    actorType,
 				ActorID:      actorID,
 				ResourceType: "realm",
 				ResourceID:   updated.ID.String(),

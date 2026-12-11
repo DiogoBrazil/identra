@@ -16,6 +16,13 @@ const (
 	OutcomeDenied  Outcome = "denied"
 )
 
+// Actor types recorded in Event.ActorType.
+const (
+	ActorAdministrator = "administrator"
+	// ActorClient is a service account acting through the realm management API.
+	ActorClient = "client"
+)
+
 // Event represents an append-only security or administrative audit record.
 type Event struct {
 	ID            uuid.UUID      `json:"id"`

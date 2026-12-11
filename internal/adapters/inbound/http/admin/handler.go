@@ -350,7 +350,7 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 		}
 	}
 
-	updated, err := h.realmSvc.Update(r.Context(), &actor.AdminID, outbound.RealmUpdateParams{
+	updated, err := h.realmSvc.Update(r.Context(), "administrator", &actor.AdminID, outbound.RealmUpdateParams{
 		ID:              realmID,
 		ExpectedVersion: expectedVersion,
 		DisplayName:     req.DisplayName,

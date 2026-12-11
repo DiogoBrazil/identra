@@ -680,7 +680,7 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 	}
 
 	// Register App 1 (confidential, require_consent=true, explicit claim mapping department -> dept) and App 2 (public, require_consent=false) in realm-a, plus App B in realm-b
-	app1Res, err := clientSvc.Create(ctx, realmA.ID, nil, inbound.CreateClientParams{
+	app1Res, err := clientSvc.Create(ctx, realmA.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID:     "app-1",
 		Name:         "App One",
 		ClientType:   cliententity.TypeConfidential,
@@ -697,7 +697,7 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create app1: %v", err)
 	}
-	_, err = clientSvc.Create(ctx, realmA.ID, nil, inbound.CreateClientParams{
+	_, err = clientSvc.Create(ctx, realmA.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID:     "app-2",
 		Name:         "App Two",
 		ClientType:   cliententity.TypePublic,
@@ -711,7 +711,7 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create app2: %v", err)
 	}
-	_, err = clientSvc.Create(ctx, realmB.ID, nil, inbound.CreateClientParams{
+	_, err = clientSvc.Create(ctx, realmB.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID:     "app-b",
 		Name:         "App B",
 		ClientType:   cliententity.TypePublic,

@@ -443,7 +443,7 @@ func (s *Service) DisableUser(ctx context.Context, realmID uuid.UUID, actorID *u
 	return updated, err
 }
 
-func (s *Service) DeleteUser(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int) error {
+func (s *Service) DeleteUser(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int) error {
 	run := func(txCtx context.Context) error {
 		if err := s.repo.DeleteUser(txCtx, realmID, userID, expectedVersion); err != nil {
 			return err
@@ -452,7 +452,7 @@ func (s *Service) DeleteUser(ctx context.Context, realmID uuid.UUID, actorID *uu
 			return s.audit.Record(txCtx, auditentity.Event{
 				RealmID:      &realmID,
 				EventType:    "user.deleted",
-				ActorType:    "administrator",
+				ActorType:    actorType,
 				ActorID:      actorID,
 				ResourceType: "user",
 				ResourceID:   userID.String(),

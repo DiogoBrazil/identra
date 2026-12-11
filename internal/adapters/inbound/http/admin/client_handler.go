@@ -71,7 +71,7 @@ func (h *Handler) handleCreateClient(w http.ResponseWriter, r *http.Request, act
 		writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-	res, err := h.clientSvc.Create(r.Context(), realmID, &actor.AdminID, inbound.CreateClientParams{
+	res, err := h.clientSvc.Create(r.Context(), realmID, "administrator", &actor.AdminID, inbound.CreateClientParams{
 		ClientID:               req.ClientID,
 		Name:                   req.Name,
 		Description:            req.Description,
@@ -167,7 +167,7 @@ func (h *Handler) handleUpdateClient(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 
-	updated, err := h.clientSvc.Update(r.Context(), realmID, &actor.AdminID, outbound.ClientUpdateParams{
+	updated, err := h.clientSvc.Update(r.Context(), realmID, "administrator", &actor.AdminID, outbound.ClientUpdateParams{
 		ID:                     cid,
 		ExpectedVersion:        expectedVersion,
 		Name:                   req.Name,
@@ -216,7 +216,7 @@ func (h *Handler) handleRotateClientSecret(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	secret, err := h.clientSvc.RotateSecret(r.Context(), realmID, &actor.AdminID, cid, time.Duration(req.GracePeriodSeconds)*time.Second)
+	secret, err := h.clientSvc.RotateSecret(r.Context(), realmID, "administrator", &actor.AdminID, cid, time.Duration(req.GracePeriodSeconds)*time.Second)
 	if err != nil {
 		h.writeClientError(w, r, err)
 		return
@@ -239,7 +239,7 @@ func (h *Handler) handleDisableClient(w http.ResponseWriter, r *http.Request, ac
 		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
 		return
 	}
-	disabled, err := h.clientSvc.Disable(r.Context(), realmID, &actor.AdminID, cid, expectedVersion)
+	disabled, err := h.clientSvc.Disable(r.Context(), realmID, "administrator", &actor.AdminID, cid, expectedVersion)
 	if err != nil {
 		h.writeClientError(w, r, err)
 		return
@@ -262,7 +262,7 @@ func (h *Handler) handleDeleteClient(w http.ResponseWriter, r *http.Request, act
 		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
 		return
 	}
-	if err := h.clientSvc.Delete(r.Context(), realmID, &actor.AdminID, cid, expectedVersion); err != nil {
+	if err := h.clientSvc.Delete(r.Context(), realmID, "administrator", &actor.AdminID, cid, expectedVersion); err != nil {
 		h.writeClientError(w, r, err)
 		return
 	}

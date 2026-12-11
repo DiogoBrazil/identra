@@ -345,7 +345,7 @@ func (e *testEnv) DisableUser(context.Context, uuid.UUID, *uuid.UUID, uuid.UUID,
 	return identityentity.User{}, errors.New("not implemented")
 }
 
-func (e *testEnv) DeleteUser(context.Context, uuid.UUID, *uuid.UUID, uuid.UUID, int) error {
+func (e *testEnv) DeleteUser(context.Context, uuid.UUID, string, *uuid.UUID, uuid.UUID, int) error {
 	return errors.New("not implemented")
 }
 

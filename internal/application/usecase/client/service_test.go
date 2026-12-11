@@ -180,7 +180,7 @@ func TestClientSecretGenerationAndRotation(t *testing.T) {
 	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil)
 	realmID := uuid.New()
 
-	res, err := svc.Create(ctx, realmID, nil, inbound.CreateClientParams{
+	res, err := svc.Create(ctx, realmID, "administrator", nil, inbound.CreateClientParams{
 		ClientID:     "my-web-app",
 		Name:         "My Web App",
 		ClientType:   cliententity.TypeConfidential,
@@ -199,7 +199,7 @@ func TestClientSecretGenerationAndRotation(t *testing.T) {
 		t.Fatal("expected VerifySecret failure for wrong secret")
 	}
 
-	newSecret, err := svc.RotateSecret(ctx, realmID, nil, res.Client.ID, time.Hour)
+	newSecret, err := svc.RotateSecret(ctx, realmID, "administrator", nil, res.Client.ID, time.Hour)
 	if err != nil {
 		t.Fatalf("RotateSecret with grace: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestClientSecretGenerationAndRotation(t *testing.T) {
 		t.Fatalf("expected new secret valid: %v", err)
 	}
 
-	newestSecret, err := svc.RotateSecret(ctx, realmID, nil, res.Client.ID, 0)
+	newestSecret, err := svc.RotateSecret(ctx, realmID, "administrator", nil, res.Client.ID, 0)
 	if err != nil {
 		t.Fatalf("RotateSecret immediate: %v", err)
 	}
@@ -228,21 +228,85 @@ func TestClaimMappingScopesMustBeAllowedByClient(t *testing.T) {
 	realmID := uuid.New()
 	settings := cliententity.DefaultSettings()
 	settings.ClaimMappings = []cliententity.ClaimMapping{{SourceAttribute: "department", TargetClaim: "dept", RequiredScope: "org"}}
-	_, err := svc.Create(ctx, realmID, nil, inbound.CreateClientParams{
+	_, err := svc.Create(ctx, realmID, "administrator", nil, inbound.CreateClientParams{
 		ClientID: "scoped-app", Name: "Scoped", ClientType: cliententity.TypePublic,
 		RedirectURIs: []string{"https://app.example.test/cb"}, AllowedScopes: []string{"openid", "profile"}, Settings: &settings,
 	})
 	if !errors.Is(err, cliententity.ErrInvalidClientConfig) {
 		t.Fatalf("expected mapping scope outside allowed scopes to be rejected, got %v", err)
 	}
-	res, err := svc.Create(ctx, realmID, nil, inbound.CreateClientParams{
+	res, err := svc.Create(ctx, realmID, "administrator", nil, inbound.CreateClientParams{
 		ClientID: "scoped-app", Name: "Scoped", ClientType: cliententity.TypePublic,
 		RedirectURIs: []string{"https://app.example.test/cb"}, AllowedScopes: []string{"openid", "org"}, Settings: &settings,
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, err := svc.Update(ctx, realmID, nil, outbound.ClientUpdateParams{ID: res.Client.ID, ExpectedVersion: res.Client.Version, AllowedScopes: []string{"openid"}}); !errors.Is(err, cliententity.ErrInvalidClientConfig) {
+	if _, err := svc.Update(ctx, realmID, "administrator", nil, outbound.ClientUpdateParams{ID: res.Client.ID, ExpectedVersion: res.Client.Version, AllowedScopes: []string{"openid"}}); !errors.Is(err, cliententity.ErrInvalidClientConfig) {
 		t.Fatalf("removing a scope still required by a mapping must fail, got %v", err)
+	}
+}
+
+func TestServiceAccountRules(t *testing.T) {
+	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil)
+	ctx := context.Background()
+	realmID := uuid.New()
+	withSA := func(enabled bool, perms ...string) *cliententity.Settings {
+		s := cliententity.DefaultSettings()
+		s.ServiceAccount = &cliententity.ServiceAccount{Enabled: enabled, Permissions: perms}
+		return &s
+	}
+
+	// A confidential service account needs no redirect URI.
+	res, err := svc.Create(ctx, realmID, "administrator", nil, inbound.CreateClientParams{
+		ClientID: "orders-api", Name: "Orders API", ClientType: cliententity.TypeConfidential,
+		Settings: withSA(true, cliententity.PermissionUsersRead),
+	})
+	if err != nil {
+		t.Fatalf("create service account without redirect URIs: %v", err)
+	}
+
+	rejected := map[string]inbound.CreateClientParams{
+		"public service account": {ClientID: "spa", Name: "SPA", ClientType: cliententity.TypePublic,
+			RedirectURIs: []string{"https://app.example.test/cb"}, Settings: withSA(true, cliententity.PermissionUsersRead)},
+		"unknown permission": {ClientID: "c1", Name: "C1", ClientType: cliententity.TypeConfidential,
+			Settings: withSA(true, "identra:realms:create")},
+		"duplicate permission": {ClientID: "c2", Name: "C2", ClientType: cliententity.TypeConfidential,
+			Settings: withSA(true, cliententity.PermissionUsersRead, cliententity.PermissionUsersRead)},
+		"no redirect and no service account": {ClientID: "c3", Name: "C3", ClientType: cliententity.TypeConfidential},
+		"disabled service account and no redirect": {ClientID: "c4", Name: "C4", ClientType: cliententity.TypeConfidential,
+			Settings: withSA(false, cliententity.PermissionUsersRead)},
+		"management scope offered to users": {ClientID: "c5", Name: "C5", ClientType: cliententity.TypePublic,
+			RedirectURIs: []string{"https://app.example.test/cb"}, AllowedScopes: []string{"openid", "identra:users:read"}},
+		"management default scope": {ClientID: "c6", Name: "C6", ClientType: cliententity.TypePublic,
+			RedirectURIs: []string{"https://app.example.test/cb"}, DefaultScopes: []string{"identra:users:read"}},
+	}
+	opaque := withSA(true, cliententity.PermissionUsersRead)
+	opaque.AccessTokenFormat = cliententity.AccessTokenFormatOpaque
+	rejected["opaque access tokens"] = inbound.CreateClientParams{ClientID: "c7", Name: "C7", ClientType: cliententity.TypeConfidential, Settings: opaque}
+	for name, params := range rejected {
+		if _, err := svc.Create(ctx, realmID, "administrator", nil, params); !errors.Is(err, cliententity.ErrInvalidClientConfig) {
+			t.Errorf("%s: got %v, want ErrInvalidClientConfig", name, err)
+		}
+	}
+
+	// Disabling the service account of a client without redirect URIs would leave it unusable.
+	if _, err := svc.Update(ctx, realmID, "administrator", nil, outbound.ClientUpdateParams{
+		ID: res.Client.ID, ExpectedVersion: res.Client.Version, Settings: withSA(false, cliententity.PermissionUsersRead),
+	}); !errors.Is(err, cliententity.ErrInvalidClientConfig) {
+		t.Fatalf("disable service account without redirect URIs: got %v", err)
+	}
+	// With a redirect URI it can be turned off, and management scopes stay out of allowed_scopes.
+	updated, err := svc.Update(ctx, realmID, "administrator", nil, outbound.ClientUpdateParams{
+		ID: res.Client.ID, ExpectedVersion: res.Client.Version, RedirectURIs: []string{"https://orders.example.test/cb"},
+		Settings: withSA(false, cliententity.PermissionUsersRead),
+	})
+	if err != nil {
+		t.Fatalf("disable service account with redirect URI: %v", err)
+	}
+	if _, err := svc.Update(ctx, realmID, "administrator", nil, outbound.ClientUpdateParams{
+		ID: updated.ID, ExpectedVersion: updated.Version, AllowedScopes: []string{"openid", "identra:clients:write"},
+	}); !errors.Is(err, cliententity.ErrInvalidClientConfig) {
+		t.Fatalf("management scope in allowed_scopes: got %v", err)
 	}
 }

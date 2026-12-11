@@ -42,7 +42,7 @@ func NewService(repo outbound.ClientRepository, tx outbound.TxManager, audit inb
 	return &Service{repo: repo, tx: tx, audit: audit}
 }
 
-func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, params inbound.CreateClientParams) (inbound.CreateClientResult, error) {
+func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params inbound.CreateClientParams) (inbound.CreateClientResult, error) {
 	if err := cliententity.ValidateClientID(params.ClientID); err != nil {
 		return inbound.CreateClientResult{}, err
 	}
@@ -52,9 +52,6 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 	}
 	if params.ClientType != cliententity.TypePublic && params.ClientType != cliententity.TypeConfidential {
 		return inbound.CreateClientResult{}, fmt.Errorf("%w: client_type must be public or confidential", cliententity.ErrInvalidClientConfig)
-	}
-	if len(params.RedirectURIs) == 0 {
-		return inbound.CreateClientResult{}, fmt.Errorf("%w: at least one redirect_uri is required", cliententity.ErrInvalidClientConfig)
 	}
 	for _, uri := range params.RedirectURIs {
 		if err := cliententity.ValidateRedirectURI(uri); err != nil {
@@ -87,9 +84,15 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 	if err := settings.Validate(); err != nil {
 		return inbound.CreateClientResult{}, err
 	}
+	if err := validateClientShape(params.ClientType, settings, params.RedirectURIs); err != nil {
+		return inbound.CreateClientResult{}, err
+	}
 
 	allowedScopes := normalizeScopes(params.AllowedScopes, []string{"openid", "profile", "email", "phone", "offline_access"})
 	defaultScopes := normalizeScopes(params.DefaultScopes, []string{"openid"})
+	if err := validateRegularScopes(allowedScopes, defaultScopes); err != nil {
+		return inbound.CreateClientResult{}, err
+	}
 	if err := validateMappingScopes(settings, allowedScopes); err != nil {
 		return inbound.CreateClientResult{}, err
 	}
@@ -138,7 +141,7 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 			return s.audit.Record(txCtx, auditentity.Event{
 				RealmID:      &realmID,
 				EventType:    "client.created",
-				ActorType:    "administrator",
+				ActorType:    actorType,
 				ActorID:      actorID,
 				ResourceType: "client",
 				ResourceID:   created.ID.String(),
@@ -177,7 +180,7 @@ func (s *Service) List(ctx context.Context, realmID uuid.UUID, limit, offset int
 	return s.repo.List(ctx, realmID, limit, offset)
 }
 
-func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, params outbound.ClientUpdateParams) (cliententity.Client, error) {
+func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params outbound.ClientUpdateParams) (cliententity.Client, error) {
 	if params.Name != nil {
 		trimmed := strings.TrimSpace(*params.Name)
 		if trimmed == "" || len(trimmed) > 120 {
@@ -188,14 +191,9 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 	if params.Status != nil && *params.Status != cliententity.StatusActive && *params.Status != cliententity.StatusDisabled {
 		return cliententity.Client{}, fmt.Errorf("%w: invalid client status", cliententity.ErrInvalidClientConfig)
 	}
-	if params.RedirectURIs != nil {
-		if len(params.RedirectURIs) == 0 {
-			return cliententity.Client{}, fmt.Errorf("%w: at least one redirect_uri is required", cliententity.ErrInvalidClientConfig)
-		}
-		for _, uri := range params.RedirectURIs {
-			if err := cliententity.ValidateRedirectURI(uri); err != nil {
-				return cliententity.Client{}, err
-			}
+	for _, uri := range params.RedirectURIs {
+		if err := cliententity.ValidateRedirectURI(uri); err != nil {
+			return cliententity.Client{}, err
 		}
 	}
 	for _, uri := range params.PostLogoutRedirectURIs {
@@ -217,20 +215,29 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 	if params.DefaultScopes != nil {
 		params.DefaultScopes = normalizeScopes(params.DefaultScopes, []string{"openid"})
 	}
+	if err := validateRegularScopes(params.AllowedScopes, params.DefaultScopes); err != nil {
+		return cliententity.Client{}, err
+	}
 
 	var updated cliententity.Client
 	run := func(txCtx context.Context) error {
-		if params.Settings != nil || params.AllowedScopes != nil {
+		if params.Settings != nil || params.AllowedScopes != nil || params.RedirectURIs != nil {
 			cur, err := s.repo.GetByID(txCtx, realmID, params.ID)
 			if err != nil {
 				return err
 			}
-			settings, scopes := cur.Settings, cur.AllowedScopes
+			settings, scopes, redirects := cur.Settings, cur.AllowedScopes, cur.RedirectURIs
 			if params.Settings != nil {
 				settings = *params.Settings
 			}
 			if params.AllowedScopes != nil {
 				scopes = params.AllowedScopes
+			}
+			if params.RedirectURIs != nil {
+				redirects = params.RedirectURIs
+			}
+			if err := validateClientShape(cur.ClientType, settings, redirects); err != nil {
+				return err
 			}
 			if err := validateMappingScopes(settings, scopes); err != nil {
 				return err
@@ -245,7 +252,7 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 			return s.audit.Record(txCtx, auditentity.Event{
 				RealmID:      &realmID,
 				EventType:    "client.updated",
-				ActorType:    "administrator",
+				ActorType:    actorType,
 				ActorID:      actorID,
 				ResourceType: "client",
 				ResourceID:   updated.ID.String(),
@@ -263,7 +270,7 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 	return updated, err
 }
 
-func (s *Service) Disable(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) (cliententity.Client, error) {
+func (s *Service) Disable(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) (cliententity.Client, error) {
 	var updated cliententity.Client
 	run := func(txCtx context.Context) error {
 		var err error
@@ -275,7 +282,7 @@ func (s *Service) Disable(ctx context.Context, realmID uuid.UUID, actorID *uuid.
 			return s.audit.Record(txCtx, auditentity.Event{
 				RealmID:      &realmID,
 				EventType:    "client.disabled",
-				ActorType:    "administrator",
+				ActorType:    actorType,
 				ActorID:      actorID,
 				ResourceType: "client",
 				ResourceID:   updated.ID.String(),
@@ -293,7 +300,7 @@ func (s *Service) Disable(ctx context.Context, realmID uuid.UUID, actorID *uuid.
 	return updated, err
 }
 
-func (s *Service) Delete(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error {
+func (s *Service) Delete(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error {
 	run := func(txCtx context.Context) error {
 		cur, err := s.repo.GetByID(txCtx, realmID, id)
 		if err != nil {
@@ -306,7 +313,7 @@ func (s *Service) Delete(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 			return s.audit.Record(txCtx, auditentity.Event{
 				RealmID:      &realmID,
 				EventType:    "client.deleted",
-				ActorType:    "administrator",
+				ActorType:    actorType,
 				ActorID:      actorID,
 				ResourceType: "client",
 				ResourceID:   id.String(),
@@ -322,7 +329,7 @@ func (s *Service) Delete(ctx context.Context, realmID uuid.UUID, actorID *uuid.U
 	return run(ctx)
 }
 
-func (s *Service) RotateSecret(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, clientRefID uuid.UUID, gracePeriod time.Duration) (string, error) {
+func (s *Service) RotateSecret(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, clientRefID uuid.UUID, gracePeriod time.Duration) (string, error) {
 	c, err := s.repo.GetByID(ctx, realmID, clientRefID)
 	if err != nil {
 		return "", err
@@ -349,7 +356,7 @@ func (s *Service) RotateSecret(ctx context.Context, realmID uuid.UUID, actorID *
 			return s.audit.Record(txCtx, auditentity.Event{
 				RealmID:      &realmID,
 				EventType:    "client.secret.rotated",
-				ActorType:    "administrator",
+				ActorType:    actorType,
 				ActorID:      actorID,
 				ResourceType: "client",
 				ResourceID:   clientRefID.String(),
@@ -415,6 +422,32 @@ func validateMappingScopes(settings cliententity.Settings, allowedScopes []strin
 	for _, m := range settings.ClaimMappings {
 		if !slices.Contains(allowedScopes, m.RequiredScope) {
 			return fmt.Errorf("%w: claim %q requires scope %q, which is not an allowed scope", cliententity.ErrInvalidClientConfig, m.TargetClaim, m.RequiredScope)
+		}
+	}
+	return nil
+}
+
+// validateClientShape enforces the rules that depend on the client type: a service account only on
+// a confidential client, and at least one redirect URI unless the client is a service account,
+// which never uses the browser flows.
+func validateClientShape(clientType cliententity.ClientType, settings cliententity.Settings, redirectURIs []string) error {
+	if err := settings.ValidateServiceAccount(clientType); err != nil {
+		return err
+	}
+	if len(redirectURIs) == 0 && !settings.ServiceAccountEnabled() {
+		return fmt.Errorf("%w: at least one redirect_uri is required", cliententity.ErrInvalidClientConfig)
+	}
+	return nil
+}
+
+// validateRegularScopes refuses management permissions among the scopes users can grant: those are
+// issued only to service accounts, through the client_credentials grant.
+func validateRegularScopes(lists ...[]string) error {
+	for _, list := range lists {
+		for _, scope := range list {
+			if cliententity.IsReservedScope(scope) {
+				return fmt.Errorf("%w: scope %q is reserved for service account permissions", cliententity.ErrInvalidClientConfig, scope)
+			}
 		}
 	}
 	return nil

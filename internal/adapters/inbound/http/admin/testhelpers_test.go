@@ -321,7 +321,7 @@ func (f *fakeRealmUseCase) List(_ context.Context, isGlobal bool, allowedRealmID
 	return out, nil
 }
 
-func (f *fakeRealmUseCase) Update(_ context.Context, _ *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error) {
+func (f *fakeRealmUseCase) Update(_ context.Context, _ string, _ *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rl, ok := f.realms[params.ID]
@@ -467,7 +467,7 @@ func newFakeClientUseCase() *fakeClientUseCase {
 	}
 }
 
-func (f *fakeClientUseCase) Create(_ context.Context, realmID uuid.UUID, _ *uuid.UUID, params inbound.CreateClientParams) (inbound.CreateClientResult, error) {
+func (f *fakeClientUseCase) Create(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, params inbound.CreateClientParams) (inbound.CreateClientResult, error) {
 	if err := cliententity.ValidateClientID(params.ClientID); err != nil {
 		return inbound.CreateClientResult{}, err
 	}
@@ -549,7 +549,7 @@ func (f *fakeClientUseCase) List(_ context.Context, realmID uuid.UUID, _, _ int)
 	return out, nil
 }
 
-func (f *fakeClientUseCase) Update(_ context.Context, realmID uuid.UUID, _ *uuid.UUID, params outbound.ClientUpdateParams) (cliententity.Client, error) {
+func (f *fakeClientUseCase) Update(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, params outbound.ClientUpdateParams) (cliententity.Client, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c, ok := f.clients[realmID][params.ID]
@@ -571,12 +571,12 @@ func (f *fakeClientUseCase) Update(_ context.Context, realmID uuid.UUID, _ *uuid
 	return c, nil
 }
 
-func (f *fakeClientUseCase) Disable(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) (cliententity.Client, error) {
+func (f *fakeClientUseCase) Disable(ctx context.Context, realmID uuid.UUID, _ string, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) (cliententity.Client, error) {
 	d := cliententity.StatusDisabled
-	return f.Update(ctx, realmID, actorID, outbound.ClientUpdateParams{ID: id, ExpectedVersion: expectedVersion, Status: &d})
+	return f.Update(ctx, realmID, "administrator", actorID, outbound.ClientUpdateParams{ID: id, ExpectedVersion: expectedVersion, Status: &d})
 }
 
-func (f *fakeClientUseCase) Delete(_ context.Context, realmID uuid.UUID, _ *uuid.UUID, id uuid.UUID, expectedVersion int) error {
+func (f *fakeClientUseCase) Delete(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, id uuid.UUID, expectedVersion int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c, ok := f.clients[realmID][id]
@@ -590,7 +590,7 @@ func (f *fakeClientUseCase) Delete(_ context.Context, realmID uuid.UUID, _ *uuid
 	return nil
 }
 
-func (f *fakeClientUseCase) RotateSecret(_ context.Context, realmID uuid.UUID, _ *uuid.UUID, clientRefID uuid.UUID, _ time.Duration) (string, error) {
+func (f *fakeClientUseCase) RotateSecret(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, clientRefID uuid.UUID, _ time.Duration) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.clients[realmID][clientRefID]; !ok {
@@ -829,7 +829,7 @@ func (f *fakeIdentityUseCase) DisableUser(_ context.Context, realmID uuid.UUID, 
 	return u, nil
 }
 
-func (f *fakeIdentityUseCase) DeleteUser(_ context.Context, realmID uuid.UUID, _ *uuid.UUID, userID uuid.UUID, expectedVersion int) error {
+func (f *fakeIdentityUseCase) DeleteUser(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, userID uuid.UUID, expectedVersion int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	u, ok := f.users[realmID][userID]

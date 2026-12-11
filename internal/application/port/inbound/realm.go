@@ -28,7 +28,7 @@ type RealmUseCase interface {
 	RealmReader
 	Create(ctx context.Context, actorID *uuid.UUID, params CreateRealmParams) (realmentity.Realm, error)
 	List(ctx context.Context, isGlobal bool, allowedRealmIDs []uuid.UUID, limit, offset int) ([]realmentity.Realm, error)
-	Update(ctx context.Context, actorID *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error)
+	Update(ctx context.Context, actorType string, actorID *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error)
 	Disable(ctx context.Context, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) (realmentity.Realm, error)
 	Delete(ctx context.Context, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error
 }

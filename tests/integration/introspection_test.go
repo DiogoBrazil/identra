@@ -25,7 +25,7 @@ func TestPostgreSQL19IntrospectionOnlyForOwnerOrAudience(t *testing.T) {
 
 	confidential := func(clientID string) inbound.CreateClientResult {
 		t.Helper()
-		res, err := f.clientSvc.Create(f.ctx, lr.realm.ID, nil, inbound.CreateClientParams{
+		res, err := f.clientSvc.Create(f.ctx, lr.realm.ID, "administrator", nil, inbound.CreateClientParams{
 			ClientID: clientID, Name: clientID, ClientType: cliententity.TypeConfidential,
 			RedirectURIs: []string{lifecycleRedirect}, AllowedScopes: []string{"openid"},
 		})

@@ -71,7 +71,7 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 	}
 	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events)
 	const redirect = "https://app.example.test/callback"
-	registered, err := clients.Create(ctx, rl.ID, nil, inbound.CreateClientParams{
+	registered, err := clients.Create(ctx, rl.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID: "code-client", Name: "Code Client", ClientType: cliententity.TypePublic, RedirectURIs: []string{redirect},
 	})
 	if err != nil {
