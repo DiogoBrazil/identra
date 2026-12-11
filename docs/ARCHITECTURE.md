@@ -15,12 +15,13 @@ internal/
 │   ├── port/inbound/       # Contratos dos casos de uso consumidos por HTTP, OIDC, CLI e workers
 │   ├── port/outbound/      # Contratos de saída (repositórios, TxManager, cripto, SMTP, rate limit, logout)
 │   └── usecase/            # Casos de uso / serviços de aplicação (orquestração e regras de aplicação)
+│       └── internal/txaudit/ # Helpers de transação + auditoria compartilhados pelos casos de uso
 ├── adapters/
 │   ├── inbound/            # Pontos de entrada (HTTP raiz, Admin REST API, API de gerenciamento, Auth SSR UI, OIDC Provider)
 │   └── outbound/           # Implementações concretas (PostgreSQL, Argon2id/AES-GCM/ES256/TOTP, SMTP, HTTP anti-SSRF, rate limiter)
 ├── infrastructure/         # Configuração, pool/migrations PostgreSQL, factory *http.Server, logger/métricas
 ├── bootstrap/              # Composition Root: único local que instancia e conecta implementações concretas
-├── shared/                 # Utilitários genuinamente transversais (correlation IDs e redaction)
+├── shared/                 # Utilitários genuinamente transversais (correlation IDs, redaction e memo por requisição)
 └── testsupport/            # Fakes em memória das portas outbound para testes isolados
 ```
 
@@ -28,9 +29,10 @@ internal/
 
 - **`internal/domain/entities/*`**: Contém exclusivamente entidades, value objects, regras de validação, normalização, mapeamento puro de claims OIDC e erros sentinela de domínio (`admin`, `audit`, `auth`, `client`, `identity`, `key`, `notify`, `oidc`, `realm`). Não depende de banco de dados, HTTP, bibliotecas OIDC ou infraestrutura.
 - **`internal/application/port/{inbound,outbound}`**: Define os contratos que isolam o núcleo da aplicação. Os ports `outbound` expressam as necessidades reais dos casos de uso sem vazar `pgx`, SQL, `net/http`, `zitadel/oidc` ou detalhes de bibliotecas criptográficas.
-- **`internal/application/usecase/*`**: Orquestra fluxos de negócio, validações cross-domain (ex.: `SchemaReferenceGuard`, `ValidateClaimSettings`, `ValidateClaimSources`), transações atômicas via `outbound.TxManager` e gravação de auditoria via `inbound.AuditUseCase`.
+- **`internal/application/usecase/*`**: Orquestra fluxos de negócio, validações cross-domain (ex.: `SchemaReferenceGuard` e a checagem das fontes de claims contra o schema publicado nos services de realm e client), transações atômicas via `outbound.TxManager` e gravação de auditoria via `inbound.AuditUseCase`, ambas por meio de `usecase/internal/txaudit`. As regras de negócio ficam aqui, não nos handlers: tamanho mínimo de senha, limites de grace period, nova verificação ao trocar o e-mail (`UpdateUser`) e prova do fator atual para trocar ou desativar o TOTP.
 - **`internal/adapters/inbound/*`**:
   - `http/`: Router raiz, isolamento por host (`PUBLIC_BASE_URL` vs `ADMIN_BASE_URL`), `/healthz`, `/readyz`, middlewares de segurança (CSP, HSTS, limite de payload, request ID).
+  - `http/httpapi/`: Helpers JSON compartilhados pelas APIs admin e de gerenciamento: problem details (RFC 9457), decodificação estrita do corpo (campos desconhecidos e conteúdo após o objeto são recusados), `If-Match`/`ETag` e mapeamento de erros de domínio para HTTP.
   - `http/admin/`: REST API administrativa (`/api/v1/admin/*`), consumindo exclusivamente interfaces `inbound.*UseCase`.
   - `http/auth/`: Páginas SSR de autenticação, MFA, recuperação de senha, verificação de e-mail e consentimento OIDC.
   - `http/management/`: API de gerenciamento por realm (`/realms/{slug}/api/v1/*`) para contas de serviço (`client_credentials`), com checagem ao vivo de permissões ([ADR-0009](adr/0009-contas-de-servico-e-api-de-gerenciamento.md)).
@@ -78,6 +80,8 @@ Os casos de uso coordenam atomicidade (por exemplo, criação de usuário + regi
 
 - `WithinRealm(ctx, realmID, fn)` abre uma transação com `set_config('identra.realm_id', realmID, true)` e propaga a transação no `ctx`.
 - Qualquer repositório PostgreSQL (inclusive `AuditRepository.Record`) chamado dentro de `fn` reutiliza automaticamente a mesma transação e a mesma política RLS; fora de `fn`, abre sua própria transação isolada.
+- Nos casos de uso, `txaudit.InRealm(ctx, tx, realmID, fn)` e `txaudit.Record(ctx, audit, ev)` encapsulam esse padrão e aceitam `TxManager` e `AuditUseCase` nulos (executam `fn` direto e não gravam auditoria).
+- No `/token`, `reqmemo.With(ctx)` faz o client, o titular das claims e a chave de assinatura serem lidos uma única vez por requisição. Só resultados bem-sucedidos são memorizados, e apenas enquanto a requisição dura.
 - Em testes unitários, `fakes.TxManager` executa `fn(ctx)` diretamente em memória, permitindo testar 100% dos casos de uso sem banco de dados.
 
 ---
@@ -86,10 +90,10 @@ Os casos de uso coordenam atomicidade (por exemplo, criação de usuário + regi
 
 1. **Domínio**: Crie/estenda entidades, invariantes e erros em `internal/domain/entities/<domínio>/`.
 2. **Ports**: Declare as novas operações necessárias em `internal/application/port/outbound/` e o contrato de entrada em `internal/application/port/inbound/`.
-3. **Caso de uso**: Implemente a regra em `internal/application/usecase/<domínio>/` usando `outbound.TxManager` + `inbound.AuditUseCase` quando houver escrita auditável, acompanhado de testes unitários com fakes em memória.
+3. **Caso de uso**: Implemente a regra em `internal/application/usecase/<domínio>/` usando `outbound.TxManager` + `inbound.AuditUseCase` (via `txaudit`) quando houver escrita auditável, acompanhado de testes unitários com fakes em memória.
 4. **Adapters**: Implemente a persistência/integração em `internal/adapters/outbound/` (com verificação `var _ outbound.Port = (*Impl)(nil)`) e o transporte em `internal/adapters/inbound/`.
 5. **Bootstrap**: Conecte as novas dependências em `internal/bootstrap/app.go`.
-6. **Validação**: Execute `go test -race ./...` (que inclui `TestArchitectureBoundaries`).
+6. **Validação**: Execute `make test` (`go test -race ./...` com a contagem colorida no final, incluindo `TestArchitectureBoundaries`).
 
 ---
 
