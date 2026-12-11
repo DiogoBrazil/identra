@@ -61,6 +61,7 @@ All notable changes to this project will be documented in this file.
 - Publishing a user schema is refused when it would rename an attribute, remove its last login identifier, or remove, make sensitive or retype an attribute referenced by claims or recovery settings.
 
 ### Fixed
+- Signing in from a browser now returns to the client: the login, MFA, consent, registration and recovery pages of an authorization add the origin of its validated `redirect_uri` to CSP `form-action`. Browsers apply `form-action` to the redirect chain after the form POST, and with `'self'` alone they blocked the final hop to the client.
 - Security: TOTP and recovery codes are limited to 5 attempts per 5 minutes per user; exceeding it ends the MFA challenge.
 - Security: administrator sign-in is rate limited per IP and e-mail (`429 rate_limited`) and refuses a replayed TOTP code.
 - Security: the account rate limit normalizes the identifier like the lookup does, so case and Unicode variants share one budget.

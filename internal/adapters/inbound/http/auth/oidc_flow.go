@@ -116,7 +116,7 @@ func (h *Handler) handleConsentPage(w http.ResponseWriter, r *http.Request) {
 	data.AuthRequestID = req.ID
 	data.ConsentClientName = req.ClientName
 	data.ConsentScopes = req.Scopes
-	h.render(w, http.StatusOK, "consent.html", data)
+	h.render(w, r, http.StatusOK, "consent.html", data)
 }
 
 func (h *Handler) handleConsentSubmit(w http.ResponseWriter, r *http.Request) {

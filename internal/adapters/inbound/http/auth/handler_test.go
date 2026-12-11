@@ -331,6 +331,26 @@ func TestOIDCLoginAndConsentFlow(t *testing.T) {
 		t.Fatalf("expected 303 -> /consent, got %d (%q)", wOIDC.Code, wOIDC.Header().Get("Location"))
 	}
 
+	// Pages of an authorization allow the RP origin in form-action: browsers apply it to the
+	// redirect chain that follows the POST (login → /oidc/login → /authorize/callback → redirect_uri).
+	formAction := func(w *httptest.ResponseRecorder) string {
+		csp := w.Header().Get("Content-Security-Policy")
+		_, fa, _ := strings.Cut(csp, "form-action ")
+		return fa
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"/realms/acme/login?authRequestID=req-consent", "'self' https://app.example.test"},
+		{"/realms/acme/login?auth_request_id=req-consent", "'self' https://app.example.test"},
+		{"/realms/acme/login", "'self'"},
+		{"/realms/acme/login?authRequestID=01a26688-3739-7292-b745-d1b7150b8f4f", "'self'"},
+	} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != http.StatusOK || formAction(w) != tc.want {
+			t.Fatalf("GET %s: status %d, form-action %q, want %q", tc.path, w.Code, formAction(w), tc.want)
+		}
+	}
+
 	// GET /consent renders client name and scopes
 	reqConsPage := httptest.NewRequest(http.MethodGet, "/realms/acme/consent?authRequestID=req-consent", nil)
 	reqConsPage.AddCookie(ssoCookie)
@@ -339,6 +359,9 @@ func TestOIDCLoginAndConsentFlow(t *testing.T) {
 	mux.ServeHTTP(wConsPage, reqConsPage)
 	if wConsPage.Code != http.StatusOK || !strings.Contains(wConsPage.Body.String(), "Demo App") {
 		t.Fatalf("expected 200 consent page with Demo App, got %d", wConsPage.Code)
+	}
+	if got := formAction(wConsPage); got != "'self' https://app.example.test" {
+		t.Fatalf("consent page form-action %q", got)
 	}
 
 	// POST /consent allow completes auth request and redirects to authorize callback

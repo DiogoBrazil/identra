@@ -23,7 +23,7 @@ func (h *Handler) handleForgotPasswordPage(w http.ResponseWriter, r *http.Reques
 		data := h.basePageData(rl, msg, msg.ForgotUnavailableTitle, false, "")
 		data.PasswordResetUnavailable = true
 		data.AuthRequestID = queryAuthRequestID(r)
-		h.render(w, http.StatusNotFound, "forgot_password.html", data)
+		h.render(w, r, http.StatusNotFound, "forgot_password.html", data)
 		return
 	}
 	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
@@ -34,7 +34,7 @@ func (h *Handler) handleForgotPasswordPage(w http.ResponseWriter, r *http.Reques
 	data := h.basePageData(rl, msg, msg.ForgotTitle, false, csrfToken)
 	data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
 	data.AuthRequestID = queryAuthRequestID(r)
-	h.render(w, http.StatusOK, "forgot_password.html", data)
+	h.render(w, r, http.StatusOK, "forgot_password.html", data)
 }
 
 func (h *Handler) handleForgotPasswordSubmit(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +67,7 @@ func (h *Handler) handleForgotPasswordSubmit(w http.ResponseWriter, r *http.Requ
 	if errors.Is(err, authentity.ErrRateLimited) {
 		data.Error = msg.RateLimited
 		data.PrefillIdentifier = identifier
-		h.render(w, http.StatusTooManyRequests, "forgot_password.html", data)
+		h.render(w, r, http.StatusTooManyRequests, "forgot_password.html", data)
 		return
 	}
 	if err != nil {
@@ -76,7 +76,7 @@ func (h *Handler) handleForgotPasswordSubmit(w http.ResponseWriter, r *http.Requ
 		slog.ErrorContext(r.Context(), "password reset request failed", "realm", rl.Slug, "error", err)
 	}
 	data.Info = msg.ForgotSent
-	h.render(w, http.StatusOK, "forgot_password.html", data)
+	h.render(w, r, http.StatusOK, "forgot_password.html", data)
 }
 
 func (h *Handler) handleResetPasswordPage(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +103,7 @@ func (h *Handler) handleResetPasswordPage(w http.ResponseWriter, r *http.Request
 	data.ResetToken = token
 	data.AuthRequestID = queryAuthRequestID(r)
 	data.PasswordMinLength = effectiveMinPasswordLength(rl)
-	h.render(w, http.StatusOK, "reset_password.html", data)
+	h.render(w, r, http.StatusOK, "reset_password.html", data)
 }
 
 func (h *Handler) handleResetPasswordSubmit(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +151,7 @@ func (h *Handler) handleResetPasswordSubmit(w http.ResponseWriter, r *http.Reque
 	csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
 	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 	data.Success = msg.ResetDone
-	h.render(w, http.StatusOK, "login.html", data)
+	h.render(w, r, http.StatusOK, "login.html", data)
 }
 
 func (h *Handler) renderResetForm(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, msg authweb.Messages, token, authReqID, errText string) {
@@ -161,5 +161,5 @@ func (h *Handler) renderResetForm(w http.ResponseWriter, r *http.Request, rl rea
 	data.AuthRequestID = authReqID
 	data.PasswordMinLength = effectiveMinPasswordLength(rl)
 	data.Error = errText
-	h.render(w, http.StatusBadRequest, "reset_password.html", data)
+	h.render(w, r, http.StatusBadRequest, "reset_password.html", data)
 }

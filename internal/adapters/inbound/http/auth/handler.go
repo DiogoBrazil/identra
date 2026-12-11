@@ -270,7 +270,7 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 
 	authReqID := queryAuthRequestID(r)
 	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
-	h.render(w, http.StatusOK, "login.html", data)
+	h.render(w, r, http.StatusOK, "login.html", data)
 }
 
 func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
@@ -320,7 +320,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 			if h.canSendVerification(rl) && h.issueMFAChallengeCookie(w, r, rl, res.User.ID, mfaPurposeVerifyEmail, authReqID) {
 				data.EmailUnverified = true
 			}
-			h.render(w, http.StatusForbidden, "login.html", data)
+			h.render(w, r, http.StatusForbidden, "login.html", data)
 			return
 		}
 
@@ -331,7 +331,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		} else {
 			data.Error = msg.InvalidCredentials
 		}
-		h.render(w, status, "login.html", data)
+		h.render(w, r, status, "login.html", data)
 		return
 	}
 
@@ -394,7 +394,7 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 	data.Fields = buildSchemaFields(sv.Definition, nil, true)
 	data.PasswordMinLength = effectiveMinPasswordLength(rl)
 	data.AuthRequestID = queryAuthRequestID(r)
-	h.render(w, http.StatusOK, "register.html", data)
+	h.render(w, r, http.StatusOK, "register.html", data)
 }
 
 func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
@@ -431,7 +431,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		data.PasswordMinLength = effectiveMinPasswordLength(rl)
 		data.AuthRequestID = authReqID
 		data.Error = msg.RegistrationGeneric
-		h.render(w, http.StatusBadRequest, "register.html", data)
+		h.render(w, r, http.StatusBadRequest, "register.html", data)
 		return
 	}
 
@@ -458,14 +458,14 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 			// Anti-enumeration: ErrDuplicateAttribute and schema validation return the same generic error.
 			data.Error = msg.RegistrationGeneric
 		}
-		h.render(w, status, "register.html", data)
+		h.render(w, r, status, "register.html", data)
 		return
 	}
 
 	data := h.basePageData(rl, msg, msg.VerifySentTitle, false, "")
 	data.VerifySent = true
 	data.AuthRequestID = authReqID
-	h.render(w, http.StatusOK, "verify_email.html", data)
+	h.render(w, r, http.StatusOK, "verify_email.html", data)
 }
 
 // reverifyChangedEmail clears the verification when the user changed the realm e-mail attribute
@@ -716,7 +716,7 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 		})
 	}
 	data.SessionCount = len(data.Sessions)
-	h.render(w, http.StatusOK, "account.html", data)
+	h.render(w, r, http.StatusOK, "account.html", data)
 }
 
 func (h *Handler) setRealmSessionCookies(w http.ResponseWriter, rl realmentity.Realm, rawSess, rawCSRF string) {
@@ -845,6 +845,9 @@ type pageData struct {
 	VerifySent               bool
 	VerifyNeedsPassword      bool
 	LogoutParams             []hiddenParam
+
+	// realmID scopes the lookup of AuthRequestID when building the page's CSP (not rendered).
+	realmID uuid.UUID
 }
 
 // hiddenParam is a name/value pair carried through a form as a hidden input.
@@ -880,6 +883,7 @@ func (h *Handler) basePageData(rl realmentity.Realm, msg authweb.Messages, title
 	hasTheme := safeHexCSS(rl.Theme.PrimaryColor) != "" || safeHexCSS(rl.Theme.BackgroundColor) != ""
 	hasLogo := rl.Theme.LogoBase64 != "" && rl.Theme.Validate() == nil
 	return pageData{
+		realmID:        rl.ID,
 		Msg:            msg,
 		PageTitle:      title,
 		RealmSlug:      rl.Slug,
@@ -891,8 +895,25 @@ func (h *Handler) basePageData(rl realmentity.Realm, msg authweb.Messages, title
 	}
 }
 
-func (h *Handler) render(w http.ResponseWriter, status int, name string, data pageData) {
-	h.renderWithFormAction(w, status, name, data, "")
+// render renders a page. When the page belongs to an OIDC authorization (data.AuthRequestID), its
+// forms can end in the redirect to the client (e.g. POST /login → /oidc/login →
+// /authorize/callback → redirect_uri), so form-action also allows the origin of that request's
+// redirect_uri. The provider validated it against the client's registration when the request was
+// created; an unknown or expired request adds nothing.
+func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, name string, data pageData) {
+	h.renderWithFormAction(w, status, name, data, h.authRequestOrigin(r, data))
+}
+
+// authRequestOrigin returns the origin of the pending authorization request's redirect_uri, or "".
+func (h *Handler) authRequestOrigin(r *http.Request, data pageData) string {
+	if h.flowStore == nil || data.AuthRequestID == "" || data.realmID == uuid.Nil {
+		return ""
+	}
+	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), data.realmID, data.AuthRequestID)
+	if err != nil {
+		return ""
+	}
+	return redirectOrigin(req.RedirectURI)
 }
 
 // renderWithFormAction renders a page whose form submission may end in a redirect to extraOrigin.
@@ -919,7 +940,7 @@ func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, rl realmen
 	data := h.basePageData(rl, msg, msg.ErrorTitle, false, "")
 	data.PasswordResetAvailable = h.recoveryAvailable(rl)
 	data.Error = errText
-	h.render(w, status, "error.html", data)
+	h.render(w, r, status, "error.html", data)
 }
 
 func (h *Handler) clientIP(r *http.Request) string {

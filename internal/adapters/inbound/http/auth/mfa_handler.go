@@ -251,7 +251,7 @@ func (h *Handler) handleMFAChallengePage(w http.ResponseWriter, r *http.Request)
 	}
 	data := h.basePageData(rl, msg, msg.MFATitle, false, csrfToken)
 	data.AuthRequestID = st.AuthRequestID
-	h.render(w, http.StatusOK, "mfa.html", data)
+	h.render(w, r, http.StatusOK, "mfa.html", data)
 }
 
 func (h *Handler) handleMFAChallengeSubmit(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +305,7 @@ func (h *Handler) handleMFAChallengeSubmit(w http.ResponseWriter, r *http.Reques
 		} else {
 			data.Error = msg.MFAInvalidCode
 		}
-		h.render(w, http.StatusUnauthorized, "mfa.html", data)
+		h.render(w, r, http.StatusUnauthorized, "mfa.html", data)
 		return
 	}
 
@@ -357,7 +357,7 @@ func (h *Handler) handleMFASetupPage(w http.ResponseWriter, r *http.Request) {
 	data.AuthRequestID = st.AuthRequestID
 	data.MFAManualSecret = enroll.Secret
 	data.MFAQRURL = "/realms/" + url.PathEscape(rl.Slug) + "/mfa/setup/qr"
-	h.render(w, http.StatusOK, "mfa_setup.html", data)
+	h.render(w, r, http.StatusOK, "mfa_setup.html", data)
 }
 
 func (h *Handler) handleMFASetupQR(w http.ResponseWriter, r *http.Request) {
@@ -429,7 +429,7 @@ func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
 		data.MFAManualSecret = enroll.Secret
 		data.MFAQRURL = "/realms/" + url.PathEscape(rl.Slug) + "/mfa/setup/qr"
 		data.Error = msg.MFAInvalidCode
-		h.render(w, http.StatusBadRequest, "mfa_setup.html", data)
+		h.render(w, r, http.StatusBadRequest, "mfa_setup.html", data)
 		return
 	}
 
@@ -450,7 +450,7 @@ func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
 	data := h.basePageData(rl, msg, msg.MFARecoveryCodesTitle, false, res.RawCSRFToken)
 	data.FreshRecoveryCodes = codes
 	data.MFAContinueURL = nextURL
-	h.render(w, http.StatusOK, "mfa_setup.html", data)
+	h.render(w, r, http.StatusOK, "mfa_setup.html", data)
 }
 
 // --- Authenticated Account 2FA endpoints (/realms/{slug}/account/mfa/*) ---
