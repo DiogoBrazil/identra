@@ -55,9 +55,7 @@ func GenerateES256Key(cipher outbound.EnvelopeCipher, realmID string) (*keyentit
 	}
 
 	kidBytes := make([]byte, 16)
-	if _, err := rand.Read(kidBytes); err != nil {
-		return nil, fmt.Errorf("generate kid: %w", err)
-	}
+	rand.Read(kidBytes)
 	kid := base64.RawURLEncoding.EncodeToString(kidBytes)
 
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
