@@ -2,6 +2,8 @@
   import { createClient, deleteClient, disableClient, enableClient, getPublishedSchema, getServerInfo, listClients, rotateClientSecret } from '../api';
   import type { AttributeDefinition, Client } from '../types';
   import ClientEditor from './ClientEditor.svelte';
+  import { MANAGEMENT_PERMISSIONS } from '../serviceAccount';
+  import type { ManagementPermission } from '../types';
   import ClientIntegration from './ClientIntegration.svelte';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
@@ -57,6 +59,9 @@
   let redirectURIsText = $state('');
   let scopesText = $state('openid profile email');
   let requireConsent = $state(true);
+  let serviceAccount = $state(false);
+  let saPermissions = $state<ManagementPermission[]>([]);
+  const isServiceAccount = $derived(clientType === 'confidential' && serviceAccount);
 
   const filteredItems = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -130,6 +135,8 @@
     redirectURIsText = '';
     scopesText = 'openid profile email';
     requireConsent = true;
+    serviceAccount = false;
+    saPermissions = [];
     createModal?.open();
   }
 
@@ -179,7 +186,10 @@
         redirect_uris,
         allowed_scopes,
         default_scopes: ['openid'],
-        settings: { require_consent: requireConsent }
+        settings: {
+          require_consent: requireConsent,
+          ...(isServiceAccount ? { service_account: { enabled: true, permissions: saPermissions } } : {})
+        }
       });
       createModal?.close();
       feedback = `Cliente "${res.client.client_id}" cadastrado com sucesso.`;
@@ -397,6 +407,9 @@
                     icon={c.client_type === 'confidential' ? 'lock' : 'globe'}
                     label={c.client_type === 'public' ? 'Público' : 'Confidencial'}
                   />
+                  {#if c.settings?.service_account?.enabled}
+                    <Badge tone="warning" icon="lock" label="Conta de serviço" />
+                  {/if}
                 </div>
               </td>
               <td data-label="Status">
@@ -542,10 +555,13 @@
     <div>
       <label for="client-redirects" class="field-label">URIs de redirecionamento (uma por linha)</label>
       <span class="field-hint">Informe URLs HTTPS completas. Em desenvolvimento local, permite HTTP em localhost ou 127.0.0.1.</span>
+      {#if isServiceAccount}
+        <span class="field-hint">Opcional para conta de serviço que não faz login de usuários.</span>
+      {/if}
       <textarea
         id="client-redirects"
         rows="3"
-        required
+        required={!isServiceAccount}
         placeholder="https://app.example.com/callback"
         bind:value={redirectURIsText}
         class="form-control textarea-field font-mono text-xs"
@@ -567,6 +583,26 @@
       <input type="checkbox" bind:checked={requireConsent} />
       <span>Exigir tela de consentimento do usuário antes de emitir tokens</span>
     </label>
+
+    {#if clientType === 'confidential'}
+      <div class="space-y-2">
+        <label class="check-option">
+          <input type="checkbox" bind:checked={serviceAccount} />
+          <span>Conta de serviço: permitir <code>client_credentials</code> e a API de gerenciamento deste realm</span>
+        </label>
+        {#if serviceAccount}
+          <fieldset class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <legend class="visually-hidden">Permissões da conta de serviço</legend>
+            {#each MANAGEMENT_PERMISSIONS as p}
+              <label class="check-option" title={p.hint}>
+                <input type="checkbox" value={p.value} bind:group={saPermissions} />
+                <span>{p.label} <code class="text-[11px]">{p.value}</code></span>
+              </label>
+            {/each}
+          </fieldset>
+        {/if}
+      </div>
+    {/if}
   </form>
 
   {#snippet footer()}

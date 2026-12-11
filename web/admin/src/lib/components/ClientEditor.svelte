@@ -1,6 +1,7 @@
 <script lang="ts">
   import { updateClient } from '../api';
-  import type { AttributeDefinition, ClaimMapping, Client, TokenDestination } from '../types';
+  import { MANAGEMENT_PERMISSIONS, RESERVED_SCOPE_PREFIX } from '../serviceAccount';
+  import type { AttributeDefinition, ClaimMapping, Client, ManagementPermission, TokenDestination } from '../types';
   import Alert from './ui/Alert.svelte';
   import Icon from './ui/Icon.svelte';
   import Modal from './ui/Modal.svelte';
@@ -53,17 +54,25 @@
   let claimsInIDToken = $state(false);
   let claimsInAccessToken = $state(false);
   let mappings = $state<ClaimMapping[]>([]);
+  let serviceAccountEnabled = $state(false);
+  let permissions = $state<ManagementPermission[]>([]);
 
   const lines = (s: string) => s.split('\n').map((v) => v.trim()).filter(Boolean);
   const words = (s: string) => s.split(/\s+/).map((v) => v.trim()).filter(Boolean);
 
   const claimSources = $derived(attributes.filter((a) => !a.sensitive));
   const scopeList = $derived(words(allowedScopes));
+  const confidential = $derived(editing?.client_type === 'confidential');
+  const serviceAccountOn = $derived(confidential && serviceAccountEnabled);
 
   const errors = $derived.by(() => {
     const errs: string[] = [];
     if (!name.trim()) errs.push('Informe o nome do cliente.');
-    if (lines(redirectURIs).length === 0) errs.push('Informe ao menos uma URI de redirecionamento.');
+    if (lines(redirectURIs).length === 0 && !serviceAccountOn)
+      errs.push('Informe ao menos uma URI de redirecionamento (opcional só para conta de serviço).');
+    if (serviceAccountOn && tokenFormat === 'opaque') errs.push('Conta de serviço exige access token JWT.');
+    for (const s of [...scopeList, ...words(defaultScopes)])
+      if (s.startsWith(RESERVED_SCOPE_PREFIX)) errs.push(`Escopo "${s}" é reservado às permissões da conta de serviço.`);
     if (!Number.isInteger(accessTTL) || accessTTL < 60 || accessTTL > 900) errs.push('Validade do access token: 60 a 900 segundos.');
     if (!Number.isInteger(idTTL) || idTTL < 60 || idTTL > 900) errs.push('Validade do ID token: 60 a 900 segundos.');
     if (!Number.isInteger(refreshTTL) || refreshTTL < 300 || refreshTTL > 2592000) errs.push('Validade do refresh token: 5 minutos a 30 dias.');
@@ -108,6 +117,8 @@
     claimsInIDToken = !!st.standard_claims_in_id_token;
     claimsInAccessToken = !!st.standard_claims_in_access_token;
     // Legacy mappings without destinations were delivered to the ID token and UserInfo.
+    serviceAccountEnabled = !!st.service_account?.enabled;
+    permissions = [...(st.service_account?.permissions ?? [])];
     mappings = (st.claim_mappings ?? []).map((m) => ({
       ...m,
       destinations: m.destinations?.length ? [...m.destinations] : ['id_token', 'userinfo']
@@ -129,6 +140,13 @@
     if (on) set.add(d);
     else set.delete(d);
     m.destinations = DESTINATIONS.map((x) => x.value).filter((x) => set.has(x));
+  }
+
+  function togglePermission(p: ManagementPermission, on: boolean) {
+    const set = new Set(permissions);
+    if (on) set.add(p);
+    else set.delete(p);
+    permissions = MANAGEMENT_PERMISSIONS.map((x) => x.value).filter((x) => set.has(x));
   }
 
   async function submit(e: SubmitEvent) {
@@ -156,7 +174,12 @@
           require_consent: requireConsent,
           standard_claims_in_id_token: claimsInIDToken,
           standard_claims_in_access_token: tokenFormat === 'jwt' && claimsInAccessToken,
-          claim_mappings: mappings.map((m) => ({ ...m, target_claim: m.target_claim.trim() }))
+          claim_mappings: mappings.map((m) => ({ ...m, target_claim: m.target_claim.trim() })),
+          // Keep an existing configuration (even disabled) so its permissions are not lost.
+          service_account:
+            confidential && (serviceAccountEnabled || editing.settings.service_account)
+              ? { enabled: serviceAccountEnabled, permissions }
+              : undefined
         }
       });
       modal?.close();
@@ -351,6 +374,41 @@
         {/each}
       </div>
     </section>
+
+    {#if confidential}
+      <section class="space-y-3.5" aria-labelledby="ec-sa">
+        <h2 id="ec-sa" class="text-sm font-semibold text-[#141619]">Conta de serviço (máquina a máquina)</h2>
+        <p class="text-xs text-[#656b75]">
+          Permite que a aplicação obtenha o próprio token com <code>grant_type=client_credentials</code> (client_id e segredo
+          via HTTP Basic) e chame a API de gerenciamento deste realm em <code>/realms/&lt;realm&gt;/api/v1</code>. As permissões
+          valem só para este realm e são conferidas a cada chamada: retirar uma permissão ou desativar o client tem efeito
+          imediato.
+        </p>
+        <label class="check-option">
+          <input type="checkbox" bind:checked={serviceAccountEnabled} />
+          <span>Habilitar conta de serviço</span>
+        </label>
+        <fieldset class="grid grid-cols-1 sm:grid-cols-2 gap-2" disabled={!serviceAccountEnabled}>
+          <legend class="visually-hidden">Permissões da conta de serviço</legend>
+          {#each MANAGEMENT_PERMISSIONS as p}
+            <label class="choice-card">
+              <input
+                type="checkbox"
+                checked={permissions.includes(p.value)}
+                onchange={(e) => togglePermission(p.value, (e.currentTarget as HTMLInputElement).checked)}
+              />
+              <span>
+                <strong>{p.label}</strong> <code class="text-[11px]">{p.value}</code><br />
+                <span class="text-xs text-[#656b75]">{p.hint}</span>
+              </span>
+            </label>
+          {/each}
+        </fieldset>
+        {#if serviceAccountEnabled && (permissions.includes('identra:users:write') || permissions.includes('identra:clients:write') || permissions.includes('identra:realm:write'))}
+          <Alert tone="warning" message="Permissões de escrita dão a quem tiver o segredo deste client poder administrativo sobre o realm. Guarde o segredo num cofre e conceda só o necessário." />
+        {/if}
+      </section>
+    {/if}
 
     {#if errors.length}
       <ul role="alert" class="text-xs text-[#991b1b] list-disc pl-5 space-y-0.5">
