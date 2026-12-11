@@ -135,6 +135,22 @@ Para ter mais de um usuário na lista, troque `USERNAME_IDENTRA`/`PASSWORD_IDENT
 
 ---
 
+## 3b. Navegador (`api-to-test/web`)
+
+O mesmo teste por interface gráfica: um frontend React + Vite faz o login PKCE pela página do Identra e chama a api-to-test.
+
+1. No client `dr-familia-portal-web`, **adicione** (mantendo a URI do Insomnia):
+   - redirecionamento após login `http://localhost:5173/callback`;
+   - URI após logout `http://localhost:5173/login`;
+   - origem permitida (CORS) `http://localhost:5173`.
+2. No `.env` da api-to-test: `API_CORS_ALLOWED_ORIGINS=http://localhost:5173`.
+3. `make run` e, em outro terminal, `make web-install` (uma vez) e `make web-dev`.
+4. Abra `http://localhost:5173`, clique em **Fazer login com Identra** e use os botões **Criar usuário local** (201, depois 409) e **Listar usuários locais**. **Sair** passa pela confirmação de logout do Identra.
+
+Detalhes e problemas comuns: seção "Testando pelo navegador" do README da api-to-test.
+
+---
+
 ## 4. Casos negativos (opcional)
 
 | Ação | Esperado |
