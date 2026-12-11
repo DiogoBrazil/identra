@@ -5,6 +5,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
 
 func TestRedactMapAndLogger(t *testing.T) {
@@ -18,7 +20,7 @@ func TestRedactMapAndLogger(t *testing.T) {
 		},
 	}
 
-	redacted := RedactMap(raw)
+	redacted := correlation.RedactMap(raw)
 	if redacted["password"] != "[REDACTED]" {
 		t.Fatalf("expected password redacted, got %v", redacted["password"])
 	}
@@ -50,9 +52,9 @@ func TestRedactMapAndLogger(t *testing.T) {
 
 func TestContextIDs(t *testing.T) {
 	ctx := context.Background()
-	ctx = WithRequestID(ctx, "req-1")
-	ctx = WithCorrelationID(ctx, "corr-1")
-	if RequestID(ctx) != "req-1" || CorrelationID(ctx) != "corr-1" {
-		t.Fatalf("unexpected context IDs: req=%q corr=%q", RequestID(ctx), CorrelationID(ctx))
+	ctx = correlation.WithRequestID(ctx, "req-1")
+	ctx = correlation.WithCorrelationID(ctx, "corr-1")
+	if correlation.RequestID(ctx) != "req-1" || correlation.CorrelationID(ctx) != "corr-1" {
+		t.Fatalf("unexpected context IDs: req=%q corr=%q", correlation.RequestID(ctx), correlation.CorrelationID(ctx))
 	}
 }

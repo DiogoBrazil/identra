@@ -1,7 +1,6 @@
 package telemetry
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -41,29 +40,4 @@ func NewLogger(format, level string, out io.Writer) *slog.Logger {
 		return slog.New(slog.NewJSONHandler(out, opts))
 	}
 	return slog.New(slog.NewTextHandler(out, opts))
-}
-
-// WithRequestID stores a request ID in the context.
-func WithRequestID(ctx context.Context, id string) context.Context {
-	return correlation.WithRequestID(ctx, id)
-}
-
-// RequestID retrieves the request ID from context, if present.
-func RequestID(ctx context.Context) string {
-	return correlation.RequestID(ctx)
-}
-
-// WithCorrelationID stores a correlation ID in the context.
-func WithCorrelationID(ctx context.Context, id string) context.Context {
-	return correlation.WithCorrelationID(ctx, id)
-}
-
-// CorrelationID retrieves the correlation ID from context, if present.
-func CorrelationID(ctx context.Context) string {
-	return correlation.CorrelationID(ctx)
-}
-
-// RedactMap returns a deep-sanitized copy of metadata with sensitive keys masked.
-func RedactMap(in map[string]any) map[string]any {
-	return correlation.RedactMap(in)
 }
