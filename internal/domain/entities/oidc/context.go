@@ -45,3 +45,12 @@ func LogoutCookieStateFromContext(ctx context.Context) (*LogoutCookieState, bool
 	st, ok := ctx.Value(logoutStateKey{}).(*LogoutCookieState)
 	return st, ok && st != nil
 }
+
+// ManagementAPIPath is the path, under a realm issuer, of the realm management API.
+const ManagementAPIPath = "/api/v1"
+
+// ManagementAudience is the audience of service account tokens: the management API base URL of
+// the realm. A resource server never lists it, so such a token is useless anywhere else.
+func ManagementAudience(issuer string) string {
+	return issuer + ManagementAPIPath
+}

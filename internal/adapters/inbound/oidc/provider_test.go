@@ -103,7 +103,7 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 		if doc.TokenEndpoint != wantIssuer+"/token" || doc.JwksURI != wantIssuer+"/jwks" {
 			t.Fatalf("unexpected discovery endpoints for %s: token=%q jwks=%q", slug, doc.TokenEndpoint, doc.JwksURI)
 		}
-		if !slices.Equal(doc.GrantTypesSupported, []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken}) ||
+		if !slices.Equal(doc.GrantTypesSupported, []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken, zoidc.GrantTypeClientCredentials}) ||
 			!slices.Equal(doc.ResponseTypesSupported, []string{string(zoidc.ResponseTypeCode)}) || doc.DeviceAuthorizationEndpoint != "" {
 			t.Fatalf("unexpected Discovery grant and response capabilities: %v %v", doc.GrantTypesSupported, doc.ResponseTypesSupported)
 		}

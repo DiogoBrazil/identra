@@ -62,7 +62,20 @@ type MemoryClient struct {
 	PostLogouts   []string
 	AllowedScopes []string
 	LoginPath     string
+	// Permissions, when non-empty, makes the client a service account (client_credentials).
+	Permissions []string
 }
+
+// ServiceAccountPermissions returns the service account permissions, or nil.
+func (c *MemoryClient) ServiceAccountPermissions() []string {
+	if len(c.Permissions) == 0 {
+		return nil
+	}
+	return c.Permissions
+}
+
+// AccessTokenLifetime is the access token validity of the client.
+func (c *MemoryClient) AccessTokenLifetime() time.Duration { return 5 * time.Minute }
 
 func (c *MemoryClient) GetID() string                       { return c.ID }
 func (c *MemoryClient) RedirectURIs() []string              { return c.Redirects }

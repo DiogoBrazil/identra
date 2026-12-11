@@ -1,0 +1,272 @@
+package oidc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/google/uuid"
+	"github.com/zitadel/oidc/v3/pkg/crypto"
+	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
+	"github.com/zitadel/oidc/v3/pkg/op"
+
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
+	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
+)
+
+const (
+	saBaseURL = "https://sso.example.com"
+	saIssuerA = saBaseURL + "/realms/realm-a"
+	saIssuerB = saBaseURL + "/realms/realm-b"
+	saSecret  = "service-account-secret"
+)
+
+type serviceAccountHarness struct {
+	handler  *MultiRealmHandler
+	repo     *fakes.MemoryPoCRepository
+	realmA   uuid.UUID
+	realmB   uuid.UUID
+	keyA     *fakes.ECDSASigningKey
+	verifier *ServiceAccountVerifier
+}
+
+func newServiceAccountHarness(t *testing.T) *serviceAccountHarness {
+	t.Helper()
+	h := &serviceAccountHarness{repo: fakes.NewMemoryPoCRepository(), realmA: uuid.New(), realmB: uuid.New()}
+	h.keyA = generateTestES256Key(t, "kid-a")
+	h.repo.RegisterRealmKey(h.realmA, h.keyA)
+	h.repo.RegisterRealmKey(h.realmB, generateTestES256Key(t, "kid-b"))
+	for _, c := range []*fakes.MemoryClient{
+		{ID: "svc", Permissions: []string{"identra:users:read", "identra:users:write"}},
+		{ID: "web-app", Redirects: []string{"https://app.example.com/cb"}},
+		{ID: "spa", Type: op.ApplicationTypeUserAgent, Auth: zoidc.AuthMethodNone, Redirects: []string{"https://app.example.com/cb"}},
+	} {
+		if c.Auth == "" {
+			c.Type, c.Auth, c.SecretHash = op.ApplicationTypeWeb, zoidc.AuthMethodBasic, fakes.HashClientSecret(saSecret)
+		}
+		c.AllowedScopes = []string{"openid"}
+		h.repo.RegisterClient(h.realmA, c)
+	}
+	h.repo.RegisterClient(h.realmB, &fakes.MemoryClient{
+		ID: "svc", Type: op.ApplicationTypeWeb, Auth: zoidc.AuthMethodBasic, SecretHash: fakes.HashClientSecret(saSecret),
+		Permissions: []string{"identra:users:read"},
+	})
+	var err error
+	h.handler, err = NewMultiRealmHandler(ProviderConfig{
+		PublicBaseURL: saBaseURL,
+		Lookup: memoryRealmLookup{
+			"realm-a": {ID: h.realmA, Slug: "realm-a"},
+			"realm-b": {ID: h.realmB, Slug: "realm-b"},
+		},
+		Repository: h.repo,
+	})
+	if err != nil {
+		t.Fatalf("NewMultiRealmHandler: %v", err)
+	}
+	h.verifier = NewServiceAccountVerifier(h.repo)
+	return h
+}
+
+func (h *serviceAccountHarness) token(t *testing.T, realm string, form url.Values, user, pass string) *httptest.ResponseRecorder {
+	t.Helper()
+	if form == nil {
+		form = url.Values{}
+	}
+	form.Set("grant_type", string(zoidc.GrantTypeClientCredentials))
+	req := httptest.NewRequest(http.MethodPost, saBaseURL+"/realms/"+realm+"/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if user != "" {
+		req.SetBasicAuth(user, pass)
+	}
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func realmCtx(id uuid.UUID, slug string) context.Context {
+	return oidcentity.WithRealmContext(context.Background(), oidcentity.RealmContext{ID: id, Slug: slug, Issuer: saBaseURL + "/realms/" + slug})
+}
+
+func decodeTokenResponse(t *testing.T, rec *httptest.ResponseRecorder) zoidc.AccessTokenResponse {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("token endpoint returned %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp zoidc.AccessTokenResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode token response: %v", err)
+	}
+	return resp
+}
+
+func TestClientCredentialsIssuesManagementToken(t *testing.T) {
+	h := newServiceAccountHarness(t)
+	resp := decodeTokenResponse(t, h.token(t, "realm-a", nil, "svc", saSecret))
+	if resp.RefreshToken != "" || resp.IDToken != "" || !strings.EqualFold(resp.TokenType, "bearer") || resp.ExpiresIn == 0 {
+		t.Fatalf("unexpected token response: %+v", resp)
+	}
+
+	jws, err := jose.ParseSignedCompact(resp.AccessToken, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatalf("parse access token: %v", err)
+	}
+	if typ := jws.Signatures[0].Protected.ExtraHeaders[jose.HeaderType]; typ != accessTokenJWTType {
+		t.Fatalf("typ = %v, want %s", typ, accessTokenJWTType)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(jws.UnsafePayloadWithoutVerification(), &claims); err != nil {
+		t.Fatal(err)
+	}
+	if claims["sub"] != "svc" || claims["client_id"] != "svc" || claims["iss"] != saIssuerA {
+		t.Fatalf("unexpected subject/client/issuer claims: %v", claims)
+	}
+	if aud, _ := claims["aud"].([]any); len(aud) != 1 || aud[0] != saIssuerA+"/api/v1" {
+		t.Fatalf("aud = %v, want only the management API", claims["aud"])
+	}
+	if claims["scope"] != "identra:users:read identra:users:write" {
+		t.Fatalf("scope = %v", claims["scope"])
+	}
+
+	tok, err := h.verifier.Verify(realmCtx(h.realmA, "realm-a"), resp.AccessToken)
+	if err != nil {
+		t.Fatalf("verify issued token: %v", err)
+	}
+	if tok.ClientID != "svc" || !slices.Equal(tok.Scopes, []string{"identra:users:read", "identra:users:write"}) {
+		t.Fatalf("verified token = %+v", tok)
+	}
+	// The same token is worthless for another realm's management API.
+	if _, err := h.verifier.Verify(realmCtx(h.realmB, "realm-b"), resp.AccessToken); !errors.Is(err, ErrInvalidServiceAccountToken) {
+		t.Fatalf("token of realm-a accepted by realm-b: %v", err)
+	}
+}
+
+func TestClientCredentialsScopeSelection(t *testing.T) {
+	h := newServiceAccountHarness(t)
+	resp := decodeTokenResponse(t, h.token(t, "realm-a", url.Values{"scope": {"identra:users:read"}}, "svc", saSecret))
+	tok, err := h.verifier.Verify(realmCtx(h.realmA, "realm-a"), resp.AccessToken)
+	if err != nil || !slices.Equal(tok.Scopes, []string{"identra:users:read"}) {
+		t.Fatalf("requested subset: scopes=%v err=%v", tok.Scopes, err)
+	}
+
+	rec := h.token(t, "realm-a", url.Values{"scope": {"identra:clients:write"}}, "svc", saSecret)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_scope") {
+		t.Fatalf("ungranted scope: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestClientCredentialsRejections(t *testing.T) {
+	h := newServiceAccountHarness(t)
+	cases := []struct {
+		name       string
+		form       url.Values
+		user, pass string
+		wantError  string
+	}{
+		{"wrong secret", nil, "svc", "nope", "invalid_client"},
+		{"unknown client", nil, "ghost", saSecret, "invalid_client"},
+		{"no basic auth", url.Values{"client_id": {"svc"}, "client_secret": {saSecret}}, "", "", "invalid_client"},
+		{"secret also in body", url.Values{"client_secret": {saSecret}}, "svc", saSecret, "invalid_client"},
+		{"public client", nil, "spa", "", "invalid_client"},
+		{"client without service account", nil, "web-app", saSecret, "unauthorized_client"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := h.token(t, "realm-a", tc.form, tc.user, tc.pass)
+			if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), tc.wantError) {
+				t.Fatalf("got %d %s, want %s", rec.Code, rec.Body.String(), tc.wantError)
+			}
+		})
+	}
+}
+
+// signTestJWT signs claims with key, with the given JWS typ.
+func signTestJWT(t *testing.T, key *fakes.ECDSASigningKey, typ string, claims any) string {
+	t.Helper()
+	opts := (&jose.SignerOptions{}).WithType(jose.ContentType(typ))
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: &jose.JSONWebKey{Key: key.PrivKey, KeyID: key.KeyID}}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := crypto.Sign(claims, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestServiceAccountVerifierRejections(t *testing.T) {
+	h := newServiceAccountHarness(t)
+	ctx := realmCtx(h.realmA, "realm-a")
+	now := time.Now()
+	valid := func() map[string]any {
+		return map[string]any{
+			"iss": saIssuerA, "sub": "svc", "client_id": "svc", "aud": []string{saIssuerA + "/api/v1"},
+			"exp": now.Add(time.Minute).Unix(), "iat": now.Unix(), "nbf": now.Unix(), "jti": uuid.NewString(),
+			"scope": "identra:users:read",
+		}
+	}
+	with := func(k string, v any) map[string]any { c := valid(); c[k] = v; return c }
+	otherKey := generateTestES256Key(t, "kid-a") // same kid, different key: forged signature
+
+	if _, err := h.verifier.Verify(ctx, signTestJWT(t, h.keyA, accessTokenJWTType, valid())); err != nil {
+		t.Fatalf("valid token rejected: %v", err)
+	}
+	cases := map[string]string{
+		"user token (sub is not the client)": signTestJWT(t, h.keyA, accessTokenJWTType, with("sub", uuid.NewString())),
+		"resource server audience":           signTestJWT(t, h.keyA, accessTokenJWTType, with("aud", []string{"orders-api"})),
+		"other issuer":                       signTestJWT(t, h.keyA, accessTokenJWTType, with("iss", saIssuerB)),
+		"expired":                            signTestJWT(t, h.keyA, accessTokenJWTType, with("exp", now.Add(-time.Minute).Unix())),
+		"not yet valid":                      signTestJWT(t, h.keyA, accessTokenJWTType, with("nbf", now.Add(time.Hour).Unix())),
+		"ID token type":                      signTestJWT(t, h.keyA, "JWT", valid()),
+		"forged signature":                   signTestJWT(t, otherKey, accessTokenJWTType, valid()),
+		"malformed":                          "not.a.jwt",
+		"empty":                              "",
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := h.verifier.Verify(ctx, raw); !errors.Is(err, ErrInvalidServiceAccountToken) {
+				t.Fatalf("accepted or wrong error: %v", err)
+			}
+		})
+	}
+}
+
+func TestManagementPathsReachManagementHandler(t *testing.T) {
+	repo := fakes.NewMemoryPoCRepository()
+	realmID := uuid.New()
+	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid"))
+	var gotPath string
+	var gotRealm oidcentity.RealmContext
+	handler, err := NewMultiRealmHandler(ProviderConfig{
+		PublicBaseURL: saBaseURL,
+		Lookup:        memoryRealmLookup{"realm-a": {ID: realmID, Slug: "realm-a"}},
+		Repository:    repo,
+		Management: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotRealm, _ = oidcentity.RealmFromContext(r.Context())
+			w.WriteHeader(http.StatusTeapot)
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, saBaseURL+"/realms/realm-a/api/v1/users", nil))
+	if rec.Code != http.StatusTeapot || gotPath != "/api/v1/users" || gotRealm.ID != realmID || gotRealm.Issuer != saIssuerA {
+		t.Fatalf("management routing: code=%d path=%q realm=%+v", rec.Code, gotPath, gotRealm)
+	}
+	// Other paths still reach the OIDC provider.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, saBaseURL+"/realms/realm-a/api/v10", nil))
+	if rec.Code == http.StatusTeapot {
+		t.Fatal("/api/v10 must not reach the management API")
+	}
+}

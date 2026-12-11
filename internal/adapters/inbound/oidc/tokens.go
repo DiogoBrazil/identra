@@ -5,9 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
-	"github.com/zitadel/oidc/v3/pkg/crypto"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 )
@@ -105,18 +103,7 @@ func signAccessTokenJWT(ctx context.Context, issuer string, request op.TokenRequ
 		return "", err
 	}
 	claims.Claims = private
-	key, err := storage.SigningKey(ctx)
-	if err != nil {
-		return "", err
-	}
-	signer, err := jose.NewSigner(jose.SigningKey{
-		Algorithm: key.SignatureAlgorithm(),
-		Key:       &jose.JSONWebKey{Key: key.Key(), KeyID: key.ID()},
-	}, (&jose.SignerOptions{}).WithType(accessTokenJWTType))
-	if err != nil {
-		return "", op.ErrSignerCreationFailed
-	}
-	return crypto.Sign(claims, signer)
+	return signTypedJWT(ctx, storage, claims)
 }
 
 // clientOnlyAudience presents request to op.CreateIDToken with aud reduced to the client_id. The

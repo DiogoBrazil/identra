@@ -27,6 +27,7 @@ type MultiRealmHandler struct {
 	publicBaseURL string
 	lookup        outbound.RealmLookup
 	provider      *op.Provider
+	management    http.Handler
 }
 
 // ProviderConfig holds initialization parameters for MultiRealmHandler.
@@ -44,6 +45,9 @@ type ProviderConfig struct {
 	EndpointLimiter outbound.AuthRateLimiter
 	// TrustedProxies are the proxies whose X-Forwarded-For names the client IP.
 	TrustedProxies []netip.Prefix
+	// Management, when set, serves the realm management API under /realms/{slug}/api/v1/,
+	// with the resolved realm in the request context.
+	Management http.Handler
 }
 
 // rateLimitedEndpoints are the paths the EndpointLimiter applies to.
@@ -113,13 +117,13 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 
 	grantStore, hasGrants := cfg.Repository.(TransactionalGrantStore)
 	transactional := hasGrants && cfg.Tx != nil
-	var codeExchange, refreshExchange http.Handler
+	var codeExchange, refreshExchange, clientCredentials http.Handler
 	var provider *op.Provider
 	opts = append(opts, op.WithHttpInterceptors(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.Method == http.MethodGet && req.URL.Path == zoidc.DiscoveryEndpoint {
 				metadata := op.CreateDiscoveryConfig(req.Context(), provider, storage)
-				metadata.GrantTypesSupported = []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken}
+				metadata.GrantTypesSupported = []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken, zoidc.GrantTypeClientCredentials}
 				metadata.ResponseTypesSupported = []string{string(zoidc.ResponseTypeCode)}
 				metadata.DeviceAuthorizationEndpoint = ""
 				op.Discover(w, metadata)
@@ -163,6 +167,9 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 						refreshExchange.ServeHTTP(w, req)
 						return
 					}
+				case zoidc.GrantTypeClientCredentials:
+					clientCredentials.ServeHTTP(w, req)
+					return
 				case "":
 				default:
 					op.RequestError(w, req, zoidc.ErrUnsupportedGrantType(), nil)
@@ -191,6 +198,7 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create zitadel oidc provider: %w", err)
 	}
+	clientCredentials = clientCredentialsHandler(provider)
 	if transactional {
 		codeExchange = codeExchangeHandler(provider, grantStore, cfg.Tx)
 		refreshExchange = refreshExchangeHandler(provider, grantStore, cfg.Tx)
@@ -200,6 +208,7 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 		publicBaseURL: baseURL,
 		lookup:        cfg.Lookup,
 		provider:      provider,
+		management:    cfg.Management,
 	}, nil
 }
 
@@ -234,7 +243,16 @@ func (h *MultiRealmHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r2.URL.RawPath != "" {
 		r2.URL.RawPath = rest
 	}
+	if h.management != nil && isManagementPath(rest) {
+		h.management.ServeHTTP(w, r2)
+		return
+	}
 	h.provider.ServeHTTP(w, r2)
+}
+
+// isManagementPath reports whether rest, the path below /realms/{slug}, belongs to the management API.
+func isManagementPath(rest string) bool {
+	return rest == oidcentity.ManagementAPIPath || strings.HasPrefix(rest, oidcentity.ManagementAPIPath+"/")
 }
 
 func splitRealmPath(path string) (slug, rest string, ok bool) {

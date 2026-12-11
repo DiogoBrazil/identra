@@ -1198,10 +1198,31 @@ func (a *ClientAdapter) ResponseTypes() []zoidc.ResponseType {
 	return []zoidc.ResponseType{zoidc.ResponseTypeCode}
 }
 func (a *ClientAdapter) GrantTypes() []zoidc.GrantType {
-	if !a.c.Settings.RefreshTokensAllowed() {
-		return []zoidc.GrantType{zoidc.GrantTypeCode}
+	grants := []zoidc.GrantType{zoidc.GrantTypeCode}
+	if a.c.Settings.RefreshTokensAllowed() {
+		grants = append(grants, zoidc.GrantTypeRefreshToken)
 	}
-	return []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken}
+	if a.ServiceAccountPermissions() != nil {
+		grants = append(grants, zoidc.GrantTypeClientCredentials)
+	}
+	return grants
+}
+
+// ServiceAccountPermissions returns the management permissions of a confidential client whose
+// service account is enabled, or nil.
+func (a *ClientAdapter) ServiceAccountPermissions() []string {
+	if a.c.ClientType != cliententity.TypeConfidential || len(a.c.Settings.GrantedPermissions()) == 0 {
+		return nil
+	}
+	return slices.Clone(a.c.Settings.GrantedPermissions())
+}
+
+// AccessTokenLifetime is the client's configured access token validity.
+func (a *ClientAdapter) AccessTokenLifetime() time.Duration {
+	if a.c.Settings.AccessTokenTTLSeconds > 0 {
+		return time.Duration(a.c.Settings.AccessTokenTTLSeconds) * time.Second
+	}
+	return 5 * time.Minute
 }
 func (a *ClientAdapter) LoginURL(id string) string {
 	return "/realms/" + a.realmSlug + "/oidc/login?authRequestID=" + id
