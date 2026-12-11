@@ -207,8 +207,8 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 				prompt, max_age, expires_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		`, reqID, realmID, c.ID, c.ClientID, req.RedirectURI, req.State, req.Nonce,
-			req.CodeChallenge, string(req.CodeChallengeMethod), nonNilTextSlice(req.Scopes),
-			string(req.ResponseType), string(req.ResponseMode), nonNilTextSlice(req.Prompt),
+			req.CodeChallenge, string(req.CodeChallengeMethod), nonNilSlice(req.Scopes),
+			string(req.ResponseType), string(req.ResponseMode), nonNilSlice(req.Prompt),
 			maxAge, expiresAt)
 		return err
 	})
@@ -344,13 +344,13 @@ func (r *OIDCRepository) CreateAccessToken(ctx context.Context, realmID uuid.UUI
 	}
 	var clientRefID uuid.UUID
 	var userSessionID *uuid.UUID
-	ttl := 5 * time.Minute
+	ttl := cliententity.DefaultSettings().AccessTokenTTL()
 
 	if pgReq, ok := req.(*pgAuthRequest); ok {
 		clientRefID = pgReq.clientRefID
 		userSessionID = pgReq.userSessionID
-		if c, err := r.clients.GetByID(ctx, realmID, clientRefID); err == nil && c.Settings.AccessTokenTTLSeconds > 0 {
-			ttl = time.Duration(c.Settings.AccessTokenTTLSeconds) * time.Second
+		if c, err := r.clients.GetByID(ctx, realmID, clientRefID); err == nil {
+			ttl = c.Settings.AccessTokenTTL()
 		}
 	}
 
@@ -361,7 +361,7 @@ func (r *OIDCRepository) CreateAccessToken(ctx context.Context, realmID uuid.UUI
 		_, err := tx.Exec(ctx, `
 			INSERT INTO issued_access_tokens (id, realm_id, user_id, client_ref_id, user_session_id, scopes, audiences, expires_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`, tokenID, realmID, userID, clientRefID, userSessionID, nonNilTextSlice(req.GetScopes()), nonNilTextSlice(req.GetAudience()), exp)
+		`, tokenID, realmID, userID, clientRefID, userSessionID, nonNilSlice(req.GetScopes()), nonNilSlice(req.GetAudience()), exp)
 		return err
 	})
 	if err != nil {
@@ -444,20 +444,10 @@ func (r *OIDCRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UU
 		return "", "", time.Time{}, zoidc.ErrInvalidClient()
 	}
 
-	accessTTL := 5 * time.Minute
-	if c.Settings.AccessTokenTTLSeconds > 0 {
-		accessTTL = time.Duration(c.Settings.AccessTokenTTLSeconds) * time.Second
-	}
-	refreshTTL := 7 * 24 * time.Hour
-	if c.Settings.RefreshTokenTTLSeconds > 0 {
-		refreshTTL = time.Duration(c.Settings.RefreshTokenTTLSeconds) * time.Second
-	}
+	accessTTL := c.Settings.AccessTokenTTL()
+	refreshTTL := c.Settings.RefreshTokenTTL()
 
-	rawNewRefresh, err := generateRandomOpaque(32)
-	if err != nil {
-		return "", "", time.Time{}, err
-	}
-	rawNewRefresh = "identra_rt_" + rawNewRefresh
+	rawNewRefresh := "identra_rt_" + generateRandomOpaque(32)
 	newRefreshHash := sha256Bytes(rawNewRefresh)
 
 	accessTokenID := uuid.NewV7()
@@ -470,7 +460,7 @@ func (r *OIDCRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UU
 			familyID = uuid.NewV7()
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO refresh_token_families (realm_id, id, user_id, user_session_id, client_ref_id, audiences)
-				VALUES ($1,$2,$3,$4,$5,$6)`, realmID, familyID, userID, userSessionID, clientRefID, nonNilTextSlice(req.GetAudience())); err != nil {
+				VALUES ($1,$2,$3,$4,$5,$6)`, realmID, familyID, userID, userSessionID, clientRefID, nonNilSlice(req.GetAudience())); err != nil {
 				return fmt.Errorf("insert refresh token family: %w", err)
 			}
 		} else {
@@ -514,14 +504,14 @@ func (r *OIDCRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UU
 				token_hash, scopes, amr, auth_time, expires_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		`, realmID, familyID, userID, clientRefID, userSessionID,
-			newRefreshHash, nonNilTextSlice(req.GetScopes()), nonNilTextSlice(amr), authTime, refreshExp); err != nil {
+			newRefreshHash, nonNilSlice(req.GetScopes()), nonNilSlice(amr), authTime, refreshExp); err != nil {
 			return fmt.Errorf("insert refresh token: %w", err)
 		}
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO issued_access_tokens (id, realm_id, user_id, client_ref_id, user_session_id, scopes, audiences, expires_at, refresh_family_id)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		`, accessTokenID, realmID, userID, clientRefID, userSessionID, nonNilTextSlice(req.GetScopes()), nonNilTextSlice(req.GetAudience()), accessExp, familyID); err != nil {
+		`, accessTokenID, realmID, userID, clientRefID, userSessionID, nonNilSlice(req.GetScopes()), nonNilSlice(req.GetAudience()), accessExp, familyID); err != nil {
 			return fmt.Errorf("insert access token: %w", err)
 		}
 		return nil
@@ -662,7 +652,7 @@ func (r *OIDCRepository) RevokeToken(ctx context.Context, realmID uuid.UUID, tok
 		return r.recordAuditTx(ctx, tx, auditentity.Event{
 			RealmID:      &realmID,
 			EventType:    "oidc.token.revoked",
-			ActorType:    "client",
+			ActorType:    auditentity.ActorClient,
 			ActorID:      actorPtr,
 			ResourceType: "token",
 			ResourceID:   clientID,
@@ -764,12 +754,14 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 	var targets []authentity.LogoutTarget
 	cookieOwner := uuid.Nil()
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		sessionsByUser := make(map[uuid.UUID][]uuid.UUID)
+		// At most one user is logged out: the hinted user, or the cookie owner when there is no hint.
+		var userID uuid.UUID
+		var sessionIDs []uuid.UUID
 		if hintSID != uuid.Nil() && hintUser != uuid.Nil() {
 			var owner uuid.UUID
 			err := tx.QueryRow(ctx, `SELECT user_id FROM user_sessions WHERE realm_id = $1 AND id = $2`, realmID, hintSID).Scan(&owner)
 			if err == nil && owner == hintUser {
-				sessionsByUser[owner] = append(sessionsByUser[owner], hintSID)
+				userID, sessionIDs = owner, []uuid.UUID{hintSID}
 			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -788,36 +780,31 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 			case hintUser == uuid.Nil() || cookieOwner == hintUser:
 				// Without a hint the browser session is the one being logged out. With a hint, the
 				// browser session is ended only when it belongs to the same user.
-				if !slices.Contains(sessionsByUser[cookieOwner], sid) {
-					sessionsByUser[cookieOwner] = append(sessionsByUser[cookieOwner], sid)
+				userID = cookieOwner
+				if !slices.Contains(sessionIDs, sid) {
+					sessionIDs = append(sessionIDs, sid)
 				}
 			}
 		}
-
-		for userID, sessionIDs := range sessionsByUser {
-			revoked, t, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{UserID: userID, SessionIDs: sessionIDs})
-			if err != nil {
-				return err
-			}
-			if len(revoked) == 0 {
-				continue
-			}
-			targets = append(targets, t...)
-			actor := userID
-			if err := r.recordAuditTx(ctx, tx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "oidc.session.terminated",
-				ActorType:    "user",
-				ActorID:      &actor,
-				ResourceType: "user_session",
-				ResourceID:   revoked[0].String(),
-				Outcome:      auditentity.OutcomeSuccess,
-				Metadata:     map[string]any{"client_id": req.ClientID, "sessions": len(revoked)},
-			}); err != nil {
-				return err
-			}
+		if len(sessionIDs) == 0 {
+			return nil
 		}
-		return nil
+
+		revoked, t, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{UserID: userID, SessionIDs: sessionIDs})
+		if err != nil || len(revoked) == 0 {
+			return err
+		}
+		targets = t
+		return r.recordAuditTx(ctx, tx, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "oidc.session.terminated",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &userID,
+			ResourceType: "user_session",
+			ResourceID:   revoked[0].String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"client_id": req.ClientID, "sessions": len(revoked)},
+		})
 	})
 	if err != nil {
 		return "", err
@@ -890,7 +877,7 @@ func (r *OIDCRepository) revokeFamilyTx(ctx context.Context, tx pgx.Tx, realmID,
 	return r.recordAuditTx(ctx, tx, auditentity.Event{
 		RealmID:      &realmID,
 		EventType:    eventType,
-		ActorType:    "client",
+		ActorType:    auditentity.ActorClient,
 		ActorID:      actorID,
 		ResourceType: "refresh_token_family",
 		ResourceID:   familyID.String(),
@@ -1207,10 +1194,7 @@ func (a *ClientAdapter) ServiceAccountPermissions() []string {
 
 // AccessTokenLifetime is the client's configured access token validity.
 func (a *ClientAdapter) AccessTokenLifetime() time.Duration {
-	if a.c.Settings.AccessTokenTTLSeconds > 0 {
-		return time.Duration(a.c.Settings.AccessTokenTTLSeconds) * time.Second
-	}
-	return 5 * time.Minute
+	return a.c.Settings.AccessTokenTTL()
 }
 func (a *ClientAdapter) LoginURL(id string) string {
 	return "/realms/" + a.realmSlug + "/oidc/login?authRequestID=" + id
@@ -1222,10 +1206,7 @@ func (a *ClientAdapter) AccessTokenType() op.AccessTokenType {
 	return op.AccessTokenTypeJWT
 }
 func (a *ClientAdapter) IDTokenLifetime() time.Duration {
-	if a.c.Settings.IDTokenTTLSeconds > 0 {
-		return time.Duration(a.c.Settings.IDTokenTTLSeconds) * time.Second
-	}
-	return 5 * time.Minute
+	return a.c.Settings.IDTokenTTL()
 }
 func (a *ClientAdapter) DevMode() bool { return false }
 func (a *ClientAdapter) RestrictAdditionalIdTokenScopes() func([]string) []string {
@@ -1311,17 +1292,8 @@ func sha256Bytes(raw string) []byte {
 	return sum[:]
 }
 
-func generateRandomOpaque(bytesLen int) (string, error) {
+func generateRandomOpaque(bytesLen int) string {
 	b := make([]byte, bytesLen)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-func nonNilTextSlice(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
 }

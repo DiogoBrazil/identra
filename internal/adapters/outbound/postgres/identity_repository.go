@@ -8,7 +8,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -465,8 +464,7 @@ func insertUniqueEntries(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UU
 			VALUES ($1, $2, $3, $4, $5)
 		`, realmID, userID, entry.AttributeID, entry.NormalizedValue, entry.IsLoginIdentifier)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if isUniqueViolation(err) {
 				return identityentity.ErrDuplicateAttribute
 			}
 			return fmt.Errorf("insert unique attribute: %w", err)

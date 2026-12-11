@@ -8,7 +8,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -53,8 +52,7 @@ func (r *RealmRepository) CreateWithKey(ctx context.Context, realm realmentity.R
 			&rawSettings, &rawTheme, &created.Version, &created.CreatedAt, &created.UpdatedAt,
 		)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if isUniqueViolation(err) {
 				return realmentity.ErrRealmConflict
 			}
 			return fmt.Errorf("insert realm: %w", err)

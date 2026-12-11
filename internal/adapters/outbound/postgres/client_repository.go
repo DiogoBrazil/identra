@@ -9,7 +9,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -58,8 +57,7 @@ func (r *ClientRepository) Create(ctx context.Context, c cliententity.Client, in
 			&created.BackChannelLogoutURI, &rawSettings, &created.Version, &created.CreatedAt, &created.UpdatedAt,
 		)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if isUniqueViolation(err) {
 				return cliententity.ErrClientConflict
 			}
 			return fmt.Errorf("insert client: %w", err)
