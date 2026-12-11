@@ -1216,13 +1216,10 @@ func (a *ClientAdapter) GrantTypes() []zoidc.GrantType {
 	return grants
 }
 
-// ServiceAccountPermissions returns the management permissions of a confidential client whose
-// service account is enabled, or nil.
+// ServiceAccountPermissions returns the management permissions of the client's service account, or
+// nil when it is not one. The token endpoint issues no token for an empty list.
 func (a *ClientAdapter) ServiceAccountPermissions() []string {
-	if a.c.ClientType != cliententity.TypeConfidential || len(a.c.Settings.GrantedPermissions()) == 0 {
-		return nil
-	}
-	return slices.Clone(a.c.Settings.GrantedPermissions())
+	return slices.Clone(a.c.ServiceAccountPermissions())
 }
 
 // AccessTokenLifetime is the client's configured access token validity.

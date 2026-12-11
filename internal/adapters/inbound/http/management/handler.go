@@ -23,7 +23,6 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
-	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
 
@@ -117,7 +116,7 @@ func (h *Handler) requirePermission(permission string, next principalHandler) ht
 			return
 		}
 		client, err := h.deps.Clients.GetByClientID(r.Context(), rc.ID, tok.ClientID)
-		if err != nil || client.Status != cliententity.StatusActive || client.ClientType != cliententity.TypeConfidential || !client.Settings.ServiceAccountEnabled() {
+		if err != nil || !client.IsServiceAccount() {
 			writeUnauthorized(w, r, "invalid_token", "The client is no longer authorized")
 			return
 		}

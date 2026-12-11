@@ -322,6 +322,21 @@ type Client struct {
 	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
+// IsServiceAccount reports whether the client may act through the management API: active,
+// confidential and with its service account enabled. An enabled account may hold no permission.
+func (c Client) IsServiceAccount() bool {
+	return c.Status == StatusActive && c.ClientType == TypeConfidential && c.Settings.ServiceAccountEnabled()
+}
+
+// ServiceAccountPermissions returns the management permissions of a service account, or nil when
+// the client is not one.
+func (c Client) ServiceAccountPermissions() []string {
+	if !c.IsServiceAccount() {
+		return nil
+	}
+	return c.Settings.GrantedPermissions()
+}
+
 // ClientSecret represents a hashed secret belonging to a confidential client.
 type ClientSecret struct {
 	ID          uuid.UUID
