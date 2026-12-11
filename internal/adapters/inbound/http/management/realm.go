@@ -1,11 +1,11 @@
 package management
 
 import (
-	"errors"
 	"net/http"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
+
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
-	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
@@ -22,11 +22,11 @@ func (h *Handler) registerRealmRoutes() {
 func (h *Handler) getRealm(w http.ResponseWriter, r *http.Request, p Principal) {
 	rl, err := h.deps.Realms.GetByID(r.Context(), p.RealmID)
 	if err != nil {
-		writeRealmError(w, r, err)
+		httpapi.WriteRealmUpdateError(w, r, err)
 		return
 	}
-	w.Header().Set("ETag", formatVersionETag(rl.Version))
-	writeJSON(w, http.StatusOK, rl)
+	w.Header().Set("ETag", httpapi.VersionETag(rl.Version))
+	httpapi.WriteJSON(w, http.StatusOK, rl)
 }
 
 type updateRealmRequest struct {
@@ -38,24 +38,14 @@ type updateRealmRequest struct {
 
 func (h *Handler) updateRealm(w http.ResponseWriter, r *http.Request, p Principal) {
 	var req updateRealmRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), req.Version)
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), req.Version)
 	if !ok {
-		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header or version field is required")
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header or version field is required")
 		return
-	}
-	if req.Settings != nil {
-		if err := req.Settings.Validate(); err != nil {
-			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
-			return
-		}
-		if err := realmusecase.ValidateClaimSettings(r.Context(), h.deps.Identity, p.RealmID, *req.Settings); err != nil {
-			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
-			return
-		}
 	}
 	updated, err := h.deps.Realms.Update(r.Context(), auditentity.ActorClient, &p.ClientRefID, outbound.RealmUpdateParams{
 		ID:              p.RealmID,
@@ -65,20 +55,9 @@ func (h *Handler) updateRealm(w http.ResponseWriter, r *http.Request, p Principa
 		Theme:           req.Theme,
 	})
 	if err != nil {
-		writeRealmError(w, r, err)
+		httpapi.WriteRealmUpdateError(w, r, err)
 		return
 	}
-	w.Header().Set("ETag", formatVersionETag(updated.Version))
-	writeJSON(w, http.StatusOK, updated)
-}
-
-func writeRealmError(w http.ResponseWriter, r *http.Request, err error) {
-	switch {
-	case errors.Is(err, realmentity.ErrRealmNotFound):
-		writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
-	case errors.Is(err, realmentity.ErrRealmConflict):
-		writeProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
-	default:
-		writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
-	}
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, updated)
 }

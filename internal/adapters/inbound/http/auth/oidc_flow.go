@@ -86,7 +86,7 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleConsentPage(w http.ResponseWriter, r *http.Request) {
-	rl, sess, _, ok := h.requireUserSession(w, r)
+	rl, _, _, ok := h.requireUserSession(w, r)
 	if !ok {
 		return
 	}
@@ -108,15 +108,15 @@ func (h *Handler) handleConsentPage(w http.ResponseWriter, r *http.Request) {
 	if csrfCookie != nil {
 		csrfToken = csrfCookie.Value
 	} else {
-		csrfToken, _ = h.ensureCSRFCookie(w, r, rl.Slug)
+		csrfToken = h.ensureCSRFCookie(w, r, rl.Slug)
 	}
-	_ = sess
 
 	data := h.basePageData(rl, msg, msg.ConsentTitle, false, csrfToken)
 	data.AuthRequestID = req.ID
 	data.ConsentClientName = req.ClientName
 	data.ConsentScopes = req.Scopes
-	h.render(w, r, http.StatusOK, "consent.html", data)
+	// The request is already loaded: skip render's second lookup of its redirect origin.
+	h.renderWithFormAction(w, http.StatusOK, "consent.html", data, redirectOrigin(req.RedirectURI))
 }
 
 func (h *Handler) handleConsentSubmit(w http.ResponseWriter, r *http.Request) {

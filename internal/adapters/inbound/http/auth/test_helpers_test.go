@@ -14,6 +14,8 @@ import (
 	"time"
 	"uuid"
 
+	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
+
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
@@ -324,6 +326,32 @@ func (e *testEnv) UpdateUserProfile(_ context.Context, realmID uuid.UUID, _ stri
 	return u, nil
 }
 
+func (e *testEnv) UpdateUser(ctx context.Context, rl realmentity.Realm, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, upd inbound.UserUpdate) (inbound.UserUpdateResult, error) {
+	before, err := e.GetUser(ctx, rl.ID, userID)
+	if err != nil {
+		return inbound.UserUpdateResult{}, err
+	}
+	after := before
+	if len(upd.Attributes) > 0 || upd.EmailVerified == nil {
+		if after, err = e.UpdateUserProfile(ctx, rl.ID, actorType, actorID, userID, expectedVersion, upd.Attributes, upd.SelfEdit); err != nil {
+			return inbound.UserUpdateResult{}, err
+		}
+	} else if before.Version != expectedVersion {
+		return inbound.UserUpdateResult{}, identityentity.ErrUserConflict
+	}
+	changed := identityusecase.EmailChanged(before, after, rl.Settings.RecoveryEmailAttribute)
+	verified := before.EmailVerified() && !changed
+	if upd.EmailVerified != nil {
+		verified = *upd.EmailVerified
+	}
+	if verified != after.EmailVerified() {
+		if after, err = e.SetEmailVerified(ctx, rl.ID, actorType, actorID, userID, verified); err != nil {
+			return inbound.UserUpdateResult{}, err
+		}
+	}
+	return inbound.UserUpdateResult{User: after, VerificationNeeded: changed && !verified}, nil
+}
+
 func (e *testEnv) SetEmailVerified(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, userID uuid.UUID, verified bool) (identityentity.User, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -470,7 +498,7 @@ func (e *testEnv) ChangePassword(_ context.Context, rl realmentity.Realm, sess a
 	if e.passwords[sess.UserID] != currentPassword {
 		return authentity.ErrInvalidCredentials
 	}
-	if len(newPassword) < effectiveMinPasswordLength(rl) {
+	if len(newPassword) < rl.Settings.EffectivePasswordMinLength() {
 		return authentity.ErrWeakPassword
 	}
 	e.passwords[sess.UserID] = newPassword
@@ -618,6 +646,48 @@ func (e *testEnv) ConsumeRecoveryCode(_ context.Context, _, userID uuid.UUID, ra
 	return nil
 }
 
+func (e *testEnv) VerifySecondFactor(ctx context.Context, realmID, userID uuid.UUID, code string) error {
+	code = strings.TrimSpace(code)
+	switch {
+	case code == "":
+		return authentity.ErrInvalidMFACode
+	case len(code) == 6 && strings.Trim(code, "0123456789") == "":
+		return e.VerifyTOTP(ctx, realmID, userID, code)
+	default:
+		return e.ConsumeRecoveryCode(ctx, realmID, userID, code)
+	}
+}
+
+func (e *testEnv) EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName, currentPassword, code string) error {
+	st, err := e.Status(ctx, rl.ID, userID)
+	if err != nil {
+		return err
+	}
+	if st.Enabled {
+		if err := e.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+			return err
+		}
+		if err := e.VerifySecondFactor(ctx, rl.ID, userID, code); err != nil {
+			return err
+		}
+	}
+	_, err = e.EnrollTOTP(ctx, rl, userID, accountName)
+	return err
+}
+
+func (e *testEnv) DisableAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
+	if rl.Settings.MFARequired() {
+		return authentity.ErrMFAPolicyRequired
+	}
+	if err := e.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+		return err
+	}
+	if err := e.VerifySecondFactor(ctx, rl.ID, userID, code); err != nil {
+		return err
+	}
+	return e.DisableTOTP(ctx, rl, userID)
+}
+
 func (e *testEnv) Status(_ context.Context, _, userID uuid.UUID) (authentity.TOTPStatus, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -675,6 +745,13 @@ func (e *testEnv) SendVerification(_ context.Context, rl realmentity.Realm, user
 	return nil
 }
 
+func (e *testEnv) SendIfDeliverable(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID) (bool, error) {
+	if !e.CanSend(rl) || identityusecase.EmailAddress(user, rl.Settings.RecoveryEmailAttribute) == "" {
+		return false, nil
+	}
+	return true, e.SendVerification(ctx, rl, user, actorType, actorID, "")
+}
+
 func (e *testEnv) ResendForUser(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, _ string, authRequestID string) error {
 	u, err := e.GetUser(ctx, rl.ID, userID)
 	if err != nil {
@@ -701,7 +778,7 @@ func (e *testEnv) CompleteVerification(_ context.Context, rl realmentity.Realm, 
 		return authentity.ErrActionTokenInvalid
 	}
 	if t.needsPassword {
-		if len(newPassword) < effectiveMinPasswordLength(rl) {
+		if len(newPassword) < rl.Settings.EffectivePasswordMinLength() {
 			return authentity.ErrWeakPassword
 		}
 		e.passwords[t.userID] = newPassword
@@ -764,7 +841,7 @@ func (e *testEnv) CompletePasswordReset(_ context.Context, rl realmentity.Realm,
 	if !ok || t.used || t.realmID != rl.ID {
 		return authentity.ErrActionTokenInvalid
 	}
-	if len(newPassword) < effectiveMinPasswordLength(rl) {
+	if len(newPassword) < rl.Settings.EffectivePasswordMinLength() {
 		return authentity.ErrWeakPassword
 	}
 	e.passwords[t.userID] = newPassword

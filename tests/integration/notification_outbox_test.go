@@ -57,7 +57,7 @@ func TestPostgreSQL19OutboxWorkerDeliversRealmJobs(t *testing.T) {
 	}
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events, nil)
 	rlA, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "outbox-a-" + uuid.NewV4().String()[:8], DisplayName: "Outbox A"})
 	if err != nil {
 		t.Fatal(err)

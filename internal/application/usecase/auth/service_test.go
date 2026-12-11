@@ -354,7 +354,7 @@ func setupAuthTestService(t *testing.T, selfReg bool) (*Service, *identityusecas
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	auditSvc := auditusecase.NewService(&fakes.AuditRepository{})
-	idSvc := identityusecase.NewService(idRepo, hasher, indexHasher, nil, nil, nil)
+	idSvc := identityusecase.NewService(idRepo, hasher, indexHasher, nil, nil, nil, nil)
 	rl := ratelimit.NewMultiDimRateLimiter(
 		ratelimit.RateLimitRule{MaxAttempts: 50, Window: time.Minute},
 		ratelimit.RateLimitRule{MaxAttempts: 20, Window: time.Minute},

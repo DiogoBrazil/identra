@@ -13,6 +13,8 @@ import (
 	"time"
 	"uuid"
 
+	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
+
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
@@ -794,6 +796,32 @@ func (f *fakeIdentityUseCase) UpdateUserProfile(_ context.Context, realmID uuid.
 	u.UpdatedAt = time.Now().UTC()
 	f.users[realmID][userID] = u
 	return u, nil
+}
+
+func (f *fakeIdentityUseCase) UpdateUser(ctx context.Context, rl realmentity.Realm, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, upd inbound.UserUpdate) (inbound.UserUpdateResult, error) {
+	before, err := f.GetUser(ctx, rl.ID, userID)
+	if err != nil {
+		return inbound.UserUpdateResult{}, err
+	}
+	after := before
+	if len(upd.Attributes) > 0 || upd.EmailVerified == nil {
+		if after, err = f.UpdateUserProfile(ctx, rl.ID, actorType, actorID, userID, expectedVersion, upd.Attributes, upd.SelfEdit); err != nil {
+			return inbound.UserUpdateResult{}, err
+		}
+	} else if before.Version != expectedVersion {
+		return inbound.UserUpdateResult{}, identityentity.ErrUserConflict
+	}
+	changed := identityusecase.EmailChanged(before, after, rl.Settings.RecoveryEmailAttribute)
+	verified := before.EmailVerified() && !changed
+	if upd.EmailVerified != nil {
+		verified = *upd.EmailVerified
+	}
+	if verified != after.EmailVerified() {
+		if after, err = f.SetEmailVerified(ctx, rl.ID, actorType, actorID, userID, verified); err != nil {
+			return inbound.UserUpdateResult{}, err
+		}
+	}
+	return inbound.UserUpdateResult{User: after, VerificationNeeded: changed && !verified}, nil
 }
 
 func (f *fakeIdentityUseCase) SetEmailVerified(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, userID uuid.UUID, verified bool) (identityentity.User, error) {

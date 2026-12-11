@@ -636,8 +636,8 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 	hasher := outcrypto.NewPasswordHasher(outcrypto.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
 	auditSvc := auditusecase.NewService(&fakes.AuditRepository{})
 
-	idSvc := identityusecase.NewService(h, hasher, outcrypto.NewHKDFIndexHasher(masterKey), tx, auditSvc, nil)
-	clientSvc := clientusecase.NewService(h, tx, auditSvc)
+	idSvc := identityusecase.NewService(h, hasher, outcrypto.NewHKDFIndexHasher(masterKey), tx, auditSvc, nil, nil)
+	clientSvc := clientusecase.NewService(h, tx, auditSvc, nil)
 	authSvc := authusecase.NewService(authusecase.ServiceDeps{
 		Repo:     h,
 		Identity: idSvc,

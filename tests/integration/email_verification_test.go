@@ -50,9 +50,9 @@ func TestPostgreSQL19EmailVerificationLinks(t *testing.T) {
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events, nil)
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
-	identities := identityusecase.NewService(postgres.NewIdentityRepository(pool), hasher, indexHasher, txManager, events, nil)
+	identities := identityusecase.NewService(postgres.NewIdentityRepository(pool), hasher, indexHasher, txManager, events, nil, nil)
 	tokens := postgres.NewVerificationTokenRepository(pool)
 
 	rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "verify-" + uuid.NewV4().String()[:8], DisplayName: "Verify"})
@@ -203,8 +203,8 @@ func TestPostgreSQL19EmailVerificationBackfillUnderForcedRLS(t *testing.T) {
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
-	identities := identityusecase.NewService(postgres.NewIdentityRepository(pool), nil, indexHasher, txManager, events, nil)
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events, nil)
+	identities := identityusecase.NewService(postgres.NewIdentityRepository(pool), nil, indexHasher, txManager, events, nil, nil)
 
 	// Users as they existed before the migration: no verification date, in two realms.
 	legacy := map[uuid.UUID]uuid.UUID{} // user -> realm

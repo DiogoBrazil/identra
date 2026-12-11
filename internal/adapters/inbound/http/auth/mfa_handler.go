@@ -33,11 +33,8 @@ const (
 )
 
 type mfaChallengeState struct {
-	RealmID       uuid.UUID
 	UserID        uuid.UUID
-	Purpose       mfaChallengePurpose
 	AuthRequestID string
-	ExpiresAt     int64
 }
 
 // mfaChallengeFields is the number of "|"-separated fields of a signed challenge payload:
@@ -47,7 +44,7 @@ const mfaChallengeFields = 6
 
 func generateFallbackCookieKey() []byte {
 	buf := make([]byte, 32)
-	_, _ = rand.Read(buf)
+	rand.Read(buf)
 	return buf
 }
 
@@ -146,11 +143,8 @@ func (h *Handler) readMFAChallengeCookie(r *http.Request, rl realmentity.Realm, 
 		return mfaChallengeState{}, false
 	}
 	return mfaChallengeState{
-		RealmID:       realmID,
 		UserID:        userID,
-		Purpose:       purpose,
 		AuthRequestID: sanitizeAuthRequestID(fields[5]),
-		ExpiresAt:     expUnix,
 	}, true
 }
 
@@ -170,53 +164,47 @@ func (h *Handler) readSetupChallenge(w http.ResponseWriter, r *http.Request, rl 
 	return st, true
 }
 
-// verifyActiveFactor proves possession of the user's active factor with a current TOTP code (its
-// timestep is consumed) or a recovery code (spent).
-func (h *Handler) verifyActiveFactor(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string) error {
-	code = strings.TrimSpace(code)
-	if code == "" {
-		return authentity.ErrInvalidMFACode
-	}
-	if isSixDigits(code) {
-		return h.mfaSvc.VerifyTOTP(ctx, rl.ID, userID, code)
-	}
-	return h.mfaSvc.ConsumeRecoveryCode(ctx, rl.ID, userID, code)
-}
-
-// accountMFAError maps a failed password or factor proof to the message shown in the account portal.
-func accountMFAError(msg authweb.Messages, err error, fallback string) string {
+// accountMFAError maps a failed factor change in the account portal to the message shown.
+func accountMFAError(msg authweb.Messages, err error) string {
 	switch {
 	case errors.Is(err, authentity.ErrRateLimited):
 		return msg.RateLimited
 	case errors.Is(err, authentity.ErrMFACodeReused):
 		return msg.MFACodeReused
+	case errors.Is(err, authentity.ErrInvalidCredentials):
+		return msg.InvalidCredentials
 	case errors.Is(err, authentity.ErrInvalidMFACode), errors.Is(err, authentity.ErrInvalidRecovery), errors.Is(err, authentity.ErrMFANotConfigured):
 		return msg.MFAInvalidCode
+	case errors.Is(err, authentity.ErrMFAPolicyRequired):
+		return msg.MFAPolicyRequired
 	default:
-		return fallback
+		return msg.FormUnavailable
 	}
 }
 
+// accountNameForMFA returns the account label shown in authenticator apps for userID.
 func (h *Handler) accountNameForMFA(ctx context.Context, rl realmentity.Realm, userID uuid.UUID) string {
 	u, err := h.identitySvc.GetUser(ctx, rl.ID, userID)
 	if err != nil {
 		return userID.String()
 	}
+	return h.accountNameForUser(ctx, rl, u)
+}
+
+func (h *Handler) accountNameForUser(ctx context.Context, rl realmentity.Realm, u identityentity.User) string {
+	var def identityentity.SchemaDefinition
 	if sv, err := h.identitySvc.GetPublishedSchema(ctx, rl.ID); err == nil {
-		for _, a := range sv.Definition.Attributes {
-			if a.LoginIdentifier && !a.Sensitive {
-				if v, ok := u.Attributes[a.Name]; ok && v != nil {
-					if s := strings.TrimSpace(strFromAny(v)); s != "" {
-						return s
-					}
-				}
-			}
-		}
+		def = sv.Definition
 	}
-	if e, ok := u.Attributes["email"].(string); ok && strings.TrimSpace(e) != "" {
-		return strings.TrimSpace(e)
+	return accountNameFrom(def, u)
+}
+
+// accountNameFrom is the user's primary login identifier, falling back to the user ID.
+func accountNameFrom(def identityentity.SchemaDefinition, u identityentity.User) string {
+	if _, id, _ := deriveAccountIdentity(def, u); id != "" {
+		return id
 	}
-	return userID.String()
+	return u.ID.String()
 }
 
 func strFromAny(v any) string {
@@ -243,11 +231,7 @@ func (h *Handler) handleMFAChallengePage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
-	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
-	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
-		return
-	}
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 	data := h.basePageData(rl, msg, msg.MFATitle, false, csrfToken)
 	data.AuthRequestID = st.AuthRequestID
 	h.render(w, r, http.StatusOK, "mfa.html", data)
@@ -283,12 +267,7 @@ func (h *Handler) handleMFAChallengeSubmit(w http.ResponseWriter, r *http.Reques
 		authReqID = sanitizeAuthRequestID(r.FormValue("auth_request_id"))
 	}
 
-	var err error
-	if isSixDigits(code) {
-		err = h.mfaSvc.VerifyTOTP(r.Context(), rl.ID, st.UserID, code)
-	} else {
-		err = h.mfaSvc.ConsumeRecoveryCode(r.Context(), rl.ID, st.UserID, code)
-	}
+	err := h.mfaSvc.VerifySecondFactor(r.Context(), rl.ID, st.UserID, code)
 	if errors.Is(err, authentity.ErrRateLimited) {
 		// The attempt budget is spent: end this challenge so the next try costs a new password sign-in.
 		h.clearMFAChallengeCookie(w, rl.Slug)
@@ -296,7 +275,7 @@ func (h *Handler) handleMFAChallengeSubmit(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err != nil {
-		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.MFATitle, false, csrfToken)
 		data.AuthRequestID = authReqID
 		if errors.Is(err, authentity.ErrMFACodeReused) {
@@ -336,11 +315,7 @@ func (h *Handler) handleMFASetupPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
-	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
-	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
-		return
-	}
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 
 	accountName := h.accountNameForMFA(r.Context(), rl, st.UserID)
 	enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, st.UserID, accountName)
@@ -373,18 +348,7 @@ func (h *Handler) handleMFASetupQR(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	accountName := h.accountNameForMFA(r.Context(), rl, st.UserID)
-	enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, st.UserID, accountName)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	pngBytes, err := h.mfaSvc.RenderQRPNG(enroll.ProvisioningURI, 220)
-	if err != nil {
-		http.Error(w, "failed to render qr", http.StatusInternalServerError)
-		return
-	}
-	serveNoStorePNG(w, pngBytes)
+	h.serveEnrollmentQR(w, r, rl, st.UserID, h.accountNameForMFA(r.Context(), rl, st.UserID))
 }
 
 func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
@@ -420,7 +384,7 @@ func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		accountName := h.accountNameForMFA(r.Context(), rl, st.UserID)
 		enroll, _ := h.mfaSvc.PendingEnrollment(r.Context(), rl, st.UserID, accountName)
 		data := h.basePageData(rl, msg, msg.MFASetupTitle, false, csrfToken)
@@ -468,28 +432,13 @@ func (h *Handler) handleAccountMFAEnroll(w http.ResponseWriter, r *http.Request)
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
 		return
 	}
-	// Changing the device of an active factor is as sensitive as disabling it: prove the password and
-	// the factor being replaced, so a session and a password alone cannot take the second factor over.
-	if st, err := h.mfaSvc.Status(r.Context(), rl.ID, user.ID); err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
+	if err := r.ParseForm(); err != nil {
+		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidForm, "", nil)
 		return
-	} else if st.Enabled {
-		if err := r.ParseForm(); err != nil {
-			h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidForm, "", nil)
-			return
-		}
-		if err := h.authSvc.VerifyCurrentPassword(r.Context(), rl, user.ID, r.FormValue("current_password")); err != nil {
-			h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err, msg.InvalidCredentials), "", nil)
-			return
-		}
-		if err := h.verifyActiveFactor(r.Context(), rl, user.ID, r.FormValue("code")); err != nil {
-			h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err, msg.MFAInvalidCode), "", nil)
-			return
-		}
 	}
-	accountName := h.accountNameForMFA(r.Context(), rl, user.ID)
-	if _, err := h.mfaSvc.EnrollTOTP(r.Context(), rl, user.ID, accountName); err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
+	accountName := h.accountNameForUser(r.Context(), rl, user)
+	if err := h.authSvc.EnrollAccountTOTP(r.Context(), rl, user.ID, accountName, r.FormValue("current_password"), r.FormValue("code")); err != nil {
+		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil)
 		return
 	}
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=mfa", http.StatusSeeOther)
@@ -504,8 +453,12 @@ func (h *Handler) handleAccountMFAQR(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	accountName := h.accountNameForMFA(r.Context(), rl, user.ID)
-	enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, user.ID, accountName)
+	h.serveEnrollmentQR(w, r, rl, user.ID, h.accountNameForUser(r.Context(), rl, user))
+}
+
+// serveEnrollmentQR renders the pending TOTP enrollment of userID as a no-store PNG QR code.
+func (h *Handler) serveEnrollmentQR(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, userID uuid.UUID, accountName string) {
+	enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, userID, accountName)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -559,10 +512,6 @@ func (h *Handler) handleAccountMFADisable(w http.ResponseWriter, r *http.Request
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
-	if rl.Settings.MFAPolicy == "required" {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.MFAPolicyRequired, "", nil)
-		return
-	}
 	if h.mfaSvc == nil {
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
 		return
@@ -571,16 +520,8 @@ func (h *Handler) handleAccountMFADisable(w http.ResponseWriter, r *http.Request
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidForm, "", nil)
 		return
 	}
-	if err := h.authSvc.VerifyCurrentPassword(r.Context(), rl, user.ID, r.FormValue("current_password")); err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err, msg.InvalidCredentials), "", nil)
-		return
-	}
-	if err := h.verifyActiveFactor(r.Context(), rl, user.ID, r.FormValue("code")); err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err, msg.MFAInvalidCode), "", nil)
-		return
-	}
-	if err := h.mfaSvc.DisableTOTP(r.Context(), rl, user.ID); err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil)
+	if err := h.authSvc.DisableAccountTOTP(r.Context(), rl, user.ID, r.FormValue("current_password"), r.FormValue("code")); err != nil {
+		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil)
 		return
 	}
 	h.renderAccountWithTab(w, r, rl, sess, user, "mfa", "", msg.MFADisabledSuccess, nil)
@@ -593,18 +534,6 @@ func serveNoStorePNG(w http.ResponseWriter, data []byte) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
-}
-
-func isSixDigits(s string) bool {
-	if len(s) != 6 {
-		return false
-	}
-	for i := 0; i < 6; i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func deriveAccountIdentity(def identityentity.SchemaDefinition, u identityentity.User) (displayName, primaryID, initials string) {

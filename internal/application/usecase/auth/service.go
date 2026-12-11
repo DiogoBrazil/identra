@@ -16,6 +16,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
@@ -100,8 +101,7 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm
 		return authentity.AuthResult{}, authentity.ErrInvalidCredentials
 	}
 
-	now := s.now()
-	if !user.Enabled || (user.LockedUntil != nil && now.Before(*user.LockedUntil)) {
+	if !user.CanSignInAt(s.now()) {
 		s.recordFailure(ctx, rl.ID, &user.ID, "account_disabled_or_locked")
 		return authentity.AuthResult{}, authentity.ErrInvalidCredentials
 	}
@@ -120,19 +120,21 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm
 		if err != nil {
 			return authentity.AuthResult{}, err
 		}
-		if st.Enabled {
+		var mfaErr error
+		switch {
+		case st.Enabled:
+			mfaErr = authentity.ErrMFARequired
+		case rl.Settings.MFARequired():
+			mfaErr = authentity.ErrMFASetupRequired
+		}
+		if mfaErr != nil {
+			// The session is issued after the second factor; persist the upgraded hash now.
 			if newHash != "" {
 				_ = s.repo.UpdatePasswordCredential(ctx, rl.ID, user.ID, newHash)
 			}
-			return authentity.AuthResult{User: user}, authentity.ErrMFARequired
+			return authentity.AuthResult{User: user}, mfaErr
 		}
-		if rl.Settings.MFAPolicy == "required" {
-			if newHash != "" {
-				_ = s.repo.UpdatePasswordCredential(ctx, rl.ID, user.ID, newHash)
-			}
-			return authentity.AuthResult{User: user}, authentity.ErrMFASetupRequired
-		}
-	} else if rl.Settings.MFAPolicy == "required" {
+	} else if rl.Settings.MFARequired() {
 		return authentity.AuthResult{}, authentity.ErrMFARequired
 	}
 
@@ -154,7 +156,7 @@ func (s *Service) RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs 
 	if err != nil {
 		return identityentity.User{}, err
 	}
-	if err := s.verify.SendVerification(ctx, rl, user, "user", &user.ID, authRequestID); err != nil {
+	if err := s.verify.SendVerification(ctx, rl, user, auditentity.ActorUser, &user.ID, authRequestID); err != nil {
 		return user, fmt.Errorf("send verification e-mail: %w", err)
 	}
 	return user, nil
@@ -165,8 +167,7 @@ func (s *Service) CompleteMFALogin(ctx context.Context, rl realmentity.Realm, us
 	if err != nil {
 		return authentity.AuthResult{}, authentity.ErrInvalidCredentials
 	}
-	now := s.now()
-	if !user.Enabled || (user.LockedUntil != nil && now.Before(*user.LockedUntil)) {
+	if !user.CanSignInAt(s.now()) {
 		return authentity.AuthResult{}, authentity.ErrInvalidCredentials
 	}
 	return s.issueSessionWithAMR(ctx, rl, user, userAgent, "", "", []string{"pwd", "otp"}, "urn:identra:acr:mfa")
@@ -207,6 +208,46 @@ func (s *Service) VerifyCurrentPassword(ctx context.Context, rl realmentity.Real
 	return nil
 }
 
+func (s *Service) EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName, currentPassword, code string) error {
+	if s.mfa == nil {
+		return authentity.ErrMFANotConfigured
+	}
+	st, err := s.mfa.Status(ctx, rl.ID, userID)
+	if err != nil {
+		return err
+	}
+	// Changing the device of an active factor is as sensitive as disabling it: a session and a
+	// password alone must not take the second factor over.
+	if st.Enabled {
+		if err := s.proveFactorOwner(ctx, rl, userID, currentPassword, code); err != nil {
+			return err
+		}
+	}
+	_, err = s.mfa.EnrollTOTP(ctx, rl, userID, accountName)
+	return err
+}
+
+func (s *Service) DisableAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
+	if rl.Settings.MFARequired() {
+		return authentity.ErrMFAPolicyRequired
+	}
+	if s.mfa == nil {
+		return authentity.ErrMFANotConfigured
+	}
+	if err := s.proveFactorOwner(ctx, rl, userID, currentPassword, code); err != nil {
+		return err
+	}
+	return s.mfa.DisableTOTP(ctx, rl, userID)
+}
+
+// proveFactorOwner checks the user's current password and a code of their active factor.
+func (s *Service) proveFactorOwner(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
+	if err := s.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+		return err
+	}
+	return s.mfa.VerifySecondFactor(ctx, rl.ID, userID, code)
+}
+
 func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error) {
 	if rawSessionToken == "" {
 		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
@@ -216,17 +257,14 @@ func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, raw
 		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
 	}
 	now := s.now()
-	if sess.RevokedAt != nil || now.After(sess.ExpiresAt) || now.After(sess.IdleExpiresAt) || !user.Enabled {
+	if sess.RevokedAt != nil || now.After(sess.ExpiresAt) || now.After(sess.IdleExpiresAt) || !user.CanSignInAt(now) {
 		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
 	}
-	if user.LockedUntil != nil && now.Before(*user.LockedUntil) {
-		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
-	}
-	if rl.Settings.MFAPolicy == "required" && !slices.Contains(sess.AMR, "otp") {
+	if rl.Settings.MFARequired() && !slices.Contains(sess.AMR, "otp") {
 		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
 	}
 
-	idleTTL := effectiveIdleTTL(rl)
+	idleTTL := rl.Settings.EffectiveSessionIdle()
 	newIdle := now.Add(idleTTL)
 	if newIdle.After(sess.ExpiresAt) {
 		newIdle = sess.ExpiresAt
@@ -249,9 +287,8 @@ func (s *Service) ChangePassword(ctx context.Context, rl realmentity.Realm, sess
 		return authentity.ErrInvalidCredentials
 	}
 
-	minLen := effectiveMinPasswordLength(rl)
-	if len([]rune(newPassword)) < minLen {
-		return fmt.Errorf("%w: minimum length is %d", authentity.ErrWeakPassword, minLen)
+	if err := authentity.CheckPasswordLength(rl.Settings, newPassword); err != nil {
+		return err
 	}
 
 	newHash, err := s.hasher.Hash(ctx, newPassword)
@@ -266,24 +303,17 @@ func (s *Service) ChangePassword(ctx context.Context, rl realmentity.Realm, sess
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.password.changed",
-				ActorType:    "user",
-				ActorID:      &sess.UserID,
-				ResourceType: "user",
-				ResourceID:   sess.UserID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.password.changed",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &sess.UserID,
+			ResourceType: "user",
+			ResourceID:   sess.UserID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return err
 	}
@@ -303,25 +333,17 @@ func (s *Service) RevokeUserSession(ctx context.Context, rl realmentity.Realm, u
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.session.revoked",
-				ActorType:    "user",
-				ActorID:      &userID,
-				ResourceType: "user_session",
-				ResourceID:   sessionID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.session.revoked",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &userID,
+			ResourceType: "user_session",
+			ResourceID:   sessionID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return err
 	}
@@ -337,25 +359,17 @@ func (s *Service) LogoutSession(ctx context.Context, rl realmentity.Realm, sess 
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.logout",
-				ActorType:    "user",
-				ActorID:      &sess.UserID,
-				ResourceType: "user_session",
-				ResourceID:   sess.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.logout",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &sess.UserID,
+			ResourceType: "user_session",
+			ResourceID:   sess.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return err
 	}
@@ -371,25 +385,17 @@ func (s *Service) RevokeAllSessions(ctx context.Context, rl realmentity.Realm, u
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.sessions.revoked_all",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "user",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.sessions.revoked_all",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "user",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return err
 	}
@@ -398,19 +404,13 @@ func (s *Service) RevokeAllSessions(ctx context.Context, rl realmentity.Realm, u
 }
 
 func (s *Service) issueSessionWithAMR(ctx context.Context, rl realmentity.Realm, user identityentity.User, userAgent, verifiedHash, rehash string, amr []string, acr string) (authentity.AuthResult, error) {
-	rawSess, sessHash, err := generateTokenPair()
-	if err != nil {
-		return authentity.AuthResult{}, err
-	}
-	rawCSRF, csrfHash, err := generateTokenPair()
-	if err != nil {
-		return authentity.AuthResult{}, err
-	}
+	rawSess, sessHash := generateTokenPair()
+	rawCSRF, csrfHash := generateTokenPair()
 	sessID := uuid.NewV7()
 
 	now := s.now()
-	absTTL := effectiveSessionTTL(rl)
-	idleTTL := effectiveIdleTTL(rl)
+	absTTL := rl.Settings.EffectiveSessionTTL()
+	idleTTL := rl.Settings.EffectiveSessionIdle()
 	if idleTTL > absTTL {
 		idleTTL = absTTL
 	}
@@ -434,24 +434,17 @@ func (s *Service) issueSessionWithAMR(ctx context.Context, rl realmentity.Realm,
 		if err := s.repo.CreateSession(txCtx, rl.ID, sess, verifiedHash, rehash); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.login.succeeded",
-				ActorType:    "user",
-				ActorID:      &user.ID,
-				ResourceType: "user_session",
-				ResourceID:   sess.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.login.succeeded",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &user.ID,
+			ResourceType: "user_session",
+			ResourceID:   sess.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return authentity.AuthResult{}, err
 	}
@@ -470,7 +463,7 @@ func (s *Service) recordFailure(ctx context.Context, realmID uuid.UUID, actorID 
 	_ = s.audit.Record(ctx, auditentity.Event{
 		RealmID:      &realmID,
 		EventType:    "auth.login.failed",
-		ActorType:    "user",
+		ActorType:    auditentity.ActorUser,
 		ActorID:      actorID,
 		ResourceType: "user_session",
 		Outcome:      auditentity.OutcomeFailure,
@@ -478,34 +471,11 @@ func (s *Service) recordFailure(ctx context.Context, realmID uuid.UUID, actorID 
 	})
 }
 
-func effectiveMinPasswordLength(rl realmentity.Realm) int {
-	if rl.Settings.PasswordMinLength > 0 {
-		return rl.Settings.PasswordMinLength
-	}
-	return realmentity.DefaultSettings().PasswordMinLength
-}
-
-func effectiveSessionTTL(rl realmentity.Realm) time.Duration {
-	if rl.Settings.SessionTTLSeconds > 0 {
-		return time.Duration(rl.Settings.SessionTTLSeconds) * time.Second
-	}
-	return time.Duration(realmentity.DefaultSettings().SessionTTLSeconds) * time.Second
-}
-
-func effectiveIdleTTL(rl realmentity.Realm) time.Duration {
-	if rl.Settings.SessionIdleSeconds > 0 {
-		return time.Duration(rl.Settings.SessionIdleSeconds) * time.Second
-	}
-	return time.Duration(realmentity.DefaultSettings().SessionIdleSeconds) * time.Second
-}
-
-func generateTokenPair() (raw string, hash []byte, err error) {
+func generateTokenPair() (raw string, hash []byte) {
 	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", nil, fmt.Errorf("generate token: %w", err)
-	}
+	rand.Read(buf)
 	raw = base64.RawURLEncoding.EncodeToString(buf)
-	return raw, authentity.HashSessionToken(raw), nil
+	return raw, authentity.HashSessionToken(raw)
 }
 
 func hashHex(raw string) string {

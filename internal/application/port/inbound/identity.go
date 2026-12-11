@@ -5,11 +5,31 @@ import (
 	"uuid"
 
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
 // CreateUserOptions configures optional flags when creating a realm user.
 type CreateUserOptions struct {
 	EmailVerified bool
+}
+
+// UserUpdate describes a change to a realm user. A changed realm e-mail address loses its
+// verification unless EmailVerified states otherwise.
+type UserUpdate struct {
+	// Attributes is the profile patch; a nil value removes the attribute.
+	Attributes map[string]any
+	// EmailVerified, when set, marks the e-mail verified or unverified. With no Attributes the
+	// profile is left unchanged.
+	EmailVerified *bool
+	// SelfEdit restricts the patch to attributes editable by the user.
+	SelfEdit bool
+}
+
+// UserUpdateResult is the user after an update.
+type UserUpdateResult struct {
+	User identityentity.User
+	// VerificationNeeded reports a changed e-mail address left unverified: it should get a new link.
+	VerificationNeeded bool
 }
 
 // IdentityUseCase defines dynamic user schema and realm user directory operations.
@@ -23,6 +43,7 @@ type IdentityUseCase interface {
 	GetUser(ctx context.Context, realmID, userID uuid.UUID) (identityentity.User, error)
 	ListUsers(ctx context.Context, realmID uuid.UUID, limit, offset int, maskSensitive bool) ([]identityentity.User, error)
 	UpdateUserProfile(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, patchAttrs map[string]any, isSelfEdit bool) (identityentity.User, error)
+	UpdateUser(ctx context.Context, rl realmentity.Realm, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, upd UserUpdate) (UserUpdateResult, error)
 	SetEmailVerified(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, verified bool) (identityentity.User, error)
 	DisableUser(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int) (identityentity.User, error)
 	DeleteUser(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int) error

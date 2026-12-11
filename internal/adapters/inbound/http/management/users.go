@@ -1,14 +1,13 @@
 package management
 
 import (
-	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"uuid"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
+
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
-	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
@@ -27,12 +26,12 @@ func (h *Handler) registerUserRoutes() {
 }
 
 func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request, p Principal) {
-	users, err := h.deps.Identity.ListUsers(r.Context(), p.RealmID, parseIntQuery(r, "limit", 25), parseIntQuery(r, "offset", 0), true)
+	users, err := h.deps.Identity.ListUsers(r.Context(), p.RealmID, httpapi.IntQuery(r, "limit", 25), httpapi.IntQuery(r, "offset", 0), true)
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to list users")
+		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to list users")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": users})
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"items": users})
 }
 
 func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -42,11 +41,11 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, p Principal) {
 	}
 	u, err := h.deps.Identity.GetUser(r.Context(), p.RealmID, userID)
 	if err != nil {
-		writeIdentityError(w, r, err)
+		httpapi.WriteIdentityError(w, r, err)
 		return
 	}
-	w.Header().Set("ETag", formatVersionETag(u.Version))
-	writeJSON(w, http.StatusOK, h.masked(r, p.RealmID, u))
+	w.Header().Set("ETag", httpapi.VersionETag(u.Version))
+	httpapi.WriteJSON(w, http.StatusOK, h.masked(r, p.RealmID, u))
 }
 
 type createUserRequest struct {
@@ -62,38 +61,28 @@ type createUserResponse struct {
 
 func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, p Principal) {
 	var req createUserRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	rl, err := h.deps.Realms.GetByID(r.Context(), p.RealmID)
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to load realm")
+		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to load realm")
 		return
-	}
-	if req.Password != "" {
-		minLen := rl.Settings.PasswordMinLength
-		if minLen == 0 {
-			minLen = realmentity.DefaultSettings().PasswordMinLength
-		}
-		if len([]rune(req.Password)) < minLen {
-			writeProblem(w, r, http.StatusBadRequest, "weak_password", fmt.Sprintf("Password must be at least %d characters", minLen))
-			return
-		}
 	}
 	created, err := h.deps.Identity.CreateUserWithOptions(r.Context(), p.RealmID, auditentity.ActorClient, &p.ClientRefID,
 		req.Attributes, req.Password, inbound.CreateUserOptions{EmailVerified: req.EmailVerified})
 	if err != nil {
-		writeIdentityError(w, r, err)
+		httpapi.WriteIdentityError(w, r, err)
 		return
 	}
 	resp := createUserResponse{User: h.masked(r, p.RealmID, created)}
 	if !created.EmailVerified() {
 		resp.VerificationEmailSent = h.sendVerification(r, rl, created, p)
 	}
-	w.Header().Set("ETag", formatVersionETag(created.Version))
+	w.Header().Set("ETag", httpapi.VersionETag(created.Version))
 	w.Header().Set("Location", r.URL.Path+"/"+created.ID.String())
-	writeJSON(w, http.StatusCreated, resp)
+	httpapi.WriteJSON(w, http.StatusCreated, resp)
 }
 
 type updateUserRequest struct {
@@ -102,57 +91,39 @@ type updateUserRequest struct {
 	EmailVerified *bool          `json:"email_verified,omitempty"`
 }
 
-// updateUser applies the same rules as the admin API: a changed e-mail address must be verified
-// again unless the caller marks it verified in the same request.
+// updateUser changes a user; a changed e-mail address must be verified again unless the caller
+// marks it verified in the same request.
 func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, p Principal) {
 	userID, ok := pathUUID(w, r, "user_id", "Invalid user UUID")
 	if !ok {
 		return
 	}
 	var req updateUserRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), req.Version)
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), req.Version)
 	if !ok {
-		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header or version field is required")
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header or version field is required")
 		return
 	}
-	before, err := h.deps.Identity.GetUser(r.Context(), p.RealmID, userID)
+	rl, err := h.deps.Realms.GetByID(r.Context(), p.RealmID)
 	if err != nil {
-		writeIdentityError(w, r, err)
+		rl = realmentity.Realm{ID: p.RealmID} // without the realm e-mail attribute no verification rule applies
+	}
+	res, err := h.deps.Identity.UpdateUser(r.Context(), rl, auditentity.ActorClient, &p.ClientRefID, userID, expectedVersion,
+		inbound.UserUpdate{Attributes: req.Attributes, EmailVerified: req.EmailVerified})
+	if err != nil {
+		httpapi.WriteIdentityError(w, r, err)
 		return
 	}
-	updated := before
-	if len(req.Attributes) > 0 || req.EmailVerified == nil {
-		updated, err = h.deps.Identity.UpdateUserProfile(r.Context(), p.RealmID, auditentity.ActorClient, &p.ClientRefID, userID, expectedVersion, req.Attributes, false)
-		if err != nil {
-			writeIdentityError(w, r, err)
-			return
-		}
-	} else if before.Version != expectedVersion {
-		writeIdentityError(w, r, identityentity.ErrUserConflict)
-		return
-	}
-
-	rl, rlErr := h.deps.Realms.GetByID(r.Context(), p.RealmID)
-	emailChanged := rlErr == nil && identityusecase.EmailChanged(before, updated, rl.Settings.RecoveryEmailAttribute)
-	verified := updated.EmailVerified() && !emailChanged
-	if req.EmailVerified != nil {
-		verified = *req.EmailVerified
-	}
-	if verified != updated.EmailVerified() {
-		if updated, err = h.deps.Identity.SetEmailVerified(r.Context(), p.RealmID, auditentity.ActorClient, &p.ClientRefID, userID, verified); err != nil {
-			writeIdentityError(w, r, err)
-			return
-		}
-	}
-	if emailChanged && !verified {
+	updated := res.User
+	if res.VerificationNeeded {
 		h.sendVerification(r, rl, updated, p)
 	}
-	w.Header().Set("ETag", formatVersionETag(updated.Version))
-	writeJSON(w, http.StatusOK, h.masked(r, p.RealmID, updated))
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, h.masked(r, p.RealmID, updated))
 }
 
 func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -160,13 +131,13 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, p Principal
 	if !ok {
 		return
 	}
-	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), nil)
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
 	if !ok {
-		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
 		return
 	}
 	if err := h.deps.Identity.DeleteUser(r.Context(), p.RealmID, auditentity.ActorClient, &p.ClientRefID, userID, expectedVersion); err != nil {
-		writeIdentityError(w, r, err)
+		httpapi.WriteIdentityError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -175,14 +146,14 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, p Principal
 // sendVerification e-mails a verification link when the realm and the instance allow it. A
 // failure is logged: the user exists either way and the link can be sent again later.
 func (h *Handler) sendVerification(r *http.Request, rl realmentity.Realm, u identityentity.User, p Principal) bool {
-	if h.deps.Verification == nil || !h.deps.Verification.CanSend(rl) || identityusecase.EmailAddress(u, rl.Settings.RecoveryEmailAttribute) == "" {
+	if h.deps.Verification == nil {
 		return false
 	}
-	if err := h.deps.Verification.SendVerification(r.Context(), rl, u, auditentity.ActorClient, &p.ClientRefID, ""); err != nil {
+	sent, err := h.deps.Verification.SendIfDeliverable(r.Context(), rl, u, auditentity.ActorClient, &p.ClientRefID)
+	if err != nil {
 		h.deps.Logger.ErrorContext(r.Context(), "send verification e-mail failed", "realm_id", rl.ID, "error", err)
-		return false
 	}
-	return true
+	return sent
 }
 
 // masked returns u with its sensitive attributes (per the published schema) replaced. Without a
@@ -210,25 +181,8 @@ func (h *Handler) masked(r *http.Request, realmID uuid.UUID, u identityentity.Us
 func pathUUID(w http.ResponseWriter, r *http.Request, name, detail string) (uuid.UUID, bool) {
 	id, err := uuid.Parse(r.PathValue(name))
 	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_id", detail)
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", detail)
 		return uuid.Nil(), false
 	}
 	return id, true
-}
-
-func writeIdentityError(w http.ResponseWriter, r *http.Request, err error) {
-	switch {
-	case errors.Is(err, identityentity.ErrUserNotFound):
-		writeProblem(w, r, http.StatusNotFound, "not_found", "User not found")
-	case errors.Is(err, identityentity.ErrDuplicateAttribute):
-		writeProblem(w, r, http.StatusConflict, "duplicate_attribute", "Unique attribute value already exists in realm")
-	case errors.Is(err, identityentity.ErrUserConflict):
-		writeProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "User was modified concurrently")
-	case errors.Is(err, identityentity.ErrSchemaNotPublished):
-		writeProblem(w, r, http.StatusPreconditionFailed, "schema_not_published", "Realm has no published user schema")
-	case errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrProfileTooLarge), errors.Is(err, identityentity.ErrAttributeNotEditable):
-		writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
-	default:
-		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Operation failed")
-	}
 }

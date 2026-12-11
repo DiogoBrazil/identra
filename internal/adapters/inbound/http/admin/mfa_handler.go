@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
+
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 )
 
@@ -31,13 +33,13 @@ func (h *Handler) handleMFAStatus(w http.ResponseWriter, r *http.Request, actor 
 		writeMFAError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, st)
+	httpapi.WriteJSON(w, http.StatusOK, st)
 }
 
 func (h *Handler) handleMFAEnroll(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
 	var req mfaEnrollRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	enrollment, err := h.adminSvc.EnrollMFA(r.Context(), actor, req.Password, req.Code)
@@ -46,7 +48,7 @@ func (h *Handler) handleMFAEnroll(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, enrollment)
+	httpapi.WriteJSON(w, http.StatusOK, enrollment)
 }
 
 func (h *Handler) handleMFAQR(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
@@ -63,8 +65,8 @@ func (h *Handler) handleMFAQR(w http.ResponseWriter, r *http.Request, actor admi
 
 func (h *Handler) handleMFAConfirm(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
 	var req mfaConfirmRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	if err := h.adminSvc.ConfirmMFA(r.Context(), actor, req.Code); err != nil {
@@ -76,8 +78,8 @@ func (h *Handler) handleMFAConfirm(w http.ResponseWriter, r *http.Request, actor
 
 func (h *Handler) handleMFADisable(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
 	var req mfaDisableRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	if err := h.adminSvc.DisableMFA(r.Context(), actor, req.Password, req.Code); err != nil {
@@ -90,15 +92,15 @@ func (h *Handler) handleMFADisable(w http.ResponseWriter, r *http.Request, actor
 func writeMFAError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, adminentity.ErrInvalidCredentials):
-		writeProblem(w, r, http.StatusBadRequest, "invalid_password", "Current password is incorrect")
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_password", "Current password is incorrect")
 	case errors.Is(err, adminentity.ErrInvalidMFACode), errors.Is(err, adminentity.ErrMFACodeReused):
-		writeProblem(w, r, http.StatusBadRequest, "invalid_mfa_code", "Invalid or already used verification code")
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_mfa_code", "Invalid or already used verification code")
 	case errors.Is(err, adminentity.ErrMFANotPending):
-		writeProblem(w, r, http.StatusConflict, "mfa_not_pending", "No matching TOTP enrollment or active factor")
+		httpapi.WriteProblem(w, r, http.StatusConflict, "mfa_not_pending", "No matching TOTP enrollment or active factor")
 	case errors.Is(err, adminentity.ErrRateLimited):
 		w.Header().Set("Retry-After", "300")
-		writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many attempts; try again later")
+		httpapi.WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many attempts; try again later")
 	default:
-		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "MFA operation failed")
+		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "MFA operation failed")
 	}
 }

@@ -277,7 +277,7 @@ func TestMultiRealmDynamicSchemasConcurrencyAndSensitiveLookup(t *testing.T) {
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 4)
 	masterKey := []byte("0123456789abcdef0123456789abcdef")
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
-	svc := NewService(repo, hasher, indexHasher, nil, nil, nil)
+	svc := NewService(repo, hasher, indexHasher, nil, nil, nil, nil)
 
 	realmA := uuid.NewV7()
 	realmB := uuid.NewV7()

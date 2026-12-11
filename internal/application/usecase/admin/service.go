@@ -17,6 +17,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 )
@@ -100,24 +101,17 @@ func (s *Service) BootstrapGlobalAdmin(ctx context.Context, email, password stri
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				EventType:    "admin.bootstrapped",
-				ActorType:    "cli",
-				ActorID:      &id,
-				ResourceType: "administrator",
-				ResourceID:   created.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-				Metadata:     map[string]any{"email": normalizedEmail},
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			EventType:    "admin.bootstrapped",
+			ActorType:    auditentity.ActorCLI,
+			ActorID:      &id,
+			ResourceType: "administrator",
+			ResourceID:   created.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"email": normalizedEmail},
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinGlobalAudit(ctx, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InGlobalAudit(ctx, s.tx, run)
 	return created, err
 }
 
@@ -172,14 +166,8 @@ func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, c
 		mfaVerifiedAt = &now
 	}
 
-	rawSess, sessHash, err := generateOpaqueToken()
-	if err != nil {
-		return inbound.AdminLoginResult{}, err
-	}
-	rawCSRF, csrfHash, err := generateOpaqueToken()
-	if err != nil {
-		return inbound.AdminLoginResult{}, err
-	}
+	rawSess, sessHash := generateOpaqueToken()
+	rawCSRF, csrfHash := generateOpaqueToken()
 
 	sessID := uuid.NewV7()
 	now := s.now()
@@ -197,23 +185,16 @@ func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, c
 		if err := s.repo.CreateSession(txCtx, session); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				EventType:    "admin.login",
-				ActorType:    "administrator",
-				ActorID:      &adm.ID,
-				ResourceType: "admin_session",
-				ResourceID:   session.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			EventType:    "admin.login",
+			ActorType:    auditentity.ActorAdministrator,
+			ActorID:      &adm.ID,
+			ResourceType: "admin_session",
+			ResourceID:   session.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinGlobalAudit(ctx, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InGlobalAudit(ctx, s.tx, run)
 	if err != nil {
 		return inbound.AdminLoginResult{}, err
 	}
@@ -289,22 +270,16 @@ func (s *Service) Logout(ctx context.Context, actor adminentity.SessionActor) er
 		if err := s.repo.RevokeSession(txCtx, actor.SessionID); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				EventType:    "admin.logout",
-				ActorType:    "administrator",
-				ActorID:      &actor.AdminID,
-				ResourceType: "admin_session",
-				ResourceID:   actor.SessionID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			EventType:    "admin.logout",
+			ActorType:    auditentity.ActorAdministrator,
+			ActorID:      &actor.AdminID,
+			ResourceType: "admin_session",
+			ResourceID:   actor.SessionID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		return s.tx.WithinGlobalAudit(ctx, run)
-	}
-	return run(ctx)
+	return txaudit.InGlobalAudit(ctx, s.tx, run)
 }
 
 func (s *Service) DisableOrDemoteAdmin(ctx context.Context, actor adminentity.SessionActor, targetID uuid.UUID, disable, demoteGlobal bool) (adminentity.Administrator, error) {
@@ -318,28 +293,20 @@ func (s *Service) DisableOrDemoteAdmin(ctx context.Context, actor adminentity.Se
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				EventType:    "admin.updated",
-				ActorType:    "administrator",
-				ActorID:      &actor.AdminID,
-				ResourceType: "administrator",
-				ResourceID:   targetID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-				Metadata: map[string]any{
-					"disable":       disable,
-					"demote_global": demoteGlobal,
-				},
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			EventType:    "admin.updated",
+			ActorType:    auditentity.ActorAdministrator,
+			ActorID:      &actor.AdminID,
+			ResourceType: "administrator",
+			ResourceID:   targetID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata: map[string]any{
+				"disable":       disable,
+				"demote_global": demoteGlobal,
+			},
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinGlobalAudit(ctx, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InGlobalAudit(ctx, s.tx, run)
 	return updated, err
 }
 
@@ -366,7 +333,7 @@ func (s *Service) recordAuthFailure(ctx context.Context, actorID *uuid.UUID, ema
 	}
 	_ = s.audit.Record(ctx, auditentity.Event{
 		EventType:    "admin.login.failed",
-		ActorType:    "administrator",
+		ActorType:    auditentity.ActorAdministrator,
 		ActorID:      actorID,
 		ResourceType: "admin_session",
 		Outcome:      auditentity.OutcomeFailure,
@@ -386,13 +353,11 @@ func normalizeAdminEmail(raw string) (string, error) {
 	return trimmed, nil
 }
 
-func generateOpaqueToken() (raw string, hash []byte, err error) {
+func generateOpaqueToken() (raw string, hash []byte) {
 	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", nil, fmt.Errorf("generate random token: %w", err)
-	}
+	rand.Read(buf)
 	raw = base64.RawURLEncoding.EncodeToString(buf)
-	return raw, hashToken(raw), nil
+	return raw, hashToken(raw)
 }
 
 func hashToken(raw string) []byte {

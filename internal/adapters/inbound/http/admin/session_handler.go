@@ -4,6 +4,10 @@ import (
 	"net/http"
 	"uuid"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
+
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
@@ -31,7 +35,7 @@ func (h *Handler) handleServerInfo(w http.ResponseWriter, _ *http.Request, _ adm
 	for _, c := range realmentity.StandardClaims() {
 		resp.StandardClaims = append(resp.StandardClaims, standardClaimInfo{Name: c.Name, Scope: c.Scope, AttributeTypes: c.AttributeTypes})
 	}
-	writeJSON(w, http.StatusOK, resp)
+	httpapi.WriteJSON(w, http.StatusOK, resp)
 }
 
 type sessionView struct {
@@ -45,7 +49,7 @@ type sessionView struct {
 
 func (h *Handler) userSessionTarget(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor, action string) (realmentity.Realm, uuid.UUID, bool) {
 	if h.authSvc == nil {
-		writeProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "Session service not configured")
+		httpapi.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "Session service not configured")
 		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	realmID, ok := h.authorizeRealmAccess(w, r, actor, action)
@@ -54,17 +58,17 @@ func (h *Handler) userSessionTarget(w http.ResponseWriter, r *http.Request, acto
 	}
 	userID, err := uuid.Parse(r.PathValue("user_id"))
 	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid user UUID")
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid user UUID")
 		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	rl, err := h.realmSvc.GetByID(r.Context(), realmID)
 	if err != nil {
-		writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
+		httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	// The user must exist in this realm: RLS already scopes the lookup to realmID.
 	if _, err := h.identitySvc.GetUser(r.Context(), realmID, userID); err != nil {
-		h.writeIdentityError(w, r, err)
+		httpapi.WriteIdentityError(w, r, err)
 		return realmentity.Realm{}, uuid.Nil(), false
 	}
 	return rl, userID, true
@@ -77,7 +81,7 @@ func (h *Handler) handleListUserSessions(w http.ResponseWriter, r *http.Request,
 	}
 	sessions, err := h.authSvc.ListUserSessions(r.Context(), rl.ID, userID)
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to list sessions")
+		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to list sessions")
 		return
 	}
 	items := make([]sessionView, 0, len(sessions))
@@ -91,7 +95,7 @@ func (h *Handler) handleListUserSessions(w http.ResponseWriter, r *http.Request,
 			CreatedAt:     s.CreatedAt.UTC().Format(timeFormat),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // handleRevokeUserSessions ends every SSO session of the user, revokes all their refresh and access
@@ -101,8 +105,8 @@ func (h *Handler) handleRevokeUserSessions(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if err := h.authSvc.RevokeAllSessions(r.Context(), rl, userID, "administrator", &actor.AdminID); err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to revoke sessions")
+	if err := h.authSvc.RevokeAllSessions(r.Context(), rl, userID, auditentity.ActorAdministrator, &actor.AdminID); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to revoke sessions")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

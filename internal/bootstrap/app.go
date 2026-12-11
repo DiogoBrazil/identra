@@ -97,12 +97,12 @@ func RunServe() error {
 
 	// Core application use cases
 	auditUC := auditusecase.NewService(auditRepo)
-	realmUC := realmusecase.NewService(realmRepo, keyGen, txManager, auditUC)
+	realmUC := realmusecase.NewService(realmRepo, keyGen, txManager, auditUC, identityRepo)
 	adminUC := adminusecase.NewService(adminRepo, hasher, cipher, totpProvider, txManager, auditUC, adminLimiter)
 	if err := EnsureBootstrapAdmin(ctx, adminUC, logger); err != nil {
 		return err
 	}
-	clientUC := clientusecase.NewService(clientRepo, txManager, auditUC)
+	clientUC := clientusecase.NewService(clientRepo, txManager, auditUC, identityRepo)
 	keyUC := keyusecase.NewService(keyRepo, keyRepo, keyGen, txManager, auditUC)
 	identityUC := identityusecase.NewService(
 		identityRepo,
@@ -111,6 +111,7 @@ func RunServe() error {
 		txManager,
 		auditUC,
 		identityusecase.SchemaReferenceGuard(realmUC, clientUC),
+		realmRepo,
 	)
 
 	// OIDC PostgreSQL repository (also serves as AuthFlowStore and LogoutNotifier)

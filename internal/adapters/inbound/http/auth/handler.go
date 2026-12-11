@@ -21,14 +21,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"uuid"
+
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
-	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
@@ -56,6 +56,8 @@ type Deps struct {
 
 // Handler serves SSR authentication, registration, and account management pages under /realms/{slug}/...
 type Handler struct {
+	// authCSS is the embedded stylesheet, read once; nil when missing.
+	authCSS        []byte
 	authSvc        inbound.AuthUseCase
 	identitySvc    inbound.IdentityUseCase
 	realms         inbound.RealmReader
@@ -80,7 +82,9 @@ func NewHandler(deps Deps) (*Handler, error) {
 	if len(mfaCookieKey) < 32 {
 		mfaCookieKey = generateFallbackCookieKey()
 	}
+	authCSS, _ := fs.ReadFile(authweb.StaticFS(), "auth.css")
 	return &Handler{
+		authCSS:        authCSS,
 		authSvc:        deps.Auth,
 		identitySvc:    deps.Identity,
 		realms:         deps.Realms,
@@ -193,14 +197,13 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 	file := r.PathValue("file")
 	switch file {
 	case "auth.css":
-		data, err := fs.ReadFile(authweb.StaticFS(), "auth.css")
-		if err != nil {
+		if h.authCSS == nil {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=3600")
-		_, _ = w.Write(data)
+		_, _ = w.Write(h.authCSS)
 	case "theme.css":
 		rl, ok := h.resolveActiveRealm(w, r)
 		if !ok {
@@ -261,11 +264,7 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
-	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
-	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
-		return
-	}
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 
 	authReqID := queryAuthRequestID(r)
 	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
@@ -310,7 +309,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/mfa/setup", http.StatusSeeOther)
 			return
 		}
-		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 		data.PrefillIdentifier = identifier
 		if errors.Is(err, authentity.ErrEmailNotVerified) && res.User.ID != uuid.Nil() {
@@ -383,15 +382,11 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
-	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
-		return
-	}
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 
 	data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 	data.Fields = buildSchemaFields(sv.Definition, nil, true)
-	data.PasswordMinLength = effectiveMinPasswordLength(rl)
+	data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 	data.AuthRequestID = queryAuthRequestID(r)
 	h.render(w, r, http.StatusOK, "register.html", data)
 }
@@ -424,10 +419,10 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 	authReqID := sanitizeAuthRequestID(r.FormValue("auth_request_id"))
 	attrs, err := parseSchemaFormAttributes(sv.Definition, r, false)
 	if err != nil {
-		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
-		data.PasswordMinLength = effectiveMinPasswordLength(rl)
+		data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 		data.AuthRequestID = authReqID
 		data.Error = msg.RegistrationGeneric
 		h.render(w, r, http.StatusBadRequest, "register.html", data)
@@ -442,10 +437,10 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		err = nil
 	}
 	if err != nil {
-		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
-		data.PasswordMinLength = effectiveMinPasswordLength(rl)
+		data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 		data.AuthRequestID = authReqID
 
 		status := http.StatusBadRequest
@@ -465,27 +460,6 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 	data.VerifySent = true
 	data.AuthRequestID = authReqID
 	h.render(w, r, http.StatusOK, "verify_email.html", data)
-}
-
-// reverifyChangedEmail clears the verification when the user changed the realm e-mail attribute
-// and sends a link to the new address. The next sign-in requires that link.
-func (h *Handler) reverifyChangedEmail(r *http.Request, rl realmentity.Realm, before, after identityentity.User) identityentity.User {
-	attr := rl.Settings.RecoveryEmailAttribute
-	if !authentity.EmailVerificationRequired(rl) || !after.EmailVerified() || !identityusecase.EmailChanged(before, after, attr) {
-		return after
-	}
-	ctx := r.Context()
-	cleared, err := h.identitySvc.SetEmailVerified(ctx, rl.ID, "user", &after.ID, after.ID, false)
-	if err != nil {
-		slog.ErrorContext(ctx, "clear e-mail verification after change failed", "realm", rl.Slug, "error", err)
-		return after
-	}
-	if identityusecase.EmailAddress(cleared, attr) != "" && h.canSendVerification(rl) {
-		if err := h.verify.SendVerification(ctx, rl, cleared, "user", &cleared.ID, ""); err != nil {
-			slog.ErrorContext(ctx, "verification e-mail after change failed", "realm", rl.Slug, "error", err)
-		}
-	}
-	return cleared
 }
 
 // selfRegistrationAvailable reports whether the realm accepts sign-ups: enabled by the realm and
@@ -535,13 +509,19 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 		ver = user.Version
 	}
 
-	updated, err := h.identitySvc.UpdateUserProfile(r.Context(), rl.ID, "user", &user.ID, user.ID, ver, patch, true)
+	res, err := h.identitySvc.UpdateUser(r.Context(), rl, auditentity.ActorUser, &user.ID, user.ID, ver,
+		inbound.UserUpdate{Attributes: patch, SelfEdit: true})
 	if err != nil {
 		h.renderAccountWithTab(w, r, rl, sess, user, "profile", err.Error(), "", nil)
 		return
 	}
-	updated = h.reverifyChangedEmail(r, rl, user, updated)
-	h.renderAccountWithTab(w, r, rl, sess, updated, "profile", "", msg.SuccessSaved, nil)
+	// A changed e-mail address must be verified again: the next sign-in requires the new link.
+	if res.VerificationNeeded && h.verify != nil {
+		if _, err := h.verify.SendIfDeliverable(r.Context(), rl, res.User, auditentity.ActorUser, &user.ID); err != nil {
+			slog.ErrorContext(r.Context(), "verification e-mail after change failed", "realm", rl.Slug, "error", err)
+		}
+	}
+	h.renderAccountWithTab(w, r, rl, sess, res.User, "profile", "", msg.SuccessSaved, nil)
 }
 
 func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
@@ -610,7 +590,7 @@ func (h *Handler) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
-	if err := h.authSvc.RevokeAllSessions(r.Context(), rl, sess.UserID, "user", &sess.UserID); err != nil {
+	if err := h.authSvc.RevokeAllSessions(r.Context(), rl, sess.UserID, auditentity.ActorUser, &sess.UserID); err != nil {
 		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
 		return
 	}
@@ -653,9 +633,9 @@ func (h *Handler) requireUserSession(w http.ResponseWriter, r *http.Request) (re
 }
 
 func sanitizeAccountTab(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch tab := strings.ToLower(strings.TrimSpace(raw)); tab {
 	case "security", "mfa", "sessions":
-		return strings.ToLower(strings.TrimSpace(raw))
+		return tab
 	default:
 		return "profile"
 	}
@@ -676,10 +656,10 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 	data.IsAccountPortal = true
 	data.ActiveTab = sanitizeAccountTab(tab)
 	data.UserVersion = user.Version
-	data.PasswordMinLength = effectiveMinPasswordLength(rl)
+	data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 	data.Fields = buildSchemaFields(sv.Definition, user.Attributes, false)
 	data.DisplayName, data.PrimaryIdentifier, data.AvatarInitials = deriveAccountIdentity(sv.Definition, user)
-	data.MFAPolicyRequired = rl.Settings.MFAPolicy == "required"
+	data.MFAPolicyRequired = rl.Settings.MFARequired()
 	data.FreshRecoveryCodes = freshCodes
 	data.Error = errMsg
 	data.Success = successMsg
@@ -691,7 +671,7 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 			data.MFAPending = st.Pending
 			data.MFARecoveryRemaining = st.RemainingRecoveryCodes
 			if st.Pending {
-				if enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, user.ID, h.accountNameForMFA(r.Context(), rl, user.ID)); err == nil {
+				if enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, user.ID, accountNameFrom(sv.Definition, user)); err == nil {
 					data.MFAManualSecret = enroll.Secret
 					data.MFAQRURL = "/realms/" + url.PathEscape(rl.Slug) + "/account/mfa/qr"
 				}
@@ -720,7 +700,7 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 
 func (h *Handler) setRealmSessionCookies(w http.ResponseWriter, rl realmentity.Realm, rawSess, rawCSRF string) {
 	path := "/realms/" + rl.Slug
-	absTTL := int(effectiveSessionTTL(rl).Seconds())
+	absTTL := int(rl.Settings.EffectiveSessionTTL().Seconds())
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessioncookie.UserSessionCookieName,
 		Value:    rawSess,
@@ -745,14 +725,11 @@ func (h *Handler) clearRealmSessionCookies(w http.ResponseWriter, slug string) {
 	sessioncookie.ClearUserSessionCookies(w, slug, h.cookieSecure)
 }
 
-func (h *Handler) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, slug string) (string, error) {
+func (h *Handler) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, slug string) string {
 	if c, err := r.Cookie(sessioncookie.AuthCSRFCookieName); err == nil && len(c.Value) >= 32 {
-		return c.Value, nil
+		return c.Value
 	}
-	raw, err := generateCSRFToken()
-	if err != nil {
-		return "", err
-	}
+	raw := generateCSRFToken()
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessioncookie.AuthCSRFCookieName,
 		Value:    raw,
@@ -762,7 +739,7 @@ func (h *Handler) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, slug 
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   3600,
 	})
-	return raw, nil
+	return raw
 }
 
 func (h *Handler) verifyFormCSRF(r *http.Request, expectedHash []byte) bool {
@@ -1080,24 +1057,8 @@ func sanitizeAuthRequestID(raw string) string {
 	return ""
 }
 
-func effectiveMinPasswordLength(rl realmentity.Realm) int {
-	if rl.Settings.PasswordMinLength > 0 {
-		return rl.Settings.PasswordMinLength
-	}
-	return realmentity.DefaultSettings().PasswordMinLength
-}
-
-func effectiveSessionTTL(rl realmentity.Realm) time.Duration {
-	if rl.Settings.SessionTTLSeconds > 0 {
-		return time.Duration(rl.Settings.SessionTTLSeconds) * time.Second
-	}
-	return time.Duration(realmentity.DefaultSettings().SessionTTLSeconds) * time.Second
-}
-
-func generateCSRFToken() (string, error) {
+func generateCSRFToken() string {
 	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("generate csrf token: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
+	rand.Read(buf)
+	return base64.RawURLEncoding.EncodeToString(buf)
 }

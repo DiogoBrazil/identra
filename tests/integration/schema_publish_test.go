@@ -43,12 +43,12 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(key)
 	auditor := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditor)
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditor, nil)
 	r, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "schema-tx-" + uuid.NewV4().String()[:8], DisplayName: "Schema Transaction"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := identityusecase.NewService(postgres.NewIdentityRepository(pool), nil, indexHasher, txManager, auditor, nil)
+	ids := identityusecase.NewService(postgres.NewIdentityRepository(pool), nil, indexHasher, txManager, auditor, nil, nil)
 	draft, err := ids.CreateSchemaDraft(ctx, r.ID, nil, identityentity.SchemaDefinition{Attributes: []identityentity.AttributeDefinition{
 		{Name: "username", Label: "Username", Type: identityentity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
 		{Name: "registration", Label: "Registration", Type: identityentity.TypeString, Required: true, Unique: true, LoginIdentifier: true},

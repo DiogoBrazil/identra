@@ -10,15 +10,14 @@ package management
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"uuid"
+
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
@@ -67,15 +66,6 @@ type Principal struct {
 	ClientID    string
 }
 
-// ProblemDetail implements RFC 9457 Problem Details, as the admin API does.
-type ProblemDetail struct {
-	Type     string `json:"type"`
-	Title    string `json:"title"`
-	Status   int    `json:"status"`
-	Detail   string `json:"detail,omitempty"`
-	Instance string `json:"instance,omitempty"`
-}
-
 // NewHandler builds the management API handler.
 func NewHandler(deps Deps) *Handler {
 	if deps.Logger == nil {
@@ -86,7 +76,7 @@ func NewHandler(deps Deps) *Handler {
 	h.registerClientRoutes()
 	h.registerRealmRoutes()
 	h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeProblem(w, r, http.StatusNotFound, "not_found", "Management endpoint not found")
+		httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Management endpoint not found")
 	})
 	return h
 }
@@ -97,12 +87,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	rc, ok := oidcentity.RealmFromContext(r.Context())
 	if !ok {
-		writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
+		httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 		return
 	}
 	if h.deps.Limiter != nil && !h.deps.Limiter.AllowAttempt(rc.ID, clientip.From(r, h.deps.TrustedProxies), "") {
 		w.Header().Set("Retry-After", "60")
-		writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many requests; retry later")
+		httpapi.WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many requests; retry later")
 		return
 	}
 	h.mux.ServeHTTP(w, r)
@@ -135,7 +125,7 @@ func (h *Handler) requirePermission(permission string, next principalHandler) ht
 		if !slices.Contains(tok.Scopes, permission) || !client.Settings.HasPermission(permission) {
 			h.recordDenied(r, p, permission)
 			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+permission+`"`)
-			writeProblem(w, r, http.StatusForbidden, "insufficient_scope", "Permission "+permission+" is required")
+			httpapi.WriteProblem(w, r, http.StatusForbidden, "insufficient_scope", "Permission "+permission+" is required")
 			return
 		}
 		next(w, r, p)
@@ -173,61 +163,5 @@ func writeUnauthorized(w http.ResponseWriter, r *http.Request, oauthError, detai
 		challenge += `, error="` + oauthError + `"`
 	}
 	w.Header().Set("WWW-Authenticate", challenge)
-	writeProblem(w, r, http.StatusUnauthorized, "unauthorized", detail)
-}
-
-func decodeStrictJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	if dec.More() {
-		return errors.New("request body must contain a single JSON object")
-	}
-	return nil
-}
-
-func extractExpectedVersion(ifMatch string, bodyVersion *int) (int, bool) {
-	if ifMatch != "" {
-		cleaned := strings.Trim(strings.TrimPrefix(strings.TrimSpace(ifMatch), "W/"), `"`)
-		if v, err := strconv.Atoi(cleaned); err == nil && v > 0 {
-			return v, true
-		}
-		return 0, false
-	}
-	if bodyVersion != nil && *bodyVersion > 0 {
-		return *bodyVersion, true
-	}
-	return 0, false
-}
-
-func formatVersionETag(version int) string {
-	return `"` + strconv.Itoa(version) + `"`
-}
-
-func parseIntQuery(r *http.Request, name string, fallback int) int {
-	v, err := strconv.Atoi(r.URL.Query().Get(name))
-	if err != nil {
-		return fallback
-	}
-	return v
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
-}
-
-func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(ProblemDetail{
-		Type:     "https://identra.dev/problems/" + code,
-		Title:    http.StatusText(status),
-		Status:   status,
-		Detail:   detail,
-		Instance: r.URL.Path,
-	})
+	httpapi.WriteProblem(w, r, http.StatusUnauthorized, "unauthorized", detail)
 }

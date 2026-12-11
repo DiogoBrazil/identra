@@ -2,34 +2,28 @@
 package adminhttp
 
 import (
-	"encoding/json"
 	"errors"
 	"mime"
 	"net/http"
 	"net/netip"
-	"strconv"
-	"strings"
 	"uuid"
+
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
-	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
-// ProblemDetail implements RFC 9457 Problem Details for HTTP APIs.
-type ProblemDetail struct {
-	Type         string `json:"type"`
-	Title        string `json:"title"`
-	Status       int    `json:"status"`
-	Detail       string `json:"detail,omitempty"`
-	Instance     string `json:"instance,omitempty"`
-	UsersCount   *int   `json:"users_count,omitempty"`
-	ClientsCount *int   `json:"clients_count,omitempty"`
+// dependencyProblem extends the problem document of a blocked realm deletion with its links.
+type dependencyProblem struct {
+	httpapi.ProblemDetail
+	UsersCount   *int `json:"users_count,omitempty"`
+	ClientsCount *int `json:"clients_count,omitempty"`
 }
 
 // Deps groups the inbound use cases and configuration required by the Admin REST API handler.
@@ -109,22 +103,22 @@ func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessioncookie.AdminSessionCookieName)
 		if err != nil || cookie.Value == "" {
-			writeProblem(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required")
+			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required")
 			return
 		}
 		actor, err := h.adminSvc.ValidateSession(r.Context(), cookie.Value)
 		if err != nil {
-			writeProblem(w, r, http.StatusUnauthorized, "unauthorized", "Invalid or expired session")
+			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "unauthorized", "Invalid or expired session")
 			return
 		}
 
 		if requireCSRF {
 			if secFetch := r.Header.Get("Sec-Fetch-Site"); secFetch != "" && secFetch != "same-origin" && secFetch != "none" {
-				writeProblem(w, r, http.StatusForbidden, "csrf_rejected", "Cross-site state-changing request rejected")
+				httpapi.WriteProblem(w, r, http.StatusForbidden, "csrf_rejected", "Cross-site state-changing request rejected")
 				return
 			}
 			if !h.adminSvc.VerifyCSRF(actor, r.Header.Get("X-CSRF-Token")) {
-				writeProblem(w, r, http.StatusForbidden, "csrf_invalid", "Missing or invalid CSRF token")
+				httpapi.WriteProblem(w, r, http.StatusForbidden, "csrf_invalid", "Missing or invalid CSRF token")
 				return
 			}
 		}
@@ -152,12 +146,12 @@ func loginRequestIsSameSite(r *http.Request) bool {
 
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !loginRequestIsSameSite(r) {
-		writeProblem(w, r, http.StatusUnsupportedMediaType, "invalid_request", "Sign-in requires a same-site application/json request")
+		httpapi.WriteProblem(w, r, http.StatusUnsupportedMediaType, "invalid_request", "Sign-in requires a same-site application/json request")
 		return
 	}
 	var req loginRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
@@ -166,13 +160,13 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, adminentity.ErrRateLimited):
 			w.Header().Set("Retry-After", "300")
-			writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many sign-in attempts; try again later")
+			httpapi.WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many sign-in attempts; try again later")
 		case errors.Is(err, adminentity.ErrMFARequired):
-			writeProblem(w, r, http.StatusUnauthorized, "mfa_required", "TOTP verification code required")
+			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "mfa_required", "TOTP verification code required")
 		case errors.Is(err, adminentity.ErrInvalidMFACode), errors.Is(err, adminentity.ErrMFACodeReused), errors.Is(err, adminentity.ErrInvalidCredentials):
-			writeProblem(w, r, http.StatusUnauthorized, "invalid_credentials", "Invalid email, password, or MFA code")
+			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "invalid_credentials", "Invalid email, password, or MFA code")
 		default:
-			writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Authentication failed")
+			httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Authentication failed")
 		}
 		return
 	}
@@ -187,7 +181,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   int(adminentity.SessionTTL.Seconds()),
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{
 		"actor":      res.Actor,
 		"csrf_token": res.RawCSRFToken,
 	})
@@ -208,7 +202,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request, actor adm
 }
 
 func (h *Handler) handleMe(w http.ResponseWriter, _ *http.Request, actor adminentity.SessionActor) {
-	writeJSON(w, http.StatusOK, actor)
+	httpapi.WriteJSON(w, http.StatusOK, actor)
 }
 
 type createRealmRequest struct {
@@ -221,13 +215,13 @@ type createRealmRequest struct {
 func (h *Handler) handleCreateRealm(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
 	if err := h.adminSvc.AuthorizeGlobal(actor); err != nil {
 		h.recordDenied(r, actor, "realm", "", "create_realm")
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required")
+		httpapi.WriteProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required")
 		return
 	}
 
 	var req createRealmRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
@@ -240,24 +234,20 @@ func (h *Handler) handleCreateRealm(w http.ResponseWriter, r *http.Request, acto
 	if err != nil {
 		switch {
 		case errors.Is(err, realmentity.ErrRealmConflict):
-			writeProblem(w, r, http.StatusConflict, "realm_conflict", "Realm slug already exists")
-		case errors.Is(err, realmentity.ErrInvalidSlug), errors.Is(err, realmentity.ErrSlugReserved),
-			errors.Is(err, realmentity.ErrInvalidSettings), errors.Is(err, realmentity.ErrInvalidTheme),
-			errors.Is(err, realmentity.ErrInvalidLogo):
-			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
+			httpapi.WriteProblem(w, r, http.StatusConflict, "realm_conflict", "Realm slug already exists")
 		default:
-			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
+			httpapi.WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 		}
 		return
 	}
 
-	w.Header().Set("ETag", formatVersionETag(created.Version))
-	writeJSON(w, http.StatusCreated, created)
+	w.Header().Set("ETag", httpapi.VersionETag(created.Version))
+	httpapi.WriteJSON(w, http.StatusCreated, created)
 }
 
 func (h *Handler) handleListRealms(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
-	limit := parseIntQuery(r, "limit", 25)
-	offset := parseIntQuery(r, "offset", 0)
+	limit := httpapi.IntQuery(r, "limit", 25)
+	offset := httpapi.IntQuery(r, "offset", 0)
 
 	var allowed []uuid.UUID
 	if !actor.IsGlobalAdmin {
@@ -268,35 +258,29 @@ func (h *Handler) handleListRealms(w http.ResponseWriter, r *http.Request, actor
 	}
 	items, err := h.realmSvc.List(r.Context(), actor.IsGlobalAdmin, allowed, limit, offset)
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Unable to list realms")
+		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Unable to list realms")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (h *Handler) handleGetRealm(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
-	realmID, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
-		return
-	}
-	if err := h.adminSvc.AuthorizeRealm(actor, realmID); err != nil {
-		h.recordDenied(r, actor, "realm", realmID.String(), "get_realm")
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Insufficient permissions for target realm")
+	realmID, ok := h.authorizedRealmID(w, r, actor, "get_realm")
+	if !ok {
 		return
 	}
 
 	item, err := h.realmSvc.GetByID(r.Context(), realmID)
 	if err != nil {
 		if errors.Is(err, realmentity.ErrRealmNotFound) {
-			writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
+			httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 			return
 		}
-		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to load realm")
+		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to load realm")
 		return
 	}
-	w.Header().Set("ETag", formatVersionETag(item.Version))
-	writeJSON(w, http.StatusOK, item)
+	w.Header().Set("ETag", httpapi.VersionETag(item.Version))
+	httpapi.WriteJSON(w, http.StatusOK, item)
 }
 
 type updateRealmRequest struct {
@@ -308,48 +292,32 @@ type updateRealmRequest struct {
 }
 
 func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
-	realmID, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
-		return
-	}
-	if err := h.adminSvc.AuthorizeRealm(actor, realmID); err != nil {
-		h.recordDenied(r, actor, "realm", realmID.String(), "update_realm")
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Insufficient permissions for target realm")
+	realmID, ok := h.authorizedRealmID(w, r, actor, "update_realm")
+	if !ok {
 		return
 	}
 
 	var req updateRealmRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	// Disabling or re-enabling a realm is reserved to global administrators, as on /disable.
 	if req.Status != nil {
 		if err := h.adminSvc.AuthorizeGlobal(actor); err != nil {
 			h.recordDenied(r, actor, "realm", realmID.String(), "update_realm_status")
-			writeProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required to change the realm status")
+			httpapi.WriteProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required to change the realm status")
 			return
 		}
 	}
 
-	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), req.Version)
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), req.Version)
 	if !ok {
-		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header or version field is required for optimistic concurrency")
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header or version field is required for optimistic concurrency")
 		return
 	}
-	if req.Settings != nil {
-		if err := req.Settings.Validate(); err != nil {
-			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
-			return
-		}
-		if err := realmusecase.ValidateClaimSettings(r.Context(), h.identitySvc, realmID, *req.Settings); err != nil {
-			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
-			return
-		}
-	}
 
-	updated, err := h.realmSvc.Update(r.Context(), "administrator", &actor.AdminID, outbound.RealmUpdateParams{
+	updated, err := h.realmSvc.Update(r.Context(), auditentity.ActorAdministrator, &actor.AdminID, outbound.RealmUpdateParams{
 		ID:              realmID,
 		ExpectedVersion: expectedVersion,
 		DisplayName:     req.DisplayName,
@@ -358,35 +326,28 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 		Theme:           req.Theme,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, realmentity.ErrRealmNotFound):
-			writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
-		case errors.Is(err, realmentity.ErrRealmConflict):
-			writeProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
-		default:
-			writeProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
-		}
+		httpapi.WriteRealmUpdateError(w, r, err)
 		return
 	}
 
-	w.Header().Set("ETag", formatVersionETag(updated.Version))
-	writeJSON(w, http.StatusOK, updated)
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, updated)
 }
 
 func (h *Handler) handleDisableRealm(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
 	if err := h.adminSvc.AuthorizeGlobal(actor); err != nil {
 		h.recordDenied(r, actor, "realm", r.PathValue("id"), "disable_realm")
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required")
+		httpapi.WriteProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required")
 		return
 	}
 	realmID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
 		return
 	}
-	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), nil)
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
 	if !ok {
-		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
 		return
 	}
 
@@ -394,31 +355,31 @@ func (h *Handler) handleDisableRealm(w http.ResponseWriter, r *http.Request, act
 	if err != nil {
 		switch {
 		case errors.Is(err, realmentity.ErrRealmNotFound):
-			writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
+			httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 		case errors.Is(err, realmentity.ErrRealmConflict):
-			writeProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
+			httpapi.WriteProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
 		default:
-			writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to disable realm")
+			httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to disable realm")
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, disabled)
+	httpapi.WriteJSON(w, http.StatusOK, disabled)
 }
 
 func (h *Handler) handleDeleteRealm(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
 	if err := h.adminSvc.AuthorizeGlobal(actor); err != nil {
 		h.recordDenied(r, actor, "realm", r.PathValue("id"), "delete_realm")
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required")
+		httpapi.WriteProblem(w, r, http.StatusForbidden, "forbidden", "Global administrator privilege required")
 		return
 	}
 	realmID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
 		return
 	}
-	expectedVersion, ok := extractExpectedVersion(r.Header.Get("If-Match"), nil)
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
 	if !ok {
-		writeProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required")
 		return
 	}
 
@@ -426,25 +387,19 @@ func (h *Handler) handleDeleteRealm(w http.ResponseWriter, r *http.Request, acto
 		var depErr *realmentity.DependencyError
 		switch {
 		case errors.Is(err, realmentity.ErrRealmNotFound):
-			writeProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
+			httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 		case errors.Is(err, realmentity.ErrRealmConflict):
-			writeProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
+			httpapi.WriteProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
 		case errors.Is(err, realmentity.ErrRealmMustBeDisabled):
-			writeProblem(w, r, http.StatusConflict, "realm_not_disabled", "Realm must be disabled before permanent deletion")
+			httpapi.WriteProblem(w, r, http.StatusConflict, "realm_not_disabled", "Realm must be disabled before permanent deletion")
 		case errors.As(err, &depErr):
-			w.Header().Set("Content-Type", "application/problem+json")
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(ProblemDetail{
-				Type:         "https://identra.dev/problems/realm_has_dependencies",
-				Title:        http.StatusText(http.StatusConflict),
-				Status:       http.StatusConflict,
-				Detail:       depErr.Error(),
-				Instance:     r.URL.Path,
-				UsersCount:   &depErr.UsersCount,
-				ClientsCount: &depErr.ClientsCount,
+			httpapi.WriteProblemDocument(w, http.StatusConflict, dependencyProblem{
+				ProblemDetail: httpapi.NewProblem(r, http.StatusConflict, "realm_has_dependencies", depErr.Error()),
+				UsersCount:    &depErr.UsersCount,
+				ClientsCount:  &depErr.ClientsCount,
 			})
 		default:
-			writeProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete realm")
+			httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete realm")
 		}
 		return
 	}
@@ -457,7 +412,7 @@ func (h *Handler) recordDenied(r *http.Request, actor adminentity.SessionActor, 
 	}
 	_ = h.auditSvc.Record(r.Context(), auditentity.Event{
 		EventType:    "admin.access.denied",
-		ActorType:    "administrator",
+		ActorType:    auditentity.ActorAdministrator,
 		ActorID:      &actor.AdminID,
 		ResourceType: resourceType,
 		ResourceID:   resourceID,
@@ -466,59 +421,18 @@ func (h *Handler) recordDenied(r *http.Request, actor adminentity.SessionActor, 
 	})
 }
 
-func decodeStrictJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	return nil
-}
-
-func extractExpectedVersion(ifMatch string, bodyVersion *int) (int, bool) {
-	if ifMatch != "" {
-		cleaned := strings.Trim(strings.TrimPrefix(strings.TrimSpace(ifMatch), "W/"), `"`)
-		if v, err := strconv.Atoi(cleaned); err == nil && v > 0 {
-			return v, true
-		}
-		return 0, false
-	}
-	if bodyVersion != nil && *bodyVersion > 0 {
-		return *bodyVersion, true
-	}
-	return 0, false
-}
-
-func formatVersionETag(version int) string {
-	return `"` + strconv.Itoa(version) + `"`
-}
-
-func parseIntQuery(r *http.Request, name string, fallback int) int {
-	raw := r.URL.Query().Get(name)
-	if raw == "" {
-		return fallback
-	}
-	v, err := strconv.Atoi(raw)
+// authorizedRealmID parses the {id} path value and checks the actor may act on that realm.
+// On failure it writes the problem response, records denials, and returns false.
+func (h *Handler) authorizedRealmID(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor, action string) (uuid.UUID, bool) {
+	realmID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		return fallback
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid realm UUID")
+		return uuid.Nil(), false
 	}
-	return v
-}
-
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
-}
-
-func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(ProblemDetail{
-		Type:     "https://identra.dev/problems/" + code,
-		Title:    http.StatusText(status),
-		Status:   status,
-		Detail:   detail,
-		Instance: r.URL.Path,
-	})
+	if err := h.adminSvc.AuthorizeRealm(actor, realmID); err != nil {
+		h.recordDenied(r, actor, "realm", realmID.String(), action)
+		httpapi.WriteProblem(w, r, http.StatusForbidden, "forbidden", "Insufficient permissions for target realm")
+		return uuid.Nil(), false
+	}
+	return realmID, true
 }

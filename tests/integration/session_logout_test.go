@@ -100,8 +100,8 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
-	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events)
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events, nil)
+	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events, nil)
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
 	identities := identityusecase.NewService(
 		postgres.NewIdentityRepository(pool),
@@ -110,6 +110,7 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 		txManager,
 		events,
 		identityusecase.SchemaReferenceGuard(realms, clients),
+		nil,
 	)
 
 	f := &lifecycleFixture{t: t, ctx: ctx, pool: pool, realms: map[string]*lifecycleRealm{}, realmSvc: realms, clientSvc: clients, identitySvc: identities}

@@ -68,10 +68,11 @@ func TestPostgreSQL19ServiceAccountManagementAPI(t *testing.T) {
 	}
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
-	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events)
+	identityRepo := postgres.NewIdentityRepository(pool)
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events, identityRepo)
+	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events, identityRepo)
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
-	identities := identityusecase.NewService(postgres.NewIdentityRepository(pool), hasher, cryptoadapter.NewHKDFIndexHasher(masterKey), txManager, events, nil)
+	identities := identityusecase.NewService(identityRepo, hasher, cryptoadapter.NewHKDFIndexHasher(masterKey), txManager, events, nil, nil)
 
 	type realmFixture struct {
 		realm  realmentity.Realm

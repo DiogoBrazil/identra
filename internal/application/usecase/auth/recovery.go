@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
@@ -110,32 +110,22 @@ func (s *RecoveryService) deliverPasswordReset(ctx context.Context, rl realmenti
 		return nil
 	}
 
-	raw, hash, err := generateTokenPair()
-	if err != nil {
-		return err
-	}
+	raw, hash := generateTokenPair()
 	run := func(txCtx context.Context) error {
 		if err := s.tokens.CreateActionToken(txCtx, rl.ID, user.ID, authentity.PurposePasswordReset, nil, strings.ToLower(strings.TrimSpace(recipient)), hash, s.now().Add(authentity.PasswordResetTTL)); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.recovery.password_reset.issued",
-				ActorType:    "user",
-				ActorID:      &user.ID,
-				ResourceType: "action_token",
-				ResourceID:   user.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.recovery.password_reset.issued",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &user.ID,
+			ResourceType: "action_token",
+			ResourceID:   user.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return err
 	}
@@ -159,9 +149,8 @@ func (s *RecoveryService) ResetTokenValid(ctx context.Context, rl realmentity.Re
 }
 
 func (s *RecoveryService) CompletePasswordReset(ctx context.Context, rl realmentity.Realm, rawToken, newPassword string) error {
-	minLen := effectiveMinPasswordLength(rl)
-	if len([]rune(newPassword)) < minLen {
-		return fmt.Errorf("%w: minimum length is %d", authentity.ErrWeakPassword, minLen)
+	if err := authentity.CheckPasswordLength(rl.Settings, newPassword); err != nil {
+		return err
 	}
 	if !s.ResetTokenValid(ctx, rl, rawToken) {
 		return authentity.ErrActionTokenInvalid
@@ -179,24 +168,17 @@ func (s *RecoveryService) CompletePasswordReset(ctx context.Context, rl realment
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.recovery.password_reset.completed",
-				ActorType:    "user",
-				ActorID:      &userID,
-				ResourceType: "user",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.recovery.password_reset.completed",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &userID,
+			ResourceType: "user",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return err
 	}
