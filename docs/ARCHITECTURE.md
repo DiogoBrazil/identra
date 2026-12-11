@@ -16,7 +16,7 @@ internal/
 │   ├── port/outbound/      # Contratos de saída (repositórios, TxManager, cripto, SMTP, rate limit, logout)
 │   └── usecase/            # Casos de uso / serviços de aplicação (orquestração e regras de aplicação)
 ├── adapters/
-│   ├── inbound/            # Pontos de entrada (HTTP raiz, Admin REST API, Auth SSR UI, OIDC Provider)
+│   ├── inbound/            # Pontos de entrada (HTTP raiz, Admin REST API, API de gerenciamento, Auth SSR UI, OIDC Provider)
 │   └── outbound/           # Implementações concretas (PostgreSQL, Argon2id/AES-GCM/ES256/TOTP, SMTP, HTTP anti-SSRF, rate limiter)
 ├── infrastructure/         # Configuração, pool/migrations PostgreSQL, factory *http.Server, logger/métricas
 ├── bootstrap/              # Composition Root: único local que instancia e conecta implementações concretas
@@ -33,8 +33,9 @@ internal/
   - `http/`: Router raiz, isolamento por host (`PUBLIC_BASE_URL` vs `ADMIN_BASE_URL`), `/healthz`, `/readyz`, middlewares de segurança (CSP, HSTS, limite de payload, request ID).
   - `http/admin/`: REST API administrativa (`/api/v1/admin/*`), consumindo exclusivamente interfaces `inbound.*UseCase`.
   - `http/auth/`: Páginas SSR de autenticação, MFA, recuperação de senha, verificação de e-mail e consentimento OIDC.
+  - `http/management/`: API de gerenciamento por realm (`/realms/{slug}/api/v1/*`) para contas de serviço (`client_credentials`), com checagem ao vivo de permissões ([ADR-0009](adr/0009-contas-de-servico-e-api-de-gerenciamento.md)).
   - `http/sessioncookie/`: Nomes e limpeza de cookies SSO compartilhados apenas entre adapters HTTP inbound.
-  - `oidc/`: Provedor OAuth 2.0 / OpenID Connect multi-realm (`zitadel/oidc/v3`), usando `outbound.TxManager` e `TransactionalGrantStore` para trocas atômicas em `/token`.
+  - `oidc/`: Provedor OAuth 2.0 / OpenID Connect multi-realm (`zitadel/oidc/v3`), usando `outbound.TxManager` e `TransactionalGrantStore` para trocas atômicas em `/token`. Também emite os tokens `client_credentials` das contas de serviço, fornece o verificador desses tokens (`ServiceAccountVerifier`) e encaminha `/realms/{slug}/api/v1/*` ao handler de gerenciamento com o realm já resolvido.
 - **`internal/adapters/outbound/*`**:
   - `postgres/`: `TxManager` (propaga transações com `set_config` RLS via `context.Context`) e todos os repositórios PostgreSQL 19.
   - `crypto/`: `EnvelopeCipher` (HKDF-SHA256 + AES-256-GCM), `PasswordHasher` (Argon2id), `ES256KeyGenerator`, `OTPProvider` (`pquerna/otp`) e `HKDFIndexHasher`.
@@ -68,7 +69,7 @@ Toda injeção de dependências é **explícita via construtores** (e structs `D
 1. `bootstrap.RunServe()` carrega `config.Config`, inicializa `telemetry.NewLogger` e abre `*pgxpool.Pool`.
 2. Instancia os adapters outbound (`postgres.NewTxManager`, `crypto.*`, `ratelimit.*`, `httpclient.*`, `mail.NewSMTPSender` opcional e `postgres.New*Repository`).
 3. Instancia os casos de uso (`audit`, `realm`, `admin`, `client`, `key`, `identity`, `notify`, `auth/{service,mfa,recovery,verification}`), passando apenas interfaces.
-4. Instancia os handlers inbound (`adminhttp.NewHandler`, `authhttp.NewHandler`, `inboundoidc.NewMultiRealmHandler`, `inboundhttp.NewRouter`).
+4. Instancia os handlers inbound (`adminhttp.NewHandler`, `authhttp.NewHandler`, `managementhttp.NewHandler`, `inboundoidc.NewMultiRealmHandler`, `inboundhttp.NewRouter`). O handler de gerenciamento entra no provedor OIDC por `ProviderConfig.Management`.
 5. Sobe os listeners HTTP/metrics e o worker assíncrono do outbox com graceful shutdown.
 
 ### Transações e Isolamento Multi-Realm (RLS)

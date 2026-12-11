@@ -113,9 +113,41 @@ Every realm with an e-mail attribute (realm settings → *E-mail e recuperação
 
 - `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. Without `id_token_hint`, a `GET` redirects to `/realms/{slug}/logout/confirm` and the session ends only when that page's same-origin form, with its anti-forgery token, is posted; RPs should always send `id_token_hint`. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
 - Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same, and so does activating or changing a TOTP factor (on the account page the session that confirmed the code stays). Changing or disabling the factor on the account page asks for the password and a current code (or a recovery code).
+- The realm management API (`/realms/{slug}/api/v1`) allows 1200 requests per minute per client IP and 600 per realm and IP (`429`).
 - `/token` and `/introspect` allow 600 requests per minute per client IP and 300 per minute per realm and IP (`429 temporarily_unavailable`, `Retry-After: 60`). Keep `TRUSTED_PROXIES` accurate, or every client behind the proxy shares one budget.
 - A refresh grant drops scopes removed from the client's `allowed_scopes`; the narrowed scopes apply from the next refresh.
 - JWT access tokens validated locally by resource servers remain valid until they expire (60–900 s, per client). Use introspection or `access_token_format: "opaque"` for immediate revocation.
+
+### Integrating an external API
+
+A resource server (an API that receives the user's access token) needs no secret to validate tokens. It needs one only to call Identra itself. See [ADR-0009](adr/0009-contas-de-servico-e-api-de-gerenciamento.md) and [api/management-openapi.yaml](../api/management-openapi.yaml).
+
+1. **Validate user tokens locally.**
+   - Read `jwks_uri` from the realm discovery document and cache the keys. Refetch them, rate-limited, on an unknown `kid`.
+   - Accept only `alg ES256` and `typ at+jwt`.
+   - Check:
+     - `iss` exactly equal to the realm issuer;
+     - `aud` containing the API's identifier;
+     - `exp`/`nbf`, with a small skew;
+     - `scope` and, optionally, `client_id`.
+   - The client the users log in with must list the API's identifier in its *audiences*.
+2. **Call Identra as the API itself.**
+   - Register the API as a confidential client with a **service account** and only the permissions it needs (for example `identra:users:read`). It needs no redirect URI.
+   - Get a token with `grant_type=client_credentials`, sending `client_id`/secret through HTTP Basic, and cache it until shortly before `expires_in`.
+   - Call `{issuer}/api/v1/...` with `Authorization: Bearer`.
+3. **Suggested `.env` for the API:**
+   ```dotenv
+   IDENTRA_ISSUER=https://id.example.com/realms/acme   # endpoints come from discovery
+   IDENTRA_AUDIENCE=orders-api                         # expected in "aud" of user tokens
+   IDENTRA_ALLOWED_CLIENT_IDS=orders-web               # optional: clients whose tokens are accepted
+   IDENTRA_CLIENT_ID=orders-api                        # this API's service account
+   IDENTRA_CLIENT_SECRET_FILE=/run/secrets/identra_client_secret
+   ```
+   - Prefer a secret file or vault to a plain variable.
+   - Never put the secret in a browser bundle.
+   - Rotate it with *Rotacionar segredo* and a grace period.
+
+Disabling the client, turning its service account off or withdrawing a permission takes effect on the next call, even for tokens already issued. Writes appear in the audit log with `actor_type` `client`.
 
 ### Cross-origin calls (CORS)
 

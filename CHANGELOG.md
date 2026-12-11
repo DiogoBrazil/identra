@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Service accounts and the realm management API (ADR-0009):
+  - Confidential clients can get `settings.service_account` with permissions `identra:users:read|write`, `identra:clients:read|write` and `identra:realm:read|write`, configured in the Admin Console. Such a client needs no redirect URI.
+  - `client_credentials` grant (`client_secret_basic`) on `/realms/{slug}/token`. It issues a JWT `typ at+jwt` addressed only to `{issuer}/api/v1`, and is advertised in discovery.
+  - `/realms/{slug}/api/v1/{users,clients,realm}` (`api/management-openapi.yaml`):
+    - permissions are checked live on every call;
+    - sensitive attributes are masked;
+    - a service account cannot create, change or take over service accounts, nor change itself;
+    - writes are audited as `actor_type` `client`.
 - Mandatory e-mail verification before sign-in for realms with an e-mail attribute (migration `00009` marks existing users verified):
   - Self-registration no longer asks for a password; the verification link lets the user choose it.
   - Admin user creation accepts `email_verified` and an optional password; unverified users receive a link automatically. New `POST /api/v1/admin/realms/{id}/users/{user_id}/send-verification`.
@@ -33,6 +41,8 @@ All notable changes to this project will be documented in this file.
 - Retention janitor removing expired grants, sessions, action tokens, admin sessions and finished e-mail jobs every 15 minutes (migration `00013`).
 
 ### Changed
+- Scopes starting with `identra:` are reserved and refused in `allowed_scopes` and `default_scopes`.
+- Use cases that write clients, update the realm or delete users take the audit actor type (`administrator` or `client`).
 - JWT access tokens follow RFC 9068: header `typ: at+jwt` and a `scope` claim. ID tokens are issued with `aud = [client_id]` only.
 - Introspection answers only the issuing client or a confidential client listed in the token's audiences; others get `active: false`.
 - CORS on protocol endpoints admits only origins listed in `allowed_origins` of the realm's active clients, without credentials. Discovery and JWKS stay open.

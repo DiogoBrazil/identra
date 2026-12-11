@@ -14,6 +14,7 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
   - Claims configurable per realm (standard OIDC claims) and per client (custom claims and token destinations); sensitive attributes are never released
   - Refresh Token Rotation with atomic `SELECT ... FOR UPDATE` and reuse family revocation
   - Token Introspection (RFC 7662) and Revocation (RFC 7009)
+  - Service accounts: `client_credentials` grant for confidential clients with admin-granted permissions, used to call the per-realm management API (`/realms/{slug}/api/v1`, documented in [api/management-openapi.yaml](api/management-openapi.yaml)); see "Integrating an external API" in [docs/OPERATIONS.md](docs/OPERATIONS.md)
   - Per-session RP-Initiated Logout that revokes the session's tokens across clients, explicit "end all sessions", and SSRF-safe Back-Channel Logout
 - **Adaptive Identity & MFA**:
   - Dynamic per-realm user profiles validated with compiled JSON Schema Draft 2020-12 (`additionalProperties: false`), NFKC normalization, RE2 patterns, and atomic uniqueness enforcement
@@ -86,6 +87,8 @@ IDENTRA_TEST_MIGRATOR_DATABASE_URL="postgres://identra_migrator:identra_migrator
 IDENTRA_TEST_DATABASE_URL="postgres://identra_app:identra_app_dev_password@127.0.0.1:5435/identra?sslmode=disable" \
 go test -race -v ./tests/integration/...
 ```
+
+`TestPostgreSQL19SingleAdministratorBootstrap` needs a disposable database with no administrator. Against a database where `serve` already created one, add `-skip TestPostgreSQL19SingleAdministratorBootstrap`. The suite creates throwaway realms and leaves them in the database.
 
 ## License
 
