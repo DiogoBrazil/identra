@@ -639,11 +639,12 @@ func deriveAccountIdentity(def identityentity.SchemaDefinition, u identityentity
 		displayName = u.ID.String()[:8]
 	}
 	parts := strings.Fields(displayName)
+	runes := []rune(displayName)
 	switch {
 	case len(parts) >= 2:
 		initials = strings.ToUpper(string([]rune(parts[0])[0]) + string([]rune(parts[len(parts)-1])[0]))
-	case len(displayName) >= 2:
-		initials = strings.ToUpper(string([]rune(displayName)[:2]))
+	case len(runes) >= 2:
+		initials = strings.ToUpper(string(runes[:2]))
 	default:
 		initials = "ID"
 	}
