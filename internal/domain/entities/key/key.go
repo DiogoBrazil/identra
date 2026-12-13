@@ -4,6 +4,7 @@ package key
 import (
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"time"
 	"uuid"
 )
@@ -24,6 +25,12 @@ const (
 	RotationPeriodic  RotationMode = "periodic"
 	RotationEmergency RotationMode = "emergency"
 )
+
+// MaxGracePeriod bounds how long a rotated-out key keeps verifying tokens.
+const MaxGracePeriod = 7 * 24 * time.Hour
+
+// ErrInvalidRotation reports an invalid key rotation request.
+var ErrInvalidRotation = errors.New("invalid key rotation request")
 
 // GeneratedSigningKey represents a freshly generated asymmetric signing key pair
 // with an encrypted private key for storage and a public JWK for JWKS.

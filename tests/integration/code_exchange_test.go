@@ -64,12 +64,12 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 	}
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events)
+	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events, nil)
 	rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: "code-tx-" + uuid.NewV4().String()[:8], DisplayName: "Code Transaction"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events)
+	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events, nil)
 	const redirect = "https://app.example.test/callback"
 	registered, err := clients.Create(ctx, rl.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID: "code-client", Name: "Code Client", ClientType: cliententity.TypePublic, RedirectURIs: []string{redirect},

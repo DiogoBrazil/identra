@@ -34,8 +34,6 @@ import (
 	maintenanceusecase "github.com/DiogoBrazil/identra/internal/application/usecase/maintenance"
 	notifyusecase "github.com/DiogoBrazil/identra/internal/application/usecase/notify"
 	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
-	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
-	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/config"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/httpserver"
@@ -97,12 +95,12 @@ func RunServe() error {
 
 	// Core application use cases
 	auditUC := auditusecase.NewService(auditRepo)
-	realmUC := realmusecase.NewService(realmRepo, keyGen, txManager, auditUC)
+	realmUC := realmusecase.NewService(realmRepo, keyGen, txManager, auditUC, identityRepo)
 	adminUC := adminusecase.NewService(adminRepo, hasher, cipher, totpProvider, txManager, auditUC, adminLimiter)
 	if err := EnsureBootstrapAdmin(ctx, adminUC, logger); err != nil {
 		return err
 	}
-	clientUC := clientusecase.NewService(clientRepo, txManager, auditUC)
+	clientUC := clientusecase.NewService(clientRepo, txManager, auditUC, identityRepo)
 	keyUC := keyusecase.NewService(keyRepo, keyRepo, keyGen, txManager, auditUC)
 	identityUC := identityusecase.NewService(
 		identityRepo,
@@ -111,6 +109,7 @@ func RunServe() error {
 		txManager,
 		auditUC,
 		identityusecase.SchemaReferenceGuard(realmUC, clientUC),
+		realmRepo,
 	)
 
 	// OIDC PostgreSQL repository (also serves as AuthFlowStore and LogoutNotifier)
@@ -245,7 +244,7 @@ func RunServe() error {
 		TokenEncKey:   tokenEncKey,
 		TokenEncKeyID: "identra-v1",
 		CookieSecure:  cfg.CookieSecure,
-		Lookup:        &realmLookupAdapter{uc: realmUC},
+		Lookup:        realmRepo,
 		Repository:    oidcRepo,
 		Tx:            txManager,
 		// Generous per-IP budgets: they bound floods of client-authentication and token lookups
@@ -329,21 +328,6 @@ func RunServe() error {
 		}
 		return srv.Shutdown(shutCtx)
 	}
-}
-
-type realmLookupAdapter struct {
-	uc inbound.RealmReader
-}
-
-func (a *realmLookupAdapter) GetActiveBySlug(ctx context.Context, slug string) (oidcentity.RealmInfo, error) {
-	r, err := a.uc.GetBySlug(ctx, slug)
-	if err != nil {
-		return oidcentity.RealmInfo{}, err
-	}
-	if r.Status != realmentity.StatusActive {
-		return oidcentity.RealmInfo{}, oidcentity.ErrRealmDisabled
-	}
-	return oidcentity.RealmInfo{ID: r.ID, Slug: r.Slug}, nil
 }
 
 // serviceAccountVerifier adapts the OIDC service account verifier to the management API port.

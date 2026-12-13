@@ -5,7 +5,9 @@ package auth
 import (
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
@@ -33,6 +35,7 @@ var (
 	ErrInvalidMFACode          = errors.New("invalid MFA verification code")
 	ErrMFACodeReused           = errors.New("TOTP code already used in this time window")
 	ErrInvalidRecovery         = errors.New("invalid or already used recovery code")
+	ErrMFAPolicyRequired       = errors.New("the realm requires multi-factor authentication")
 	ErrActionTokenInvalid      = errors.New("action token is invalid, expired, or already consumed")
 	ErrRecoveryUnavailable     = errors.New("password recovery is not available for this realm")
 	ErrEmailNotVerified        = errors.New("e-mail address not verified")
@@ -112,6 +115,25 @@ type VerificationToken struct {
 
 // EmailVerificationRequired reports whether users of rl must verify their e-mail before signing in.
 // It applies to every realm with an e-mail attribute; without one there is nothing to verify.
+// WeakPasswordError reports a password shorter than the realm minimum; it matches ErrWeakPassword.
+type WeakPasswordError struct {
+	MinLength int
+}
+
+func (e *WeakPasswordError) Error() string {
+	return fmt.Sprintf("%v: minimum length is %d", ErrWeakPassword, e.MinLength)
+}
+
+func (e *WeakPasswordError) Unwrap() error { return ErrWeakPassword }
+
+// CheckPasswordLength enforces the realm minimum password length, counted in characters.
+func CheckPasswordLength(s realmentity.Settings, password string) error {
+	if minLen := s.EffectivePasswordMinLength(); utf8.RuneCountInString(password) < minLen {
+		return &WeakPasswordError{MinLength: minLen}
+	}
+	return nil
+}
+
 func EmailVerificationRequired(rl realmentity.Realm) bool {
 	return rl.Settings.RecoveryEmailAttribute != ""
 }

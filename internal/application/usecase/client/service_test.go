@@ -176,7 +176,7 @@ func (m *memClientRepo) ListActiveSecretHashes(_ context.Context, realmID uuid.U
 
 func TestClientSecretGenerationAndRotation(t *testing.T) {
 	ctx := context.Background()
-	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil)
+	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil, nil)
 	realmID := uuid.NewV7()
 
 	res, err := svc.Create(ctx, realmID, "administrator", nil, inbound.CreateClientParams{
@@ -222,7 +222,7 @@ func TestClientSecretGenerationAndRotation(t *testing.T) {
 }
 
 func TestClaimMappingScopesMustBeAllowedByClient(t *testing.T) {
-	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil)
+	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil, nil)
 	ctx := context.Background()
 	realmID := uuid.NewV7()
 	settings := cliententity.DefaultSettings()
@@ -247,7 +247,7 @@ func TestClaimMappingScopesMustBeAllowedByClient(t *testing.T) {
 }
 
 func TestServiceAccountRules(t *testing.T) {
-	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil)
+	svc := NewService(newMemClientRepo(), &fakes.TxManager{}, nil, nil)
 	ctx := context.Background()
 	realmID := uuid.NewV7()
 	withSA := func(enabled bool, perms ...string) *cliententity.Settings {

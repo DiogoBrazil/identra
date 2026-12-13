@@ -49,7 +49,7 @@ func TestPostgreSQL19RLSAndRealmIsolation(t *testing.T) {
 	}
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	auditSvc := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realmSvc := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditSvc)
+	realmSvc := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditSvc, nil)
 
 	slugA := "rls-a-" + uuid.NewV4().String()[:8]
 	slugB := "rls-b-" + uuid.NewV4().String()[:8]
@@ -132,8 +132,8 @@ func TestPostgreSQL19IdentitySchemaUniquenessAndRLS(t *testing.T) {
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 4)
 	auditSvc := auditusecase.NewService(postgres.NewAuditRepository(pool))
-	realmSvc := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditSvc)
-	idSvc := identityusecase.NewService(postgres.NewIdentityRepository(pool), hasher, indexHasher, txManager, auditSvc, nil)
+	realmSvc := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, auditSvc, nil)
+	idSvc := identityusecase.NewService(postgres.NewIdentityRepository(pool), hasher, indexHasher, txManager, auditSvc, nil, nil)
 
 	realmA, err := realmSvc.Create(ctx, nil, inbound.CreateRealmParams{Slug: "id-a-" + uuid.NewV4().String()[:8], DisplayName: "ID A"})
 	if err != nil {

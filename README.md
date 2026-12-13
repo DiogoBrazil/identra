@@ -88,6 +88,8 @@ IDENTRA_TEST_DATABASE_URL="postgres://identra_app:identra_app_dev_password@127.0
 go test -race -v ./tests/integration/...
 ```
 
+`make test`, `make test-e2e` and `make test-integration` run the same suites through `scripts/go-test.sh`: it prints each package result, the output of failed packages only, and a colored count of passed, failed and skipped tests and subtests at the end. It exits with the `go test` status.
+
 `TestPostgreSQL19SingleAdministratorBootstrap` needs a disposable database with no administrator. Against a database where `serve` already created one, add `-skip TestPostgreSQL19SingleAdministratorBootstrap`. The suite creates throwaway realms and leaves them in the database.
 
 ## License

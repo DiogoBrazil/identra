@@ -13,8 +13,11 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
 var _ inbound.IdentityUseCase = (*Service)(nil)
@@ -22,6 +25,11 @@ var _ inbound.IdentityUseCase = (*Service)(nil)
 // PublishGuard validates that a candidate schema does not break realm claims, recovery settings,
 // or client claim mappings before publication.
 type PublishGuard func(ctx context.Context, realmID uuid.UUID, next identityentity.SchemaDefinition) error
+
+// RealmLookup loads the realm whose password policy applies to new users.
+type RealmLookup interface {
+	GetByID(ctx context.Context, id uuid.UUID) (realmentity.Realm, error)
+}
 
 type schemaCacheKey struct {
 	realmID       uuid.UUID
@@ -36,6 +44,8 @@ type Service struct {
 	tx           outbound.TxManager
 	audit        inbound.AuditUseCase
 	publishGuard PublishGuard
+	// realms enforces the realm password policy on created users; nil skips that check.
+	realms RealmLookup
 
 	mu    sync.RWMutex
 	cache map[schemaCacheKey]*identityentity.CompiledSchema
@@ -49,6 +59,7 @@ func NewService(
 	tx outbound.TxManager,
 	audit inbound.AuditUseCase,
 	publishGuard PublishGuard,
+	realms RealmLookup,
 ) *Service {
 	return &Service{
 		repo:         repo,
@@ -57,6 +68,7 @@ func NewService(
 		tx:           tx,
 		audit:        audit,
 		publishGuard: publishGuard,
+		realms:       realms,
 		cache:        make(map[schemaCacheKey]*identityentity.CompiledSchema),
 	}
 }
@@ -73,24 +85,17 @@ func (s *Service) CreateSchemaDraft(ctx context.Context, realmID uuid.UUID, acto
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "user_schema.draft_created",
-				ActorType:    "administrator",
-				ActorID:      actorID,
-				ResourceType: "user_schema_version",
-				ResourceID:   out.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "user_schema.draft_created",
+			ActorType:    auditentity.ActorAdministrator,
+			ActorID:      actorID,
+			ResourceType: "user_schema_version",
+			ResourceID:   out.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, realmID, run)
 	return out, err
 }
 
@@ -139,25 +144,18 @@ func (s *Service) PublishSchema(ctx context.Context, realmID uuid.UUID, actorID 
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "user_schema.published",
-				ActorType:    "administrator",
-				ActorID:      actorID,
-				ResourceType: "user_schema_version",
-				ResourceID:   published.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-				Metadata:     map[string]any{"version_number": versionNumber},
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "user_schema.published",
+			ActorType:    auditentity.ActorAdministrator,
+			ActorID:      actorID,
+			ResourceType: "user_schema_version",
+			ResourceID:   published.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"version_number": versionNumber},
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, realmID, run)
 	if err != nil {
 		return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, err
 	}
@@ -178,6 +176,15 @@ func (s *Service) CreateUser(ctx context.Context, realmID uuid.UUID, actorType s
 }
 
 func (s *Service) CreateUserWithOptions(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, attrs map[string]any, password string, opts inbound.CreateUserOptions) (identityentity.User, error) {
+	if password != "" && s.realms != nil {
+		rl, err := s.realms.GetByID(ctx, realmID)
+		if err != nil {
+			return identityentity.User{}, err
+		}
+		if err := authentity.CheckPasswordLength(rl.Settings, password); err != nil {
+			return identityentity.User{}, err
+		}
+	}
 	schemaVer, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
 	if err != nil {
 		return identityentity.User{}, err
@@ -230,24 +237,17 @@ func (s *Service) CreateUserWithOptions(ctx context.Context, realmID uuid.UUID, 
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "user.created",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "user",
-				ResourceID:   created.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "user.created",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "user",
+			ResourceID:   created.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, realmID, run)
 	return created, err
 }
 
@@ -300,36 +300,95 @@ func (s *Service) ListUsers(ctx context.Context, realmID uuid.UUID, limit, offse
 }
 
 func (s *Service) UpdateUserProfile(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, patchAttrs map[string]any, isSelfEdit bool) (identityentity.User, error) {
-	schemaVer, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
-	if err != nil {
-		return identityentity.User{}, err
-	}
+	// Without the realm e-mail attribute no verification rule applies.
+	res, err := s.UpdateUser(ctx, realmentity.Realm{ID: realmID}, actorType, actorID, userID, expectedVersion,
+		inbound.UserUpdate{Attributes: patchAttrs, SelfEdit: isSelfEdit})
+	return res.User, err
+}
 
+// UpdateUser applies upd in one transaction. When the realm e-mail attribute changes, the address
+// becomes unverified unless upd.EmailVerified says otherwise.
+func (s *Service) UpdateUser(ctx context.Context, rl realmentity.Realm, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, upd inbound.UserUpdate) (inbound.UserUpdateResult, error) {
+	realmID := rl.ID
 	current, err := s.repo.GetUserByID(ctx, realmID, userID)
 	if err != nil {
-		return identityentity.User{}, err
+		return inbound.UserUpdateResult{}, err
 	}
 	if current.Version != expectedVersion {
-		return identityentity.User{}, identityentity.ErrUserConflict
+		return inbound.UserUpdateResult{}, identityentity.ErrUserConflict
 	}
 
-	merged := maps.Clone(current.Attributes)
+	// A request that only sets the verification state leaves the profile alone.
+	updateProfile := len(upd.Attributes) > 0 || upd.EmailVerified == nil
+	after := current
+	var schemaVersion int
+	var uniqueEntries []identityentity.UniqueAttributeEntry
+	if updateProfile {
+		schemaVer, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
+		if err != nil {
+			return inbound.UserUpdateResult{}, err
+		}
+		merged, err := mergeAttributes(compiled, current.Attributes, upd.Attributes, upd.SelfEdit)
+		if err != nil {
+			return inbound.UserUpdateResult{}, err
+		}
+		if uniqueEntries, err = s.buildUniqueEntries(realmID, compiled.Definition, merged); err != nil {
+			return inbound.UserUpdateResult{}, err
+		}
+		schemaVersion = schemaVer.VersionNumber
+		after.Attributes = merged
+	}
+
+	emailChanged := EmailChanged(current, after, rl.Settings.RecoveryEmailAttribute)
+	verified := current.EmailVerified() && !emailChanged
+	if upd.EmailVerified != nil {
+		verified = *upd.EmailVerified
+	}
+
+	var updated identityentity.User
+	run := func(txCtx context.Context) error {
+		updated = current
+		if updateProfile {
+			var err error
+			if updated, err = s.repo.UpdateUser(txCtx, realmID, userID, expectedVersion, after.Attributes, schemaVersion, uniqueEntries); err != nil {
+				return err
+			}
+			if err := s.recordUserEvent(txCtx, realmID, "user.updated", actorType, actorID, userID); err != nil {
+				return err
+			}
+		}
+		if verified == updated.EmailVerified() {
+			return nil
+		}
+		var err error
+		if updated, err = s.repo.SetEmailVerified(txCtx, realmID, userID, verified); err != nil {
+			return err
+		}
+		return s.recordUserEvent(txCtx, realmID, emailVerificationEvent(verified), actorType, actorID, userID)
+	}
+	if err := txaudit.InRealm(ctx, s.tx, realmID, run); err != nil {
+		return inbound.UserUpdateResult{}, err
+	}
+	return inbound.UserUpdateResult{User: updated, VerificationNeeded: emailChanged && !verified}, nil
+}
+
+// mergeAttributes applies patch to current, enforcing the schema and, for self edits, editability.
+func mergeAttributes(compiled *identityentity.CompiledSchema, current, patch map[string]any, selfEdit bool) (map[string]any, error) {
+	merged := maps.Clone(current)
 	if merged == nil {
 		merged = map[string]any{}
 	}
-
 	byName := make(map[string]identityentity.AttributeDefinition, len(compiled.Definition.Attributes))
 	for _, attr := range compiled.Definition.Attributes {
 		byName[attr.Name] = attr
 	}
-
-	for k, v := range patchAttrs {
+	for k, v := range patch {
 		attr, exists := byName[k]
 		if !exists {
-			return identityentity.User{}, fmt.Errorf("%w: unknown attribute %q", identityentity.ErrInvalidUserAttributes, k)
+			return nil, fmt.Errorf("%w: unknown attribute %q", identityentity.ErrInvalidUserAttributes, k)
 		}
-		if isSelfEdit && !attr.EditableByUser {
-			return identityentity.User{}, fmt.Errorf("%w: %s", identityentity.ErrAttributeNotEditable, k)
+		if selfEdit && !attr.EditableByUser {
+			return nil, fmt.Errorf("%w: %s", identityentity.ErrAttributeNotEditable, k)
 		}
 		if v == nil {
 			delete(merged, k)
@@ -337,75 +396,41 @@ func (s *Service) UpdateUserProfile(ctx context.Context, realmID uuid.UUID, acto
 			merged[k] = v
 		}
 	}
-
 	if _, err := compiled.ValidateAttributes(merged); err != nil {
-		return identityentity.User{}, err
+		return nil, err
 	}
+	return merged, nil
+}
 
-	uniqueEntries, err := s.buildUniqueEntries(realmID, compiled.Definition, merged)
-	if err != nil {
-		return identityentity.User{}, err
+func emailVerificationEvent(verified bool) string {
+	if verified {
+		return "user.email_verification.verified"
 	}
+	return "user.email_verification.revoked"
+}
 
-	var updated identityentity.User
-	run := func(txCtx context.Context) error {
-		var err error
-		updated, err = s.repo.UpdateUser(txCtx, realmID, userID, expectedVersion, merged, schemaVer.VersionNumber, uniqueEntries)
-		if err != nil {
-			return err
-		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "user.updated",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "user",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
-	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
-	return updated, err
+func (s *Service) recordUserEvent(ctx context.Context, realmID uuid.UUID, eventType, actorType string, actorID *uuid.UUID, userID uuid.UUID) error {
+	return txaudit.Record(ctx, s.audit, auditentity.Event{
+		RealmID:      &realmID,
+		EventType:    eventType,
+		ActorType:    actorType,
+		ActorID:      actorID,
+		ResourceType: "user",
+		ResourceID:   userID.String(),
+		Outcome:      auditentity.OutcomeSuccess,
+	})
 }
 
 func (s *Service) SetEmailVerified(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, verified bool) (identityentity.User, error) {
-	eventType := "user.email_verification.revoked"
-	if verified {
-		eventType = "user.email_verification.verified"
-	}
 	var updated identityentity.User
 	run := func(txCtx context.Context) error {
 		var err error
-		updated, err = s.repo.SetEmailVerified(txCtx, realmID, userID, verified)
-		if err != nil {
+		if updated, err = s.repo.SetEmailVerified(txCtx, realmID, userID, verified); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    eventType,
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "user",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return s.recordUserEvent(txCtx, realmID, emailVerificationEvent(verified), actorType, actorID, userID)
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, realmID, run)
 	return updated, err
 }
 
@@ -417,25 +442,17 @@ func (s *Service) DisableUser(ctx context.Context, realmID uuid.UUID, actorID *u
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "user.disabled",
-				ActorType:    "administrator",
-				ActorID:      actorID,
-				ResourceType: "user",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "user.disabled",
+			ActorType:    auditentity.ActorAdministrator,
+			ActorID:      actorID,
+			ResourceType: "user",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, realmID, run)
 	return updated, err
 }
 
@@ -444,23 +461,17 @@ func (s *Service) DeleteUser(ctx context.Context, realmID uuid.UUID, actorType s
 		if err := s.repo.DeleteUser(txCtx, realmID, userID, expectedVersion); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "user.deleted",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "user",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "user.deleted",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "user",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		return s.tx.WithinRealm(ctx, realmID, run)
-	}
-	return run(ctx)
+	return txaudit.InRealm(ctx, s.tx, realmID, run)
 }
 
 func (s *Service) LookupByLoginIdentifier(ctx context.Context, realmID uuid.UUID, rawIdentifier string) (identityentity.User, error) {

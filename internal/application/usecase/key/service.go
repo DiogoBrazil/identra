@@ -5,11 +5,13 @@ package key
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"
 )
@@ -54,7 +56,10 @@ func (s *Service) RotateRealmKey(
 	gracePeriod time.Duration,
 ) (keyentity.RealmKeyMetadata, error) {
 	if mode != keyentity.RotationPeriodic && mode != keyentity.RotationEmergency {
-		return keyentity.RealmKeyMetadata{}, errors.New("mode must be periodic or emergency")
+		return keyentity.RealmKeyMetadata{}, fmt.Errorf("%w: mode must be periodic or emergency", keyentity.ErrInvalidRotation)
+	}
+	if gracePeriod < 0 || gracePeriod > keyentity.MaxGracePeriod {
+		return keyentity.RealmKeyMetadata{}, fmt.Errorf("%w: grace_period_seconds must be 0..604800", keyentity.ErrInvalidRotation)
 	}
 	if mode == keyentity.RotationPeriodic && gracePeriod <= 0 {
 		gracePeriod = 24 * time.Hour
@@ -72,25 +77,18 @@ func (s *Service) RotateRealmKey(
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "signing_key.rotated",
-				ActorType:    "administrator",
-				ActorID:      actorID,
-				ResourceType: "signing_key",
-				ResourceID:   created.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-				Metadata:     map[string]any{"mode": string(mode), "kid": created.KID},
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "signing_key.rotated",
+			ActorType:    auditentity.ActorAdministrator,
+			ActorID:      actorID,
+			ResourceType: "signing_key",
+			ResourceID:   created.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"mode": string(mode), "kid": created.KID},
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, realmID, run)
 	return created, err
 }
 

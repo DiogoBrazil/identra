@@ -9,6 +9,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	"github.com/DiogoBrazil/identra/internal/shared/reqmemo"
 )
 
 type grantValidationStorage struct {
@@ -57,7 +58,8 @@ func codeExchangeHandler(provider *op.Provider, store TransactionalGrantStore, t
 			return
 		}
 		var response *zoidc.AccessTokenResponse
-		err = tx.WithinRealm(req.Context(), realm.ID, func(ctx context.Context) error {
+		// The client, subject and signing key are read several times while one response is built.
+		err = tx.WithinRealm(reqmemo.With(req.Context()), realm.ID, func(ctx context.Context) error {
 			authReq, client, err := op.ValidateAccessTokenRequest(ctx, tokenReq, validation)
 			if err != nil {
 				return err
@@ -97,7 +99,8 @@ func refreshExchangeHandler(provider *op.Provider, store TransactionalGrantStore
 			return
 		}
 		var response *zoidc.AccessTokenResponse
-		err = tx.WithinRealm(req.Context(), realm.ID, func(ctx context.Context) error {
+		// The client, subject and signing key are read several times while one response is built.
+		err = tx.WithinRealm(reqmemo.With(req.Context()), realm.ID, func(ctx context.Context) error {
 			if tokenReq.RefreshToken == "" {
 				return zoidc.ErrInvalidRequest().WithDescription("refresh_token is required")
 			}

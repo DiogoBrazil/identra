@@ -2,7 +2,7 @@ package auth
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -11,6 +11,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
@@ -76,32 +77,22 @@ func (s *VerificationService) SendVerification(ctx context.Context, rl realmenti
 	if err != nil {
 		return err
 	}
-	raw, hash, err := generateTokenPair()
-	if err != nil {
-		return err
-	}
+	raw, hash := generateTokenPair()
 	run := func(txCtx context.Context) error {
 		if err := s.tokens.IssueVerificationToken(txCtx, rl.ID, user.ID, strings.ToLower(recipient), hash, s.now().Add(authentity.EmailVerificationTTL)); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.email_verification.issued",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "action_token",
-				ResourceID:   user.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.email_verification.issued",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "action_token",
+			ResourceID:   user.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return err
 	}
@@ -116,6 +107,14 @@ func (s *VerificationService) SendVerification(ctx context.Context, rl realmenti
 	return s.notifier.EnqueueEmailVerification(ctx, rl.ID, recipient, link, rl.DisplayName, locale, !hasPassword)
 }
 
+func (s *VerificationService) SendIfDeliverable(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID) (bool, error) {
+	err := s.SendVerification(ctx, rl, user, actorType, actorID, "")
+	if errors.Is(err, authentity.ErrVerificationUnavailable) || errors.Is(err, authentity.ErrNoEmailAddress) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s *VerificationService) ResendForUser(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, clientIP, authRequestID string) error {
 	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "verify:"+userID.String()) {
 		return authentity.ErrRateLimited
@@ -127,7 +126,7 @@ func (s *VerificationService) ResendForUser(ctx context.Context, rl realmentity.
 	if user.EmailVerified() || !user.Enabled {
 		return nil
 	}
-	return s.SendVerification(ctx, rl, user, "user", &user.ID, authRequestID)
+	return s.SendVerification(ctx, rl, user, auditentity.ActorUser, &user.ID, authRequestID)
 }
 
 func (s *VerificationService) InspectToken(ctx context.Context, rl realmentity.Realm, rawToken string) (needsPassword bool, err error) {
@@ -151,9 +150,8 @@ func (s *VerificationService) CompleteVerification(ctx context.Context, rl realm
 	}
 	var newHash string
 	if needsPassword {
-		minLen := effectiveMinPasswordLength(rl)
-		if len([]rune(newPassword)) < minLen {
-			return fmt.Errorf("%w: minimum length is %d", authentity.ErrWeakPassword, minLen)
+		if err := authentity.CheckPasswordLength(rl.Settings, newPassword); err != nil {
+			return err
 		}
 		if newHash, err = s.hasher.Hash(ctx, newPassword); err != nil {
 			return err
@@ -164,21 +162,15 @@ func (s *VerificationService) CompleteVerification(ctx context.Context, rl realm
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.email_verification.completed",
-				ActorType:    "user",
-				ActorID:      &userID,
-				ResourceType: "user",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.email_verification.completed",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &userID,
+			ResourceType: "user",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		return s.tx.WithinRealm(ctx, rl.ID, run)
-	}
-	return run(ctx)
+	return txaudit.InRealm(ctx, s.tx, rl.ID, run)
 }

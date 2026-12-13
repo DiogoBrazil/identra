@@ -4,7 +4,10 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"uuid"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -39,4 +42,10 @@ func (m *TxManager) WithinGlobalNotify(ctx context.Context, fn func(ctx context.
 
 func (m *TxManager) WithinTx(ctx context.Context, fn func(ctx context.Context) error) error {
 	return database.WithTxContext(ctx, m.pool, fn)
+}
+
+// isUniqueViolation reports whether err is a PostgreSQL unique_violation (SQLSTATE 23505).
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

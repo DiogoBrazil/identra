@@ -11,6 +11,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
@@ -29,6 +30,8 @@ type Service struct {
 	keyGen outbound.SigningKeyGenerator
 	tx     outbound.TxManager
 	audit  inbound.AuditUseCase
+	// schemas validates claim and recovery attribute settings; nil skips that check.
+	schemas SchemaLookup
 }
 
 // NewService constructs a realm Service.
@@ -37,12 +40,14 @@ func NewService(
 	keyGen outbound.SigningKeyGenerator,
 	tx outbound.TxManager,
 	audit inbound.AuditUseCase,
+	schemas SchemaLookup,
 ) *Service {
 	return &Service{
-		repo:   repo,
-		keyGen: keyGen,
-		tx:     tx,
-		audit:  audit,
+		repo:    repo,
+		keyGen:  keyGen,
+		tx:      tx,
+		audit:   audit,
+		schemas: schemas,
 	}
 }
 
@@ -100,7 +105,7 @@ func (s *Service) Create(ctx context.Context, actorID *uuid.UUID, params inbound
 
 	ev, err := auditusecase.PrepareEvent(ctx, auditentity.Event{
 		EventType:    "realm.created",
-		ActorType:    "administrator",
+		ActorType:    auditentity.ActorAdministrator,
 		ActorID:      actorID,
 		ResourceType: "realm",
 		Outcome:      auditentity.OutcomeSuccess,
@@ -152,6 +157,9 @@ func (s *Service) Update(ctx context.Context, actorType string, actorID *uuid.UU
 		if err := params.Settings.Validate(); err != nil {
 			return realmentity.Realm{}, err
 		}
+		if err := s.validateClaimSettings(ctx, params.ID, *params.Settings); err != nil {
+			return realmentity.Realm{}, err
+		}
 	}
 	if params.Theme != nil {
 		if err := params.Theme.Validate(); err != nil {
@@ -166,25 +174,17 @@ func (s *Service) Update(ctx context.Context, actorType string, actorID *uuid.UU
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &updated.ID,
-				EventType:    "realm.updated",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "realm",
-				ResourceID:   updated.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &updated.ID,
+			EventType:    "realm.updated",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "realm",
+			ResourceID:   updated.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, params.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, params.ID, run)
 	return updated, err
 }
 
@@ -196,32 +196,24 @@ func (s *Service) Disable(ctx context.Context, actorID *uuid.UUID, id uuid.UUID,
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &updated.ID,
-				EventType:    "realm.disabled",
-				ActorType:    "administrator",
-				ActorID:      actorID,
-				ResourceType: "realm",
-				ResourceID:   updated.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &updated.ID,
+			EventType:    "realm.disabled",
+			ActorType:    auditentity.ActorAdministrator,
+			ActorID:      actorID,
+			ResourceType: "realm",
+			ResourceID:   updated.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, id, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, id, run)
 	return updated, err
 }
 
 func (s *Service) Delete(ctx context.Context, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error {
 	ev, err := auditusecase.PrepareEvent(ctx, auditentity.Event{
 		EventType:    "realm.deleted",
-		ActorType:    "administrator",
+		ActorType:    auditentity.ActorAdministrator,
 		ActorID:      actorID,
 		ResourceType: "realm",
 		Outcome:      auditentity.OutcomeSuccess,
@@ -232,16 +224,13 @@ func (s *Service) Delete(ctx context.Context, actorID *uuid.UUID, id uuid.UUID, 
 	return s.repo.Delete(ctx, id, expectedVersion, ev)
 }
 
-// ValidateClaimSettings ensures every standard claim and recovery_email_attribute in settings
+// validateClaimSettings ensures every standard claim and recovery_email_attribute in settings
 // references a compatible, non-sensitive attribute in the realm's published schema.
-func ValidateClaimSettings(ctx context.Context, schemas SchemaLookup, realmID uuid.UUID, settings realmentity.Settings) error {
-	if len(settings.StandardClaims) == 0 && settings.RecoveryEmailAttribute == "" {
+func (s *Service) validateClaimSettings(ctx context.Context, realmID uuid.UUID, settings realmentity.Settings) error {
+	if s.schemas == nil || len(settings.StandardClaims) == 0 && settings.RecoveryEmailAttribute == "" {
 		return nil
 	}
-	if schemas == nil {
-		return nil
-	}
-	sv, err := schemas.GetPublishedSchema(ctx, realmID)
+	sv, err := s.schemas.GetPublishedSchema(ctx, realmID)
 	if err != nil {
 		if errors.Is(err, identityentity.ErrSchemaNotPublished) || errors.Is(err, identityentity.ErrSchemaNotFound) {
 			return fmt.Errorf("%w: publish a user schema before mapping claims or recovery attributes", realmentity.ErrInvalidSettings)

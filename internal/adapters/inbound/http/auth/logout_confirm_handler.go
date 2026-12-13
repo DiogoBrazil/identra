@@ -21,11 +21,7 @@ func (h *Handler) handleLogoutConfirmPage(w http.ResponseWriter, r *http.Request
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	// The provider accepts the confirming POST only with this token (double-submit).
-	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
-	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
-		return
-	}
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 	data := h.basePageData(rl, msg, msg.LogoutConfirmTitle, false, csrfToken)
 	q := r.URL.Query()
 	for _, name := range endSessionParams {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
@@ -88,24 +89,17 @@ func (s *MFAService) EnrollTOTP(ctx context.Context, rl realmentity.Realm, userI
 		if err := s.repo.SavePendingTOTP(txCtx, rl.ID, userID, encB64); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.mfa.totp.enrolled",
-				ActorType:    "user",
-				ActorID:      &userID,
-				ResourceType: "user_credential",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.mfa.totp.enrolled",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &userID,
+			ResourceType: "user_credential",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return authentity.TOTPEnrollment{}, err
 	}
@@ -140,10 +134,7 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 	rawCodes := make([]string, authentity.RecoveryCodeCount)
 	hashes := make([]string, authentity.RecoveryCodeCount)
 	for i := range authentity.RecoveryCodeCount {
-		raw, err := generateRecoveryCode()
-		if err != nil {
-			return nil, err
-		}
+		raw := generateRecoveryCode()
 		rawCodes[i] = raw
 		hashes[i] = hashRecoveryCode(raw)
 	}
@@ -156,24 +147,17 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.mfa.totp.enabled",
-				ActorType:    "user",
-				ActorID:      &userID,
-				ResourceType: "user_credential",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.mfa.totp.enabled",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &userID,
+			ResourceType: "user_credential",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, rl.ID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, rl.ID, run)
 	if err != nil {
 		return nil, err
 	}
@@ -215,23 +199,41 @@ func (s *MFAService) ConsumeRecoveryCode(ctx context.Context, realmID, userID uu
 		if err := s.repo.ConsumeRecoveryCode(txCtx, realmID, userID, hashRecoveryCode(rawCode)); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "auth.mfa.recovery_code.used",
-				ActorType:    "user",
-				ActorID:      &userID,
-				ResourceType: "mfa_recovery_code",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "auth.mfa.recovery_code.used",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &userID,
+			ResourceType: "mfa_recovery_code",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
+	}
+	return txaudit.InRealm(ctx, s.tx, realmID, run)
+}
+
+func (s *MFAService) VerifySecondFactor(ctx context.Context, realmID, userID uuid.UUID, code string) error {
+	code = strings.TrimSpace(code)
+	switch {
+	case code == "":
+		return authentity.ErrInvalidMFACode
+	case isSixDigits(code):
+		return s.VerifyTOTP(ctx, realmID, userID, code)
+	default:
+		return s.ConsumeRecoveryCode(ctx, realmID, userID, code)
+	}
+}
+
+func isSixDigits(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	for i := range 6 {
+		if s[i] < '0' || s[i] > '9' {
+			return false
 		}
-		return nil
 	}
-	if s.tx != nil {
-		return s.tx.WithinRealm(ctx, realmID, run)
-	}
-	return run(ctx)
+	return true
 }
 
 func (s *MFAService) Status(ctx context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error) {
@@ -279,23 +281,17 @@ func (s *MFAService) DisableTOTP(ctx context.Context, rl realmentity.Realm, user
 		if err := s.repo.DisableTOTP(txCtx, rl.ID, userID); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &rl.ID,
-				EventType:    "auth.mfa.totp.disabled",
-				ActorType:    "user",
-				ActorID:      &userID,
-				ResourceType: "user_credential",
-				ResourceID:   userID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "auth.mfa.totp.disabled",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &userID,
+			ResourceType: "user_credential",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		return s.tx.WithinRealm(ctx, rl.ID, run)
-	}
-	return run(ctx)
+	return txaudit.InRealm(ctx, s.tx, rl.ID, run)
 }
 
 func (s *MFAService) RenderQRPNG(provisioningURI string, size int) ([]byte, error) {
@@ -321,12 +317,10 @@ func totpAAD(realmID, userID uuid.UUID) []byte {
 	return []byte("realm:" + realmID.String() + ":user:" + userID.String())
 }
 
-func generateRecoveryCode() (string, error) {
+func generateRecoveryCode() string {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	buf := make([]byte, 12)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
+	rand.Read(buf)
 	var out [14]byte
 	pos := 0
 	for i, b := range buf {
@@ -337,7 +331,7 @@ func generateRecoveryCode() (string, error) {
 		out[pos] = alphabet[int(b)%len(alphabet)]
 		pos++
 	}
-	return string(out[:]), nil
+	return string(out[:])
 }
 
 func hashRecoveryCode(raw string) string {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
@@ -34,11 +35,13 @@ type Service struct {
 	repo  outbound.ClientRepository
 	tx    outbound.TxManager
 	audit inbound.AuditUseCase
+	// schemas validates claim mappings against the published user schema; nil skips that check.
+	schemas SchemaLookup
 }
 
 // NewService creates a client Service.
-func NewService(repo outbound.ClientRepository, tx outbound.TxManager, audit inbound.AuditUseCase) *Service {
-	return &Service{repo: repo, tx: tx, audit: audit}
+func NewService(repo outbound.ClientRepository, tx outbound.TxManager, audit inbound.AuditUseCase, schemas SchemaLookup) *Service {
+	return &Service{repo: repo, tx: tx, audit: audit, schemas: schemas}
 }
 
 func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params inbound.CreateClientParams) (inbound.CreateClientResult, error) {
@@ -95,14 +98,13 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 	if err := validateMappingScopes(settings, allowedScopes); err != nil {
 		return inbound.CreateClientResult{}, err
 	}
+	if err := s.validateClaimSources(ctx, realmID, settings); err != nil {
+		return inbound.CreateClientResult{}, err
+	}
 
 	var rawSecret, secretHash string
 	if params.ClientType == cliententity.TypeConfidential {
-		var err error
-		rawSecret, secretHash, err = generateClientSecret()
-		if err != nil {
-			return inbound.CreateClientResult{}, err
-		}
+		rawSecret, secretHash = generateClientSecret()
 	}
 
 	id := uuid.NewV7()
@@ -133,26 +135,18 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "client.created",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "client",
-				ResourceID:   created.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-				Metadata:     map[string]any{"client_id": params.ClientID, "client_type": string(params.ClientType)},
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "client.created",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "client",
+			ResourceID:   created.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"client_id": params.ClientID, "client_type": string(params.ClientType)},
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, realmID, run)
 	if err != nil {
 		return inbound.CreateClientResult{}, err
 	}
@@ -205,6 +199,9 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorType strin
 		if err := params.Settings.Validate(); err != nil {
 			return cliententity.Client{}, err
 		}
+		if err := s.validateClaimSources(ctx, realmID, *params.Settings); err != nil {
+			return cliententity.Client{}, err
+		}
 	}
 	if params.AllowedScopes != nil {
 		params.AllowedScopes = normalizeScopes(params.AllowedScopes, []string{"openid"})
@@ -245,25 +242,17 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorType strin
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "client.updated",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "client",
-				ResourceID:   updated.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "client.updated",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "client",
+			ResourceID:   updated.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, realmID, run)
 	return updated, err
 }
 
@@ -275,25 +264,17 @@ func (s *Service) Disable(ctx context.Context, realmID uuid.UUID, actorType stri
 		if err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "client.disabled",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "client",
-				ResourceID:   updated.ID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "client.disabled",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "client",
+			ResourceID:   updated.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	var err error
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err := txaudit.InRealm(ctx, s.tx, realmID, run)
 	return updated, err
 }
 
@@ -306,27 +287,24 @@ func (s *Service) Delete(ctx context.Context, realmID uuid.UUID, actorType strin
 		if err := s.repo.Delete(txCtx, realmID, id, expectedVersion); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "client.deleted",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "client",
-				ResourceID:   id.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-				Metadata:     map[string]any{"client_id": cur.ClientID, "name": cur.Name},
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "client.deleted",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "client",
+			ResourceID:   id.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"client_id": cur.ClientID, "name": cur.Name},
+		})
 	}
-	if s.tx != nil {
-		return s.tx.WithinRealm(ctx, realmID, run)
-	}
-	return run(ctx)
+	return txaudit.InRealm(ctx, s.tx, realmID, run)
 }
 
 func (s *Service) RotateSecret(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, clientRefID uuid.UUID, gracePeriod time.Duration) (string, error) {
+	if gracePeriod < 0 || gracePeriod > cliententity.MaxSecretGracePeriod {
+		return "", fmt.Errorf("%w: grace_period_seconds must be 0..604800", cliententity.ErrInvalidClientConfig)
+	}
 	c, err := s.repo.GetByID(ctx, realmID, clientRefID)
 	if err != nil {
 		return "", err
@@ -335,10 +313,7 @@ func (s *Service) RotateSecret(ctx context.Context, realmID uuid.UUID, actorType
 		return "", fmt.Errorf("%w: public clients do not have secrets", cliententity.ErrInvalidClientConfig)
 	}
 
-	raw, hash, err := generateClientSecret()
-	if err != nil {
-		return "", err
-	}
+	raw, hash := generateClientSecret()
 	var prevExpires *time.Time
 	if gracePeriod > 0 {
 		t := time.Now().UTC().Add(gracePeriod)
@@ -349,24 +324,17 @@ func (s *Service) RotateSecret(ctx context.Context, realmID uuid.UUID, actorType
 		if err := s.repo.RotateSecret(txCtx, realmID, clientRefID, hash, "rotated", prevExpires); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			return s.audit.Record(txCtx, auditentity.Event{
-				RealmID:      &realmID,
-				EventType:    "client.secret.rotated",
-				ActorType:    actorType,
-				ActorID:      actorID,
-				ResourceType: "client",
-				ResourceID:   clientRefID.String(),
-				Outcome:      auditentity.OutcomeSuccess,
-			})
-		}
-		return nil
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "client.secret.rotated",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "client",
+			ResourceID:   clientRefID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
 	}
-	if s.tx != nil {
-		err = s.tx.WithinRealm(ctx, realmID, run)
-	} else {
-		err = run(ctx)
-	}
+	err = txaudit.InRealm(ctx, s.tx, realmID, run)
 	if err != nil {
 		return "", err
 	}
@@ -394,13 +362,13 @@ func (s *Service) VerifySecret(ctx context.Context, realmID uuid.UUID, clientID,
 	return nil
 }
 
-// ValidateClaimSources verifies that every custom claim mapping in settings references
+// validateClaimSources verifies that every custom claim mapping in settings references
 // a non-sensitive attribute in the realm's published schema.
-func ValidateClaimSources(ctx context.Context, schemas SchemaLookup, realmID uuid.UUID, settings *cliententity.Settings) error {
-	if settings == nil || len(settings.ClaimMappings) == 0 || schemas == nil {
+func (s *Service) validateClaimSources(ctx context.Context, realmID uuid.UUID, settings cliententity.Settings) error {
+	if len(settings.ClaimMappings) == 0 || s.schemas == nil {
 		return nil
 	}
-	sv, err := schemas.GetPublishedSchema(ctx, realmID)
+	sv, err := s.schemas.GetPublishedSchema(ctx, realmID)
 	if err != nil {
 		if errors.Is(err, identityentity.ErrSchemaNotPublished) || errors.Is(err, identityentity.ErrSchemaNotFound) {
 			return fmt.Errorf("%w: publish a user schema before adding custom claim mappings", cliententity.ErrInvalidClientConfig)
@@ -467,13 +435,11 @@ func normalizeScopes(in, fallback []string) []string {
 	return out
 }
 
-func generateClientSecret() (raw, hash string, err error) {
+func generateClientSecret() (raw, hash string) {
 	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", "", fmt.Errorf("generate client secret: %w", err)
-	}
+	rand.Read(buf)
 	raw = "identra_cs_" + base64.RawURLEncoding.EncodeToString(buf)
-	return raw, hashClientSecret(raw), nil
+	return raw, hashClientSecret(raw)
 }
 
 func hashClientSecret(raw string) string {

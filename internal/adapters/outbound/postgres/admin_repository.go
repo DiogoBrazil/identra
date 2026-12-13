@@ -8,7 +8,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -61,8 +60,7 @@ func (r *AdminRepository) CreateInitialGlobalAdmin(ctx context.Context, admin ad
 			&created.MFAEnabled, &created.IsGlobalAdmin, &created.Enabled, &created.Version, &created.CreatedAt, &created.UpdatedAt,
 		)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if isUniqueViolation(err) {
 				return adminentity.ErrAdminAlreadyExists
 			}
 			return fmt.Errorf("insert administrator: %w", err)

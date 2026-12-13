@@ -1,0 +1,179 @@
+// Package httpapi holds the JSON and RFC 9457 helpers, domain error mappings and request bodies
+// shared by the admin and management REST APIs.
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+)
+
+// ProblemDetail implements RFC 9457 Problem Details for HTTP APIs.
+type ProblemDetail struct {
+	Type     string `json:"type"`
+	Title    string `json:"title"`
+	Status   int    `json:"status"`
+	Detail   string `json:"detail,omitempty"`
+	Instance string `json:"instance,omitempty"`
+}
+
+// NewProblem builds the problem document for status and code on request r.
+func NewProblem(r *http.Request, status int, code, detail string) ProblemDetail {
+	return ProblemDetail{
+		Type:     "https://identra.dev/problems/" + code,
+		Title:    http.StatusText(status),
+		Status:   status,
+		Detail:   detail,
+		Instance: r.URL.Path,
+	}
+}
+
+// WriteJSON writes payload as a JSON response with status.
+func WriteJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// WriteProblemDocument writes any problem document (possibly extended) with status.
+func WriteProblemDocument(w http.ResponseWriter, status int, doc any) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(doc)
+}
+
+// WriteProblem writes an RFC 9457 problem response.
+func WriteProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
+	WriteProblemDocument(w, status, NewProblem(r, status, code, detail))
+}
+
+// DecodeStrictJSON decodes a single JSON object into dst, rejecting unknown fields and trailing data.
+func DecodeStrictJSON(r *http.Request, dst any) error {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("request body must contain a single JSON object")
+	}
+	return nil
+}
+
+// ExpectedVersion reads the optimistic-lock version from If-Match, or else from the body.
+func ExpectedVersion(ifMatch string, bodyVersion *int) (int, bool) {
+	if ifMatch != "" {
+		cleaned := strings.Trim(strings.TrimPrefix(strings.TrimSpace(ifMatch), "W/"), `"`)
+		if v, err := strconv.Atoi(cleaned); err == nil && v > 0 {
+			return v, true
+		}
+		return 0, false
+	}
+	if bodyVersion != nil && *bodyVersion > 0 {
+		return *bodyVersion, true
+	}
+	return 0, false
+}
+
+// VersionETag formats version as a strong ETag.
+func VersionETag(version int) string {
+	return `"` + strconv.Itoa(version) + `"`
+}
+
+// IntQuery returns the integer query parameter name, or fallback when absent or invalid.
+func IntQuery(r *http.Request, name string, fallback int) int {
+	v, err := strconv.Atoi(r.URL.Query().Get(name))
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+// WriteIdentityError maps identity domain errors to problem responses.
+func WriteIdentityError(w http.ResponseWriter, r *http.Request, err error) {
+	var weak *authentity.WeakPasswordError
+	switch {
+	case errors.As(err, &weak):
+		WriteProblem(w, r, http.StatusBadRequest, "weak_password", fmt.Sprintf("Password must be at least %d characters", weak.MinLength))
+	case errors.Is(err, realmentity.ErrRealmNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
+	case errors.Is(err, identityentity.ErrUserNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "not_found", "User not found")
+	case errors.Is(err, identityentity.ErrDuplicateAttribute):
+		WriteProblem(w, r, http.StatusConflict, "duplicate_attribute", "Unique attribute value already exists in realm")
+	case errors.Is(err, identityentity.ErrUserConflict):
+		WriteProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "User was modified concurrently")
+	case errors.Is(err, identityentity.ErrSchemaNotPublished):
+		WriteProblem(w, r, http.StatusPreconditionFailed, "schema_not_published", "Realm has no published user schema")
+	case errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrProfileTooLarge), errors.Is(err, identityentity.ErrAttributeNotEditable):
+		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
+	default:
+		WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Operation failed")
+	}
+}
+
+// WriteClientError maps OIDC client domain errors to problem responses.
+func WriteClientError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, cliententity.ErrClientNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "not_found", "Client not found")
+	case errors.Is(err, cliententity.ErrClientConflict):
+		WriteProblem(w, r, http.StatusPreconditionFailed, "client_conflict", "Client already exists or version conflict")
+	case errors.Is(err, cliententity.ErrInvalidClientConfig), errors.Is(err, cliententity.ErrReservedClaim), errors.Is(err, cliententity.ErrInvalidRedirectURI):
+		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
+	default:
+		WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Client operation failed")
+	}
+}
+
+// WriteRealmUpdateError maps realm update errors to problem responses.
+func WriteRealmUpdateError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, realmentity.ErrRealmNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
+	case errors.Is(err, realmentity.ErrRealmConflict):
+		WriteProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
+	default:
+		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
+	}
+}
+
+// CreateClientRequest is the body of the create-client endpoints.
+type CreateClientRequest struct {
+	ClientID               string                  `json:"client_id"`
+	Name                   string                  `json:"name"`
+	Description            string                  `json:"description"`
+	ClientType             cliententity.ClientType `json:"client_type"`
+	RedirectURIs           []string                `json:"redirect_uris"`
+	PostLogoutRedirectURIs []string                `json:"post_logout_redirect_uris"`
+	AllowedOrigins         []string                `json:"allowed_origins"`
+	Audiences              []string                `json:"audiences"`
+	AllowedScopes          []string                `json:"allowed_scopes"`
+	DefaultScopes          []string                `json:"default_scopes"`
+	BackChannelLogoutURI   string                  `json:"backchannel_logout_uri"`
+	Settings               *cliententity.Settings  `json:"settings"`
+}
+
+// UpdateClientRequest is the body of the update-client endpoints; nil fields are left unchanged.
+type UpdateClientRequest struct {
+	Version                *int                   `json:"version"`
+	Name                   *string                `json:"name"`
+	Description            *string                `json:"description"`
+	Status                 *cliententity.Status   `json:"status"`
+	RedirectURIs           []string               `json:"redirect_uris"`
+	PostLogoutRedirectURIs []string               `json:"post_logout_redirect_uris"`
+	AllowedOrigins         []string               `json:"allowed_origins"`
+	Audiences              []string               `json:"audiences"`
+	AllowedScopes          []string               `json:"allowed_scopes"`
+	DefaultScopes          []string               `json:"default_scopes"`
+	BackChannelLogoutURI   *string                `json:"backchannel_logout_uri"`
+	Settings               *cliententity.Settings `json:"settings"`
+}

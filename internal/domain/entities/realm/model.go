@@ -20,6 +20,12 @@ const (
 	StatusDisabled Status = "disabled"
 )
 
+// MFA policies for Settings.MFAPolicy.
+const (
+	MFAPolicyOptional = "optional"
+	MFAPolicyRequired = "required"
+)
+
 const (
 	// MaxLogoBytes enforces a 256 KiB cap on realm logos.
 	MaxLogoBytes = 256 * 1024
@@ -78,23 +84,48 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		SelfRegistrationEnabled: false,
-		MFAPolicy:               "optional",
+		MFAPolicy:               MFAPolicyOptional,
 		PasswordMinLength:       15,
 		SessionTTLSeconds:       86400, // 24h
 		SessionIdleSeconds:      7200,  // 2h
 	}
 }
 
+// MFARequired reports whether every user of the realm must sign in with a second factor.
+func (s Settings) MFARequired() bool { return s.MFAPolicy == MFAPolicyRequired }
+
+// EffectivePasswordMinLength returns the configured minimum password length or the default.
+func (s Settings) EffectivePasswordMinLength() int {
+	return orDefault(s.PasswordMinLength, DefaultSettings().PasswordMinLength)
+}
+
+// EffectiveSessionTTL returns the absolute session lifetime or the default.
+func (s Settings) EffectiveSessionTTL() time.Duration {
+	return time.Duration(orDefault(s.SessionTTLSeconds, DefaultSettings().SessionTTLSeconds)) * time.Second
+}
+
+// EffectiveSessionIdle returns the session idle timeout or the default.
+func (s Settings) EffectiveSessionIdle() time.Duration {
+	return time.Duration(orDefault(s.SessionIdleSeconds, DefaultSettings().SessionIdleSeconds)) * time.Second
+}
+
+func orDefault(v, def int) int {
+	if v > 0 {
+		return v
+	}
+	return def
+}
+
 // Validate checks bounds on realm security settings.
 func (s Settings) Validate() error {
 	switch s.MFAPolicy {
-	case "", "optional", "required":
+	case "", MFAPolicyOptional, MFAPolicyRequired:
 	default:
 		return fmtError(ErrInvalidSettings, "mfa_policy must be optional or required")
 	}
 	if s.PasswordMinLength != 0 {
 		minAllowed := 8
-		if s.MFAPolicy != "required" {
+		if !s.MFARequired() {
 			minAllowed = 15
 		}
 		if s.PasswordMinLength < minAllowed || s.PasswordMinLength > 128 {
@@ -145,22 +176,27 @@ func (t Theme) Validate() error {
 	default:
 		return fmtError(ErrInvalidTheme, "default_locale must be pt-BR or en")
 	}
-	if t.LogoBase64 != "" || t.LogoMIME != "" {
-		if t.LogoBase64 == "" || t.LogoMIME == "" {
-			return ErrInvalidLogo
-		}
-		if t.LogoMIME != "image/png" && t.LogoMIME != "image/webp" {
-			return ErrInvalidLogo
-		}
-		raw, err := base64.StdEncoding.DecodeString(t.LogoBase64)
-		if err != nil || len(raw) == 0 || len(raw) > MaxLogoBytes {
-			return ErrInvalidLogo
-		}
-		if !matchesMagicBytes(t.LogoMIME, raw) {
-			return ErrInvalidLogo
+	if t.HasLogo() || t.LogoMIME != "" {
+		if _, err := t.LogoBytes(); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// HasLogo reports whether the theme carries a logo.
+func (t Theme) HasLogo() bool { return t.LogoBase64 != "" }
+
+// LogoBytes decodes the logo and checks it is a PNG or WebP of at most MaxLogoBytes.
+func (t Theme) LogoBytes() ([]byte, error) {
+	if t.LogoBase64 == "" || (t.LogoMIME != "image/png" && t.LogoMIME != "image/webp") {
+		return nil, ErrInvalidLogo
+	}
+	raw, err := base64.StdEncoding.DecodeString(t.LogoBase64)
+	if err != nil || len(raw) == 0 || len(raw) > MaxLogoBytes || !matchesMagicBytes(t.LogoMIME, raw) {
+		return nil, ErrInvalidLogo
+	}
+	return raw, nil
 }
 
 func matchesMagicBytes(mime string, data []byte) bool {

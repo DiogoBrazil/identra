@@ -23,6 +23,11 @@ type AuthUseCase interface {
 	RevokeUserSession(ctx context.Context, rl realmentity.Realm, userID, sessionID uuid.UUID) error
 	LogoutSession(ctx context.Context, rl realmentity.Realm, sess authentity.Session) error
 	RevokeAllSessions(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, actorType string, actorID *uuid.UUID) error
+	// EnrollAccountTOTP starts a TOTP enrollment; replacing an active factor requires the current
+	// password and a code of that factor.
+	EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName, currentPassword, code string) error
+	// DisableAccountTOTP removes the factor after proving the current password and a code of it.
+	DisableAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error
 }
 
 // MFAUseCase manages TOTP enrollment, confirmation, verification, recovery codes, and disabling.
@@ -33,6 +38,8 @@ type MFAUseCase interface {
 	ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string, keepSessionID *uuid.UUID) ([]string, error)
 	VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, code string) error
 	ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, rawCode string) error
+	// VerifySecondFactor accepts a current TOTP code (its timestep is consumed) or a recovery code (spent).
+	VerifySecondFactor(ctx context.Context, realmID, userID uuid.UUID, code string) error
 	Status(ctx context.Context, realmID, userID uuid.UUID) (authentity.TOTPStatus, error)
 	PendingEnrollment(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error)
 	DisableTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID) error
@@ -51,6 +58,9 @@ type RecoveryUseCase interface {
 type VerificationUseCase interface {
 	CanSend(rl realmentity.Realm) bool
 	SendVerification(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID, authRequestID string) error
+	// SendIfDeliverable sends a link when the realm and instance can deliver one to the user's
+	// address, and reports whether it did.
+	SendIfDeliverable(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID) (bool, error)
 	ResendForUser(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, clientIP, authRequestID string) error
 	InspectToken(ctx context.Context, rl realmentity.Realm, rawToken string) (needsPassword bool, err error)
 	CompleteVerification(ctx context.Context, rl realmentity.Realm, rawToken, newPassword string) error

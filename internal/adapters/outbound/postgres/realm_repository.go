@@ -8,12 +8,12 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
@@ -53,8 +53,7 @@ func (r *RealmRepository) CreateWithKey(ctx context.Context, realm realmentity.R
 			&rawSettings, &rawTheme, &created.Version, &created.CreatedAt, &created.UpdatedAt,
 		)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if isUniqueViolation(err) {
 				return realmentity.ErrRealmConflict
 			}
 			return fmt.Errorf("insert realm: %w", err)
@@ -102,6 +101,25 @@ func (r *RealmRepository) GetBySlug(ctx context.Context, slug string) (realmenti
 		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
 		FROM realms WHERE slug = $1
 	`, slug))
+}
+
+var _ outbound.RealmLookup = (*RealmRepository)(nil)
+
+// GetActiveBySlug resolves the OIDC issuer realm on every realm request. It reads only the columns it
+// needs, never the theme with its logo.
+func (r *RealmRepository) GetActiveBySlug(ctx context.Context, slug string) (oidcentity.RealmInfo, error) {
+	var info oidcentity.RealmInfo
+	var status realmentity.Status
+	err := r.pool.QueryRow(ctx, `SELECT id, slug, status FROM realms WHERE slug = $1`, slug).Scan(&info.ID, &info.Slug, &status)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return oidcentity.RealmInfo{}, realmentity.ErrRealmNotFound
+	case err != nil:
+		return oidcentity.RealmInfo{}, fmt.Errorf("lookup realm: %w", err)
+	case status != realmentity.StatusActive:
+		return oidcentity.RealmInfo{}, oidcentity.ErrRealmDisabled
+	}
+	return info, nil
 }
 
 func (r *RealmRepository) List(ctx context.Context, limit, offset int) ([]realmentity.Realm, error) {

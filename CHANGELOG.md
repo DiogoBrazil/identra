@@ -41,6 +41,14 @@ All notable changes to this project will be documented in this file.
 - Retention janitor removing expired grants, sessions, action tokens, admin sessions and finished e-mail jobs every 15 minutes (migration `00013`).
 
 ### Changed
+- The Admin API refuses a request body with content after the JSON object, like the management API.
+- Business rules moved from the HTTP handlers into the use cases, with the same responses: password minimum length on user creation, claim sources checked against the published schema, grace period limits for client secrets and signing keys, re-verification when an e-mail changes, and the current-factor proof to change or disable TOTP. The `detail` of an invalid rotation now starts with `invalid client configuration:` or `invalid key rotation request:`.
+- Changing the e-mail on the account page sends a verification link whenever the new address is unverified, as the Admin API does, not only when the previous one was verified.
+- An empty MFA code no longer spends an attempt of the MFA rate limit.
+- Unexpected errors on the account page TOTP forms show "form unavailable" instead of an invalid-code message.
+- One definition of a service account (active, confidential, account enabled) serves both the `client_credentials` grant and the management API.
+- Performance: the realm lookup of every OIDC request no longer loads the theme and its logo; `/userinfo` loads the client in the same query; discovery reads only the signing algorithms; the code and refresh exchanges read the client, the claim subject and the signing key once per request; pages no longer decode the logo to render.
+- `make test`, `make test-e2e` and `make test-integration` end with a colored count of passed, failed and skipped tests (`scripts/go-test.sh`).
 - UUIDs come from the standard library `uuid` package (Go 1.27) instead of `github.com/google/uuid`. Generated identifiers stay version 7, like the database defaults (`uuidv7()`). Test slugs that use a UUID prefix as a random suffix use version 4, since a version 7 prefix is a timestamp.
 - Scopes starting with `identra:` are reserved and refused in `allowed_scopes` and `default_scopes`.
 - Use cases that write clients, update the realm or delete users take the audit actor type (`administrator` or `client`).
@@ -62,6 +70,8 @@ All notable changes to this project will be documented in this file.
 - Publishing a user schema is refused when it would rename an attribute, remove its last login identifier, or remove, make sensitive or retype an attribute referenced by claims or recovery settings.
 
 ### Fixed
+- The account page crashed when the display name started with a non-ASCII letter alone, such as `É`.
+- Security: a database error while checking claim sources answered `400` with the internal error message; it now answers `500` without details.
 - Signing in from a browser now returns to the client: the login, MFA, consent, registration and recovery pages of an authorization add the origin of its validated `redirect_uri` to CSP `form-action`. Browsers apply `form-action` to the redirect chain after the form POST, and with `'self'` alone they blocked the final hop to the client.
 - Security: TOTP and recovery codes are limited to 5 attempts per 5 minutes per user; exceeding it ends the MFA challenge.
 - Security: administrator sign-in is rate limited per IP and e-mail (`429 rate_limited`) and refuses a replayed TOTP code.

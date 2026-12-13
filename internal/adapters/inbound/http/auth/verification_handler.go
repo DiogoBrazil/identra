@@ -28,11 +28,7 @@ func (h *Handler) handleVerifyEmailPage(w http.ResponseWriter, r *http.Request) 
 		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.VerifyInvalid)
 		return
 	}
-	csrfToken, err := h.ensureCSRFCookie(w, r, rl.Slug)
-	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
-		return
-	}
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 	h.renderVerifyForm(w, r, rl, msg, csrfToken, token, queryAuthRequestID(r), needsPassword, "", http.StatusOK)
 }
 
@@ -64,14 +60,14 @@ func (h *Handler) handleVerifyEmailSubmit(w http.ResponseWriter, r *http.Request
 
 	password := r.FormValue("new_password")
 	if needsPassword && password != r.FormValue("confirm_password") {
-		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		h.renderVerifyForm(w, r, rl, msg, csrfToken, token, authReqID, needsPassword, msg.PasswordMismatch, http.StatusBadRequest)
 		return
 	}
 	err = h.verify.CompleteVerification(r.Context(), rl, token, password)
 	switch {
 	case errors.Is(err, authentity.ErrWeakPassword):
-		csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		h.renderVerifyForm(w, r, rl, msg, csrfToken, token, authReqID, needsPassword, msg.WeakPassword, http.StatusBadRequest)
 		return
 	case err != nil:
@@ -82,7 +78,7 @@ func (h *Handler) handleVerifyEmailSubmit(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 	data.Success = msg.VerifyDone
 	h.render(w, r, http.StatusOK, "login.html", data)
@@ -101,7 +97,7 @@ func (h *Handler) handleVerifyEmailResend(w http.ResponseWriter, r *http.Request
 		return
 	}
 	st, valid := h.readMFAChallengeCookie(r, rl, mfaPurposeVerifyEmail)
-	csrfToken, _ := h.ensureCSRFCookie(w, r, rl.Slug)
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 	data := h.loginPageData(r, rl, msg, csrfToken, st.AuthRequestID)
 	if !valid || h.verify == nil {
 		h.render(w, r, http.StatusOK, "login.html", data)
@@ -127,7 +123,7 @@ func (h *Handler) renderVerifyForm(w http.ResponseWriter, r *http.Request, rl re
 	data.ResetToken = token
 	data.AuthRequestID = authReqID
 	data.VerifyNeedsPassword = needsPassword
-	data.PasswordMinLength = effectiveMinPasswordLength(rl)
+	data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 	data.Error = errText
 	h.render(w, r, status, "verify_email.html", data)
 }

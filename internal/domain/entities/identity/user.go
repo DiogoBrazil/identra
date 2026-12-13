@@ -35,6 +35,11 @@ type User struct {
 // EmailVerified reports whether the user's e-mail has been verified.
 func (u User) EmailVerified() bool { return u.EmailVerifiedAt != nil }
 
+// CanSignInAt reports whether the user is enabled and not locked at now.
+func (u User) CanSignInAt(now time.Time) bool {
+	return u.Enabled && (u.LockedUntil == nil || !now.Before(*u.LockedUntil))
+}
+
 // UniqueAttributeEntry represents an atomic uniqueness & login lookup index row.
 type UniqueAttributeEntry struct {
 	AttributeID       uuid.UUID

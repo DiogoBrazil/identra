@@ -81,7 +81,7 @@ func NewPasswordHasher(params Argon2Params, maxConcurrent int) *PasswordHasher {
 	}
 	// Precompute a valid dummy hash with the configured params for constant-time user-not-found checks.
 	salt := make([]byte, DefaultSaltLen)
-	_, _ = rand.Read(salt)
+	rand.Read(salt)
 	dk := argon2.IDKey([]byte("identra-dummy-password"), salt, params.Time, params.MemoryKiB, params.Threads, params.KeyLen)
 	h.dummyHash = formatPHC(params, salt, dk)
 	return h
@@ -107,9 +107,7 @@ func (h *PasswordHasher) Hash(ctx context.Context, password string) (string, err
 	}
 
 	salt := make([]byte, DefaultSaltLen)
-	if _, err := rand.Read(salt); err != nil {
-		return "", fmt.Errorf("generate salt: %w", err)
-	}
+	rand.Read(salt)
 
 	dk := argon2.IDKey([]byte(password), salt, h.params.Time, h.params.MemoryKiB, h.params.Threads, h.params.KeyLen)
 	defer zeroBytes(dk)

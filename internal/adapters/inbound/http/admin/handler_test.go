@@ -241,7 +241,7 @@ func TestAdminRealmDisableReactivateAndSafeDeletion(t *testing.T) {
 	if recDep.Code != http.StatusConflict {
 		t.Fatalf("expected 409 deleting realm with dependencies, got %d: %s", recDep.Code, recDep.Body.String())
 	}
-	var prob ProblemDetail
+	var prob dependencyProblem
 	_ = json.Unmarshal(recDep.Body.Bytes(), &prob)
 	if prob.UsersCount == nil || *prob.UsersCount != 3 || prob.ClientsCount == nil || *prob.ClientsCount != 2 {
 		t.Fatalf("expected users_count=3 and clients_count=2 in ProblemDetail, got %+v", prob)

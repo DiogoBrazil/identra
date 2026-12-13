@@ -184,6 +184,9 @@ func (s Settings) ValidateServiceAccount(clientType ClientType) error {
 	return nil
 }
 
+// MaxSecretGracePeriod bounds how long a rotated client secret stays valid.
+const MaxSecretGracePeriod = 7 * 24 * time.Hour
+
 // DefaultSettings returns Secure-by-Default token TTLs (5m access/ID, 7d refresh).
 func DefaultSettings() Settings {
 	enabled := true
@@ -195,6 +198,28 @@ func DefaultSettings() Settings {
 		AccessTokenFormat:      AccessTokenFormatJWT,
 		RefreshTokenEnabled:    &enabled,
 	}
+}
+
+// AccessTokenTTL returns the configured access token lifetime or the default.
+func (s Settings) AccessTokenTTL() time.Duration {
+	return ttlOrDefault(s.AccessTokenTTLSeconds, DefaultSettings().AccessTokenTTLSeconds)
+}
+
+// IDTokenTTL returns the configured ID token lifetime or the default.
+func (s Settings) IDTokenTTL() time.Duration {
+	return ttlOrDefault(s.IDTokenTTLSeconds, DefaultSettings().IDTokenTTLSeconds)
+}
+
+// RefreshTokenTTL returns the configured refresh token lifetime or the default.
+func (s Settings) RefreshTokenTTL() time.Duration {
+	return ttlOrDefault(s.RefreshTokenTTLSeconds, DefaultSettings().RefreshTokenTTLSeconds)
+}
+
+func ttlOrDefault(seconds, def int) time.Duration {
+	if seconds <= 0 {
+		seconds = def
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // RefreshTokensAllowed reports whether the client may receive refresh tokens.
@@ -295,6 +320,21 @@ type Client struct {
 	Version                int        `json:"version"`
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
+}
+
+// IsServiceAccount reports whether the client may act through the management API: active,
+// confidential and with its service account enabled. An enabled account may hold no permission.
+func (c Client) IsServiceAccount() bool {
+	return c.Status == StatusActive && c.ClientType == TypeConfidential && c.Settings.ServiceAccountEnabled()
+}
+
+// ServiceAccountPermissions returns the management permissions of a service account, or nil when
+// the client is not one.
+func (c Client) ServiceAccountPermissions() []string {
+	if !c.IsServiceAccount() {
+		return nil
+	}
+	return c.Settings.GrantedPermissions()
 }
 
 // ClientSecret represents a hashed secret belonging to a confidential client.

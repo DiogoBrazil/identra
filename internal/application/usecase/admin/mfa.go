@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 )
@@ -180,15 +181,12 @@ func (s *Service) withAudit(ctx context.Context, adminID uuid.UUID, event string
 		}
 		return s.audit.Record(txCtx, auditentity.Event{
 			EventType:    event,
-			ActorType:    "administrator",
+			ActorType:    auditentity.ActorAdministrator,
 			ActorID:      &adminID,
 			ResourceType: "administrator",
 			ResourceID:   adminID.String(),
 			Outcome:      auditentity.OutcomeSuccess,
 		})
 	}
-	if s.tx != nil {
-		return s.tx.WithinGlobalAudit(ctx, run)
-	}
-	return run(ctx)
+	return txaudit.InGlobalAudit(ctx, s.tx, run)
 }
