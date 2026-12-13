@@ -18,7 +18,8 @@ TEST_APP_DSN ?= postgres://identra_app:identra_app_dev_password@127.0.0.1:$(POST
 .PHONY: help up down down-v restart ps logs logs-app docker-build \
 	db-up migrate bootstrap-admin psql health \
 	web-install web-check web-build web-dev build fmt vet \
-	test test-web test-e2e test-integration test-all
+	test test-web test-e2e test-integration test-all \
+	topology-up topology-app topology-test topology-browser topology-down
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -114,3 +115,40 @@ test-integration: db-up ## Run PostgreSQL 19 RLS integration tests against Docke
 	$(GO_TEST) -count=1 -race ./tests/integration/...
 
 test-all: test-web vet test test-integration ## Run frontend checks, go vet, race tests, and PG19 integration tests
+
+# --- Production-like topology: Caddy + 2 Identra instances over verified TLS (deploy/caddy) ---
+
+TOPOLOGY := docker compose -f deploy/caddy/compose.yml
+TOPOLOGY_OUT := deploy/caddy/out
+
+topology-up: ## Start Caddy (local CA) + 2 Identra instances (HTTPS backends) + PostgreSQL 19; export the Caddy root CA
+	@test -f deploy/caddy/certs/backend-ca.pem || ./deploy/caddy/gen-backend-certs.sh
+	@test -f deploy/caddy/.env || { umask 077; printf 'TOPOLOGY_MASTER_KEY=%s\nTOPOLOGY_ADMIN_PASSWORD=%s\nTOPOLOGY_PG_PASSWORD=%s\n' \
+		"$$(openssl rand -base64 32)" "$$(openssl rand -hex 16)" "$$(openssl rand -hex 16)" > deploy/caddy/.env; }
+	@mkdir -p $(TOPOLOGY_OUT)/portal $(TOPOLOGY_OUT)/keys
+	$(TOPOLOGY) up -d --build --wait postgres migrate identra-1 identra-2 caddy
+	@until $(TOPOLOGY) exec -T caddy test -s /data/caddy/pki/authorities/local/root.crt; do sleep 1; done
+	$(TOPOLOGY) cp caddy:/data/caddy/pki/authorities/local/root.crt $(TOPOLOGY_OUT)/caddy-root.crt
+	chmod 0644 $(TOPOLOGY_OUT)/caddy-root.crt
+	@echo "Caddy root CA: $(TOPOLOGY_OUT)/caddy-root.crt (trust it in clients; never disable verification)"
+
+topology-app: ## Start api-to-test in the topology (binary in deploy/caddy/out/api and the topology-test provisioning output)
+	$(TOPOLOGY) --profile app up -d api-to-test
+
+topology-test: ## Run the topology tests through Caddy with the exported root CA trusted
+	IDENTRA_TOPOLOGY=1 SSL_CERT_FILE=$(TOPOLOGY_OUT)/caddy-root.crt \
+	TOPOLOGY_ADMIN_PASSWORD="$$(sed -n 's/^TOPOLOGY_ADMIN_PASSWORD=//p' deploy/caddy/.env)" \
+	TOPOLOGY_OUT="$(abspath $(TOPOLOGY_OUT))" \
+	$(GO_TEST) -count=1 ./tests/topology/...
+
+topology-browser: ## Browser flow (Chromium trusting only the Caddy root via NSS); needs PLAYWRIGHT_CORE and CHROMIUM
+	@test -n "$(PLAYWRIGHT_CORE)" -a -n "$(CHROMIUM)" || { echo "Set PLAYWRIGHT_CORE=<path to playwright-core> CHROMIUM=<chromium binary>"; exit 1; }
+	@rm -rf $(TOPOLOGY_OUT)/browser && mkdir -p $(TOPOLOGY_OUT)/browser/home/.pki/nssdb $(TOPOLOGY_OUT)/browser/empty
+	docker run --rm -v "$(abspath $(TOPOLOGY_OUT))/browser/home/.pki/nssdb:/nssdb" -v "$(abspath $(TOPOLOGY_OUT))/caddy-root.crt:/ca.crt:ro" alpine:3.22 \
+		sh -c 'apk add -q nss-tools >/dev/null && certutil -N -d sql:/nssdb --empty-password && certutil -A -d sql:/nssdb -n caddy-local-root -t "C,," -i /ca.crt && chown -R $(shell id -u):$(shell id -g) /nssdb'
+	set -a; . $(TOPOLOGY_OUT)/login.env; set +a; \
+	BROWSER_HOME="$(abspath $(TOPOLOGY_OUT))/browser/home" BROWSER_EMPTY_HOME="$(abspath $(TOPOLOGY_OUT))/browser/empty" \
+	PLAYWRIGHT_CORE="$(PLAYWRIGHT_CORE)" CHROMIUM="$(CHROMIUM)" WAIT_REFRESH="$(WAIT_REFRESH)" node tests/topology/browser-flow.cjs
+
+topology-down: ## Remove the topology containers and volumes (test data only)
+	$(TOPOLOGY) --profile app down -v

@@ -30,3 +30,8 @@ web/admin/.svelte-kit/
 .idea/
 .vscode/
 *.swp
+
+# Caddy test topology (generated)
+/deploy/caddy/certs/
+/deploy/caddy/out/
+/deploy/caddy/.env
