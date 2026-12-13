@@ -1,5 +1,7 @@
 # Evolução da segurança do Identra
 
+> **Documento de planejamento.** O contrato normativo implementado está no [ADR-0010](docs/adr/0010-perfil-de-seguranca-de-clients.md) (perfil de clients) e no [ADR-0011](docs/adr/0011-proxy-reverso-e-tls-do-backend.md) (proxy e TLS). Em caso de divergência, valem os ADRs.
+
 Decisão proposta. Aplicar uma política única a todos os clients de cada realm. Clients confidenciais autenticam-se com private_key_jwt. Todo access token emitido pelos três grants fica vinculado a DPoP. Toda chamada autenticada à API de gerenciamento, inclusive leitura, exige também HTTP Message Signatures. O cadastro de um client determina suas identidades, chaves, audiências e permissões. Nenhum desses campos permite dispensar um controle obrigatório.
 
 O primeiro aceite envolve três consumidores reais do access token: UserInfo, a API de gerenciamento e a API Go do api-to-test. O trajeto SPA → API Go → gerenciamento do Identra exercita duas identidades distintas, duas audiências e os três mecanismos. É o melhor teste de integração disponível nos projetos.
