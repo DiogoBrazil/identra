@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { createClient, deleteClient, disableClient, enableClient, getPublishedSchema, getServerInfo, listClients, rotateClientSecret } from '../api';
+  import { createClient, deleteClient, disableClient, enableClient, getPublishedSchema, getServerInfo, listClients } from '../api';
   import type { AttributeDefinition, Client } from '../types';
+  import { credentialAuthority, credentialDelegates, setCredentialDelegation, type CredentialDelegate } from '../api';
   import ClientEditor from './ClientEditor.svelte';
+  import ClientKeysModal from './ClientKeysModal.svelte';
   import { MANAGEMENT_PERMISSIONS } from '../serviceAccount';
   import type { ManagementPermission } from '../types';
   import ClientIntegration from './ClientIntegration.svelte';
@@ -17,11 +19,39 @@
   import StatStrip from './ui/StatStrip.svelte';
 
   interface Props {
+    globalAdmin: boolean;
     realmID: string;
     realmSlug?: string;
   }
 
-  let { realmID, realmSlug = '' }: Props = $props();
+  let { globalAdmin, realmID, realmSlug = '' }: Props = $props();
+
+  let mayManageKeys = $state(false);
+  let delegates: CredentialDelegate[] = $state([]);
+  let changingDelegation = $state(false);
+
+  $effect(() => {
+    const realm = realmID;
+    let current = true;
+    mayManageKeys = false;
+    delegates = [];
+    Promise.all([credentialAuthority(realm), globalAdmin ? credentialDelegates(realm) : Promise.resolve({items: []})])
+      .then(([authority, members]) => {
+        if (current) { mayManageKeys = authority.allowed; delegates = members.items ?? []; }
+      }).catch((err: Error) => { if (current) errorMsg = err.message; });
+    return () => { current = false; };
+  });
+
+  async function changeDelegation(member: CredentialDelegate) {
+    const realm = realmID;
+    changingDelegation = true;
+    try {
+      await setCredentialDelegation(realm, member.administrator_id, !member.granted);
+      const result = await credentialDelegates(realm);
+      if (realm === realmID) delegates = result.items ?? [];
+    } catch (err) { errorMsg = err instanceof Error ? err.message : 'Falha ao alterar a delegação.'; }
+    finally { changingDelegation = false; }
+  }
 
   const PAGE_SIZE = 5;
 
@@ -37,18 +67,15 @@
   let currentPage = $state(1);
 
   let createModal: Modal | undefined = $state();
-  let secretModal: Modal | undefined = $state();
   let disableModal: Modal | undefined = $state();
   let deleteModal: Modal | undefined = $state();
   let urisModal: Modal | undefined = $state();
   let editor: ClientEditor | undefined = $state();
+  let keysModal: ClientKeysModal | undefined = $state();
   let integration: ClientIntegration | undefined = $state();
   let schemaAttributes = $state<AttributeDefinition[]>([]);
   let publicBaseURL = $state(typeof location !== 'undefined' ? location.origin : '');
 
-  let revealedSecret = $state('');
-  let secretClientID = $state('');
-  let copyStatus = $state('');
   let disabling: Client | null = $state(null);
   let deleting: Client | null = $state(null);
   let viewingURIs: Client | null = $state(null);
@@ -93,7 +120,7 @@
     {
       label: 'Clientes confidenciais',
       value: items.filter((c) => c.client_type === 'confidential').length,
-      meta: 'Backend com segredo Argon2id'
+      meta: 'Backend com private_key_jwt'
     },
     {
       label: 'Consentimento exigido',
@@ -157,15 +184,6 @@
     urisModal?.open();
   }
 
-  async function copySecret() {
-    try {
-      await navigator.clipboard.writeText(revealedSecret);
-      copyStatus = 'Segredo copiado para a área de transferência.';
-    } catch {
-      copyStatus = 'Não foi possível copiar automaticamente. Selecione e copie o segredo manualmente.';
-    }
-  }
-
   async function submitCreate(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
@@ -193,31 +211,9 @@
       });
       createModal?.close();
       feedback = `Cliente "${res.client.client_id}" cadastrado com sucesso.`;
-      if (res.client_secret) {
-        secretClientID = res.client.client_id;
-        revealedSecret = res.client_secret;
-        copyStatus = '';
-        secretModal?.open();
-      }
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível criar o cliente.';
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function handleRotateSecret(c: Client) {
-    busy = true;
-    errorMsg = '';
-    try {
-      revealedSecret = await rotateClientSecret(realmID, c.id, 3600);
-      secretClientID = c.client_id;
-      copyStatus = '';
-      secretModal?.open();
-      feedback = `Segredo de "${c.client_id}" rotacionado. O segredo anterior continua válido por 1 hora.`;
-    } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível rotacionar o segredo.';
     } finally {
       busy = false;
     }
@@ -289,6 +285,18 @@
       </button>
     {/snippet}
   </PageHeader>
+  {#if globalAdmin && delegates.length}
+    <section aria-label="Delegação de credenciais">
+      <h2>Administradores que podem gerenciar chaves de clients</h2>
+      {#each delegates as member (member.administrator_id)}
+        <div>{member.email} · {member.granted ? 'Autorizado' : 'Sem delegação'}
+          <button disabled={changingDelegation} onclick={() => changeDelegation(member)}>
+            {member.granted ? 'Revogar autorização' : 'Conceder autorização'}
+          </button>
+        </div>
+      {/each}
+    </section>
+  {/if}
 
   <StatStrip items={stats} />
 
@@ -443,11 +451,11 @@
                     />
                     {#if c.client_type === 'confidential'}
                       <IconAction
-                        icon="rotate"
-                        variant="warning"
-                        disabled={busy}
-                        label="Rotacionar segredo"
-                        onclick={() => handleRotateSecret(c)}
+                        icon="key"
+                        variant="brand"
+                        disabled={busy || !mayManageKeys}
+                        label="Gerenciar chaves públicas"
+                        onclick={() => keysModal?.open(c)}
                       />
                     {/if}
                     <IconAction
@@ -503,6 +511,8 @@
 
 <ClientIntegration bind:this={integration} {realmSlug} {publicBaseURL} />
 
+<ClientKeysModal bind:this={keysModal} {realmID} mayManage={mayManageKeys} />
+
 <!-- Create Client Modal -->
 <Modal
   bind:this={createModal}
@@ -524,7 +534,7 @@
         required
         autofocus
         placeholder="portal-web"
-        pattern="^[A-Za-z0-9._-]{'{3,128}'}$"
+        pattern="^[A-Za-z0-9._\-]{'{3,128}'}$"
         bind:value={clientID}
         class="form-control input-field font-mono"
       />
@@ -611,51 +621,6 @@
     </button>
     <button type="submit" form="create-client-form" disabled={busy} class="btn btn-primary">
       {busy ? 'Cadastrando…' : 'Cadastrar cliente'}
-    </button>
-  {/snippet}
-</Modal>
-
-<!-- Secret Reveal Modal -->
-<Modal
-  bind:this={secretModal}
-  title="Segredo do cliente gerado"
-  subtitle={secretClientID ? `Cliente: ${secretClientID}` : undefined}
-  titleId="secret-dialog-title"
-  lightDismiss={false}
-  onClose={() => {
-    revealedSecret = '';
-    secretClientID = '';
-    copyStatus = '';
-  }}
->
-  <div class="space-y-4">
-    <Alert
-      tone="warning"
-      title="Exibição única"
-      message="Copie e armazene este segredo em seu cofre agora. O Identra guarda apenas o hash Argon2id e não exibirá este valor novamente."
-    />
-
-    <div class="rounded-lg bg-[#111315] border border-[#262a30] p-4">
-      <p class="font-mono text-[11px] uppercase tracking-wider text-[#8f96a3] mb-2">client_secret</p>
-      <pre class="font-mono text-xs text-[#7ee2c6] overflow-x-auto select-all break-all whitespace-pre-wrap">{revealedSecret}</pre>
-    </div>
-
-    {#if copyStatus}
-      <p role="status" class="flex items-center gap-1.5 text-xs font-medium text-[#0c5d41]">
-        <Icon name="check-circle" size={14} />
-        <span>{copyStatus}</span>
-      </p>
-    {/if}
-  </div>
-
-  {#snippet footer()}
-    <button type="button" onclick={copySecret} class="btn btn-secondary">
-      <Icon name="copy" size={14} />
-      <span>Copiar segredo</span>
-    </button>
-    <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => secretModal?.close()} class="btn btn-primary">
-      Concluir
     </button>
   {/snippet}
 </Modal>
@@ -780,7 +745,7 @@
   <Alert
     tone="error"
     title="Ação irreversível"
-    message="Excluir este cliente remove permanentemente suas credenciais e revoga de imediato segredos, consentimentos, sessões e tokens emitidos para esta aplicação."
+    message="Excluir este cliente remove permanentemente suas chaves públicas e revoga de imediato consentimentos, sessões e tokens emitidos para esta aplicação."
   />
 
   {#snippet footer()}

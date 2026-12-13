@@ -576,7 +576,7 @@
         required
         autofocus
         placeholder="acme-corp"
-        pattern="^[a-z0-9][a-z0-9-]{'{1,61}'}[a-z0-9]$"
+        pattern="^[a-z0-9][a-z0-9\-]{'{1,61}'}[a-z0-9]$"
         bind:value={newSlug}
         class="form-control input-field font-mono"
       />

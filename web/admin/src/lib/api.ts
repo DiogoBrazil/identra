@@ -1,6 +1,8 @@
 import type {
   AuditEvent,
   Client,
+  ClientKeyPurpose,
+  ClientPublicKey,
   ClientSettings,
   LoginResponse,
   ProblemDetail,
@@ -224,8 +226,8 @@ export async function createClient(
     backchannel_logout_uri?: string;
     settings?: Partial<ClientSettings>;
   }
-): Promise<{ client: Client; client_secret?: string }> {
-  return request<{ client: Client; client_secret?: string }>(`/realms/${realmID}/clients`, {
+): Promise<{ client: Client }> {
+  return request<{ client: Client }>(`/realms/${realmID}/clients`, {
     method: 'POST',
     body: JSON.stringify(input)
   });
@@ -242,21 +244,6 @@ export async function updateClient(
     expectedVersion,
     body: JSON.stringify({ ...patch, version: expectedVersion })
   });
-}
-
-export async function rotateClientSecret(
-  realmID: string,
-  clientUUID: string,
-  gracePeriodSeconds: number
-): Promise<string> {
-  const res = await request<{ client_secret: string }>(
-    `/realms/${realmID}/clients/${clientUUID}/secrets/rotate`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ grace_period_seconds: gracePeriodSeconds })
-    }
-  );
-  return res.client_secret;
 }
 
 export async function disableClient(
@@ -286,6 +273,39 @@ export async function deleteClient(
   await request<void>(`/realms/${realmID}/clients/${clientUUID}`, {
     method: 'DELETE',
     expectedVersion
+  });
+}
+
+export async function listClientKeys(realmID: string, clientUUID: string): Promise<ClientPublicKey[]> {
+  const res = await request<{ items: ClientPublicKey[] }>(`/realms/${realmID}/clients/${clientUUID}/keys`);
+  return res.items ?? [];
+}
+
+export async function registerClientKey(
+  realmID: string,
+  clientUUID: string,
+  input: {
+    purpose: ClientKeyPurpose;
+    kid: string;
+    public_jwk: Record<string, unknown>;
+    description?: string;
+    not_before?: string;
+    expires_at?: string;
+  }
+): Promise<ClientPublicKey> {
+  return request<ClientPublicKey>(`/realms/${realmID}/clients/${clientUUID}/keys`, {
+    method: 'POST',
+    body: JSON.stringify(input)
+  });
+}
+
+export async function revokeClientKey(
+  realmID: string,
+  clientUUID: string,
+  keyID: string
+): Promise<ClientPublicKey> {
+  return request<ClientPublicKey>(`/realms/${realmID}/clients/${clientUUID}/keys/${keyID}/revoke`, {
+    method: 'POST'
   });
 }
 
@@ -427,3 +447,20 @@ export async function listUserSessions(realmID: string, userID: string): Promise
 export async function revokeUserSessions(realmID: string, userID: string): Promise<void> {
   await request<void>(`/realms/${realmID}/users/${userID}/sessions/revoke`, { method: 'POST' });
 }
+
+export interface CredentialDelegate {
+  administrator_id: string;
+  email: string;
+  granted: boolean;
+}
+
+export const credentialAuthority = (realmID: string) =>
+  request<{allowed: boolean}>(`/realms/${realmID}/credential-authority`);
+
+export const credentialDelegates = (realmID: string) =>
+  request<{items: CredentialDelegate[]}>(`/realms/${realmID}/credential-delegates`);
+
+export const setCredentialDelegation = (realmID: string, administratorID: string, granted: boolean) =>
+  request<void>(`/realms/${realmID}/credential-delegates/${administratorID}`, {
+    method: 'PUT', body: JSON.stringify({granted})
+  });

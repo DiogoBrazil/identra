@@ -210,6 +210,26 @@ export interface Client {
   updated_at: string;
 }
 
+export type ClientKeyPurpose = 'client_auth' | 'http_signature';
+
+export type ClientPublicKeyStatus = 'active' | 'pending' | 'expired' | 'revoked';
+
+export interface ClientPublicKey {
+  id: string;
+  realm_id: string;
+  client_ref_id: string;
+  purpose: ClientKeyPurpose;
+  kid: string;
+  public_jwk: Record<string, unknown>;
+  thumbprint_jkt: string;
+  description?: string;
+  not_before?: string;
+  expires_at?: string;
+  revoked_at?: string;
+  created_at: string;
+  status: ClientPublicKeyStatus;
+}
+
 export interface RealmKeyMetadata {
   id: string;
   realm_id: string;

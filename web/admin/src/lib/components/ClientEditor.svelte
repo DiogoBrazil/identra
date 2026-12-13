@@ -379,8 +379,9 @@
       <section class="space-y-3.5" aria-labelledby="ec-sa">
         <h2 id="ec-sa" class="text-sm font-semibold text-[#141619]">Conta de serviço (máquina a máquina)</h2>
         <p class="text-xs text-[#656b75]">
-          Permite que a aplicação obtenha o próprio token com <code>grant_type=client_credentials</code> (client_id e segredo
-          via HTTP Basic) e chame a API de gerenciamento deste realm em <code>/realms/&lt;realm&gt;/api/v1</code>. As permissões
+          Permite que a aplicação obtenha o próprio token com <code>grant_type=client_credentials</code> e
+          <code>private_key_jwt</code>, usando DPoP e HTTP Message Signatures na API de gerenciamento em
+          <code>/realms/&lt;realm&gt;/api/v1</code>. As permissões
           valem só para este realm e são conferidas a cada chamada: retirar uma permissão ou desativar o client tem efeito
           imediato.
         </p>
@@ -405,7 +406,7 @@
           {/each}
         </fieldset>
         {#if serviceAccountEnabled && (permissions.includes('identra:users:write') || permissions.includes('identra:clients:write') || permissions.includes('identra:realm:write'))}
-          <Alert tone="warning" message="Permissões de escrita dão a quem tiver o segredo deste client poder administrativo sobre o realm. Guarde o segredo num cofre e conceda só o necessário." />
+          <Alert tone="warning" message="Permissões de escrita dão poder administrativo sobre o realm a quem controlar as chaves privadas deste client. Proteja as chaves e conceda só o necessário." />
         {/if}
       </section>
     {/if}
