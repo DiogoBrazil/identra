@@ -15,6 +15,8 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
+
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
 
 // ECDSASigningKey implements op.SigningKey for in-memory OIDC testing.
@@ -49,6 +51,7 @@ type MemoryPoCRepository struct {
 	keys         map[uuid.UUID]*ECDSASigningKey
 	authRequests map[uuid.UUID]map[string]*MemoryAuthRequest
 	codes        map[uuid.UUID]map[string]string
+	accessTokens map[uuid.UUID]map[string]string
 	origins      map[uuid.UUID][]string
 }
 
@@ -118,6 +121,7 @@ type MemoryAuthRequest struct {
 	Subject       string
 	AuthTime      time.Time
 	Authenticated bool
+	DpopJKT       string
 }
 
 func (a *MemoryAuthRequest) GetID() string                          { return a.ID }
@@ -135,6 +139,7 @@ func (a *MemoryAuthRequest) GetScopes() []string                    { return a.S
 func (a *MemoryAuthRequest) GetState() string                       { return a.State }
 func (a *MemoryAuthRequest) GetSubject() string                     { return a.Subject }
 func (a *MemoryAuthRequest) Done() bool                             { return a.Authenticated }
+func (a *MemoryAuthRequest) DPoPJKT() string                        { return a.DpopJKT }
 
 // NewMemoryPoCRepository constructs an empty in-memory repository for testing.
 func NewMemoryPoCRepository() *MemoryPoCRepository {
@@ -143,6 +148,7 @@ func NewMemoryPoCRepository() *MemoryPoCRepository {
 		keys:         make(map[uuid.UUID]*ECDSASigningKey),
 		authRequests: make(map[uuid.UUID]map[string]*MemoryAuthRequest),
 		codes:        make(map[uuid.UUID]map[string]string),
+		accessTokens: make(map[uuid.UUID]map[string]string),
 		origins:      make(map[uuid.UUID][]string),
 	}
 }
@@ -203,16 +209,6 @@ func (r *MemoryPoCRepository) GetClient(_ context.Context, realmID uuid.UUID, cl
 	return r.clients[realmID][clientID], nil
 }
 
-func (r *MemoryPoCRepository) VerifyClientSecret(_ context.Context, realmID uuid.UUID, clientID, clientSecret string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	c := r.clients[realmID][clientID]
-	if c == nil || c.SecretHash != hashSecret(clientSecret) {
-		return errors.New("invalid client credentials")
-	}
-	return nil
-}
-
 func (r *MemoryPoCRepository) ActiveSigningKey(_ context.Context, realmID uuid.UUID) (op.SigningKey, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -246,12 +242,13 @@ func (r *MemoryPoCRepository) SignatureAlgorithms(_ context.Context, realmID uui
 	return []jose.SignatureAlgorithm{jose.ES256}, nil
 }
 
-func (r *MemoryPoCRepository) CreateAuthRequest(_ context.Context, realmID uuid.UUID, req *zoidc.AuthRequest, userID string) (op.AuthRequest, error) {
+func (r *MemoryPoCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUID, req *zoidc.AuthRequest, userID string) (op.AuthRequest, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.authRequests[realmID] == nil {
 		r.authRequests[realmID] = make(map[string]*MemoryAuthRequest)
 	}
+	jkt, _ := oidcentity.DPoPJKTFromContext(ctx)
 	id := uuid.NewV7().String()
 	ar := &MemoryAuthRequest{
 		ID:           id,
@@ -267,6 +264,7 @@ func (r *MemoryPoCRepository) CreateAuthRequest(_ context.Context, realmID uuid.
 			Method:    req.CodeChallengeMethod,
 		},
 		Subject: userID,
+		DpopJKT: jkt,
 	}
 	r.authRequests[realmID][id] = ar
 	return ar, nil
@@ -312,6 +310,44 @@ func (r *MemoryPoCRepository) ConsumeAuthRequestByCode(_ context.Context, realmI
 	return ar, nil
 }
 
+// LockPendingCode implements TransactionalGrantStore for in-memory tests.
+func (r *MemoryPoCRepository) LockPendingCode(_ context.Context, realmID uuid.UUID, code string) (op.AuthRequest, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	realmCodes := r.codes[realmID]
+	if realmCodes == nil {
+		return nil, errors.New("invalid code")
+	}
+	reqID, ok := realmCodes[code]
+	if !ok {
+		return nil, errors.New("code not found or already consumed")
+	}
+	ar := r.authRequests[realmID][reqID]
+	if ar == nil {
+		return nil, errors.New("auth request not found")
+	}
+	return ar, nil
+}
+
+// MarkCodeConsumed implements TransactionalGrantStore for in-memory tests.
+func (r *MemoryPoCRepository) MarkCodeConsumed(_ context.Context, realmID uuid.UUID, code string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.codes[realmID] == nil {
+		return errors.New("invalid code")
+	}
+	if _, ok := r.codes[realmID][code]; !ok {
+		return errors.New("code already consumed")
+	}
+	delete(r.codes[realmID], code)
+	return nil
+}
+
+// LockRefreshGrant implements TransactionalGrantStore for in-memory tests.
+func (r *MemoryPoCRepository) LockRefreshGrant(context.Context, uuid.UUID, string) (op.RefreshTokenRequest, error) {
+	return nil, op.ErrInvalidRefreshToken
+}
+
 func (r *MemoryPoCRepository) DeleteAuthRequest(_ context.Context, realmID uuid.UUID, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -321,8 +357,16 @@ func (r *MemoryPoCRepository) DeleteAuthRequest(_ context.Context, realmID uuid.
 	return nil
 }
 
-func (r *MemoryPoCRepository) CreateAccessToken(_ context.Context, _ uuid.UUID, _ op.TokenRequest) (string, time.Time, error) {
-	return uuid.NewV7().String(), time.Now().UTC().Add(5 * time.Minute), nil
+func (r *MemoryPoCRepository) CreateAccessToken(ctx context.Context, realmID uuid.UUID, _ op.TokenRequest) (string, time.Time, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := uuid.NewV7().String()
+	if r.accessTokens[realmID] == nil {
+		r.accessTokens[realmID] = make(map[string]string)
+	}
+	jkt, _ := oidcentity.DPoPJKTFromContext(ctx)
+	r.accessTokens[realmID][id] = jkt
+	return id, time.Now().UTC().Add(5 * time.Minute), nil
 }
 
 func (r *MemoryPoCRepository) RotateRefreshToken(context.Context, uuid.UUID, op.TokenRequest, string) (string, string, time.Time, error) {
@@ -349,10 +393,26 @@ func (r *MemoryPoCRepository) TerminateSessionFromRequest(_ context.Context, _ u
 	return req.RedirectURI, nil
 }
 
-func (r *MemoryPoCRepository) SetIntrospectionFromToken(_ context.Context, _ uuid.UUID, resp *zoidc.IntrospectionResponse, _, subject, clientID string) error {
+func (r *MemoryPoCRepository) SetIntrospectionFromToken(_ context.Context, realmID uuid.UUID, resp *zoidc.IntrospectionResponse, tokenID, subject, clientID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	resp.Subject = subject
 	resp.ClientID = clientID
+	resp.TokenType = "DPoP"
+	if jkt := r.accessTokens[realmID][tokenID]; jkt != "" {
+		resp.Claims = map[string]any{"cnf": map[string]string{"jkt": jkt}}
+	}
 	return nil
+}
+
+func (r *MemoryPoCRepository) GetAccessTokenDPoPJKT(_ context.Context, realmID uuid.UUID, tokenID, _ string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	jkt, ok := r.accessTokens[realmID][tokenID]
+	if !ok || jkt == "" {
+		return "", errors.New("access token inactive or unbound")
+	}
+	return jkt, nil
 }
 
 func (r *MemoryPoCRepository) SetUserinfoFromToken(_ context.Context, _ uuid.UUID, userinfo *zoidc.UserInfo, _, subject string) error {
