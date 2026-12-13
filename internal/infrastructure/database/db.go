@@ -77,6 +77,16 @@ func WithinRealmTx(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, f
 	return withinTxWithSetting(ctx, pool, "identra.realm_id", realmID.String(), fn)
 }
 
+// WithinIndependentRealmTx always starts a new realm-scoped transaction independent of any
+// outer bound transaction on ctx, ensuring commits (such as anti-replay inserts) persist even
+// when an outer business transaction rolls back.
+func WithinIndependentRealmTx(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, fn func(tx pgx.Tx) error) error {
+	if realmID == uuid.Nil() {
+		return errors.New("realmID must not be nil")
+	}
+	return withinTxWithSetting(ctx, pool, "identra.realm_id", realmID.String(), fn)
+}
+
 // WithRealmTxContext lets an operation and its synchronous repository calls share
 // one realm-scoped transaction. Only the outer call commits or rolls back that transaction.
 func WithRealmTxContext(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, fn func(context.Context) error) error {
