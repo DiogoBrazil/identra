@@ -1,10 +1,12 @@
 # ADR-0009: Contas de Serviço e API de Gerenciamento por Realm
 
-- **Status:** Aceita
+- **Status:** Aceita como decisão histórica; autenticação por segredo foi substituída pelo plano de evolução de segurança
 - **Data:** 2026-12-10
 - **Complementa:** ADR-0006, ADR-0008
 
 ## Contexto
+> Este ADR documenta o contrato original de dezembro de 2026. Não use suas instruções de `client_secret_basic`, segredo compartilhado ou Bearer para uma implantação atual. O perfil vigente está em [plano-evolucao-seguranca-identra.md](../../plano-evolucao-seguranca-identra.md) e no [runbook de operações](../OPERATIONS.md).
+
 Uma API externa (resource server) já valida localmente os access tokens do Identra (ADR-0006). Faltava ela poder chamar o Identra em nome próprio para ler e manter usuários, clients e configurações do realm. A API administrativa (`/api/v1/admin`) só aceita a sessão por cookie do console, com CSRF e MFA, e o grant `client_credentials` não existia. Guardar login e senha de administrador numa aplicação daria poder sobre todos os realms a um segredo de aplicação.
 
 ## Decisão
