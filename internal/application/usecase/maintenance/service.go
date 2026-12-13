@@ -23,6 +23,9 @@ const (
 	userSessionRetention  = 7 * 24 * time.Hour
 	adminSessionRetention = 24 * time.Hour
 	notificationRetention = 7 * 24 * time.Hour
+	replayNonceRetention  = 5 * time.Minute
+	dpopNonceRetention    = 5 * time.Minute
+	idempotencyRetention  = 24 * time.Hour
 )
 
 // Logger is the subset of *slog.Logger the janitor uses.
@@ -45,13 +48,16 @@ func NewService(repo outbound.MaintenanceRepository) *Service {
 func (s *Service) cutoffs() outbound.RetentionCutoffs {
 	now := s.now()
 	return outbound.RetentionCutoffs{
-		AuthRequests:  now.Add(-authRequestRetention),
-		AccessTokens:  now.Add(-accessTokenRetention),
-		RefreshTokens: now.Add(-refreshTokenRetention),
-		ActionTokens:  now.Add(-actionTokenRetention),
-		UserSessions:  now.Add(-userSessionRetention),
-		AdminSessions: now.Add(-adminSessionRetention),
-		Notifications: now.Add(-notificationRetention),
+		AuthRequests:         now.Add(-authRequestRetention),
+		AccessTokens:         now.Add(-accessTokenRetention),
+		RefreshTokens:        now.Add(-refreshTokenRetention),
+		ActionTokens:         now.Add(-actionTokenRetention),
+		UserSessions:         now.Add(-userSessionRetention),
+		AdminSessions:        now.Add(-adminSessionRetention),
+		Notifications:        now.Add(-notificationRetention),
+		ReplayNonces:         now.Add(-replayNonceRetention),
+		DPoPNonces:           now.Add(-dpopNonceRetention),
+		IdempotentOperations: now.Add(-idempotencyRetention),
 	}
 }
 
