@@ -29,6 +29,7 @@ import (
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
+	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
 
 // TestPostgreSQL19TokenShapeAsSeenByResourceServer issues real tokens through /token and inspects them the way
@@ -67,7 +68,7 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 
 	const apiAudience = "https://api.example.test"
 	const redirect = "https://app.example.test/callback"
-	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events, nil)
+	clients := clientusecase.NewService(postgres.NewClientRepository(pool), postgres.NewClientPublicKeyRepository(pool), cryptoadapter.NewClientPublicKeyValidator(), txManager, events, nil)
 	registered, err := clients.Create(ctx, rl.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID: "shape-client", Name: "Shape Client", ClientType: cliententity.TypePublic,
 		RedirectURIs: []string{redirect}, Audiences: []string{apiAudience},
@@ -79,6 +80,11 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 	const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier-length-ok"
 	challenge := sha256.Sum256([]byte(verifier))
 	userID, sessionID, requestID := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+	dpopPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dpopJKT := fakes.DPoPJKT(&dpopPriv.PublicKey)
 	if err := database.WithinRealmTx(ctx, pool, rl.ID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO users (id, realm_id) VALUES ($1, $2)`, userID, rl.ID); err != nil {
 			return err
@@ -91,10 +97,10 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO auth_requests (id, realm_id, client_ref_id, client_id, redirect_uri, nonce, code_challenge,
-			    code_challenge_method, scopes, response_type, expires_at)
-			VALUES ($1, $2, $3, $4, $5, 'nonce-1', $6, 'S256', ARRAY['openid','profile'], 'code', NOW() + interval '5 minutes')`,
+			    code_challenge_method, scopes, response_type, dpop_jkt, expires_at)
+			VALUES ($1, $2, $3, $4, $5, 'nonce-1', $6, 'S256', ARRAY['openid','profile'], 'code', $7, NOW() + interval '5 minutes')`,
 			requestID, rl.ID, registered.Client.ID, registered.Client.ClientID, redirect,
-			base64.RawURLEncoding.EncodeToString(challenge[:]))
+			base64.RawURLEncoding.EncodeToString(challenge[:]), dpopJKT)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -112,8 +118,15 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 
 	const base = "https://sso.example.test"
 	issuer := base + "/realms/" + rl.Slug
+	secStore := postgres.NewSecurityStoreRepository(pool)
 	server, err := inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
-		PublicBaseURL: base, Lookup: codeTestRealms{realm: rl}, Repository: repo, Tx: txManager,
+		PublicBaseURL: base,
+		Lookup:        codeTestRealms{realm: rl},
+		Repository:    repo,
+		Tx:            txManager,
+		ClientKeys:    postgres.NewClientPublicKeyRepository(pool),
+		Replay:        secStore,
+		DPoPNonces:    secStore,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -124,12 +137,23 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 		return rec
 	}
 
-	tokenReq := httptest.NewRequest(http.MethodPost, issuer+"/token", strings.NewReader(url.Values{
-		"grant_type": {"authorization_code"}, "client_id": {registered.Client.ClientID},
-		"code": {code}, "code_verifier": {verifier}, "redirect_uri": {redirect},
-	}.Encode()))
-	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	tokenRec := serve(tokenReq)
+	postToken := func(nonce string) *httptest.ResponseRecorder {
+		proof, err := fakes.SignDPoPProof(dpopPriv, http.MethodPost, issuer+"/token", nonce, "", uuid.NewV7().String(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokenReq := httptest.NewRequest(http.MethodPost, issuer+"/token", strings.NewReader(url.Values{
+			"grant_type": {"authorization_code"}, "client_id": {registered.Client.ClientID},
+			"code": {code}, "code_verifier": {verifier}, "redirect_uri": {redirect},
+		}.Encode()))
+		tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokenReq.Header.Set("DPoP", proof)
+		return serve(tokenReq)
+	}
+	tokenRec := postToken("")
+	if tokenRec.Code == http.StatusBadRequest && tokenRec.Header().Get("DPoP-Nonce") != "" {
+		tokenRec = postToken(tokenRec.Header().Get("DPoP-Nonce"))
+	}
 	if tokenRec.Code != http.StatusOK {
 		t.Fatalf("token exchange failed: %d %s", tokenRec.Code, tokenRec.Body.String())
 	}
@@ -137,8 +161,8 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 	if err := json.Unmarshal(tokenRec.Body.Bytes(), &tokens); err != nil {
 		t.Fatal(err)
 	}
-	if tokens.AccessToken == "" || tokens.IDToken == "" {
-		t.Fatalf("expected access_token and id_token, got %s", tokenRec.Body.String())
+	if tokens.AccessToken == "" || tokens.IDToken == "" || tokens.TokenType != "DPoP" {
+		t.Fatalf("expected DPoP access_token and id_token, got %s", tokenRec.Body.String())
 	}
 
 	// Resource server: fetch the realm JWKS, as it would through discovery.
@@ -191,6 +215,12 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 	}
 	if atClaims["sub"] != userID.String() || atClaims["client_id"] != registered.Client.ClientID {
 		t.Errorf("access token lost sub/client_id: %v", atClaims)
+	}
+	if cnf, _ := atClaims["cnf"].(map[string]any); cnf == nil || cnf["jkt"] != dpopJKT {
+		t.Errorf("access token cnf = %v, want jkt=%s", atClaims["cnf"], dpopJKT)
+	}
+	if idClaims["cnf"] != nil {
+		t.Errorf("id token must NOT carry cnf claim: %v", idClaims["cnf"])
 	}
 
 	// The ID token is meant for the client only: a resource server checking aud must refuse it,

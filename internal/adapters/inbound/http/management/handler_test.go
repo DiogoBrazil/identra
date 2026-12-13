@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
@@ -18,18 +20,22 @@ import (
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
 
 // fakeVerifier accepts "token-<client_id>" and grants the scopes registered for it.
-type fakeVerifier map[string][]string
+type fakeVerifier struct {
+	scopes  map[string][]string
+	dpopJKT string
+}
 
 func (f fakeVerifier) Verify(_ context.Context, raw string) (Token, error) {
 	clientID, ok := strings.CutPrefix(raw, "token-")
-	scopes, known := f[clientID]
+	scopes, known := f.scopes[clientID]
 	if !ok || !known {
 		return Token{}, errors.New("invalid token")
 	}
-	return Token{ClientID: clientID, Scopes: scopes}, nil
+	return Token{ClientID: clientID, Scopes: scopes, DPoPJKT: f.dpopJKT}, nil
 }
 
 type fakeClients struct {
@@ -59,10 +65,6 @@ func (f *fakeClients) GetByID(_ context.Context, _ uuid.UUID, id uuid.UUID) (cli
 func (f *fakeClients) Update(_ context.Context, _ uuid.UUID, actorType string, _ *uuid.UUID, params outbound.ClientUpdateParams) (cliententity.Client, error) {
 	f.updated, f.actorType = &params, actorType
 	return f.byID[params.ID], nil
-}
-
-func (f *fakeClients) RotateSecret(context.Context, uuid.UUID, string, *uuid.UUID, uuid.UUID, time.Duration) (string, error) {
-	return "new-secret", nil
 }
 
 type fakeIdentity struct {
@@ -118,12 +120,15 @@ func (a *recordingAudit) Record(_ context.Context, ev auditentity.Event) error {
 }
 
 type harness struct {
+	httpPriv *ecdsa.PrivateKey
 	h        *Handler
 	realmID  uuid.UUID
 	clients  *fakeClients
 	identity *fakeIdentity
 	realms   *fakeRealms
 	audit    *recordingAudit
+	dpopPriv *ecdsa.PrivateKey
+	secStore *fakes.MemorySecurityStore
 	svc      cliententity.Client // the caller: a service account
 	other    cliententity.Client // a regular confidential client
 	otherSvc cliententity.Client // another service account
@@ -134,10 +139,20 @@ func serviceAccount(perms ...string) cliententity.Settings {
 }
 
 func newHarness(tokenScopes []string, perms ...string) *harness {
-	t := &harness{realmID: uuid.NewV7()}
+	dpopPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		panic(err)
+	}
+	secStore := fakes.NewMemorySecurityStore()
+	t := &harness{realmID: uuid.NewV7(), dpopPriv: dpopPriv, secStore: secStore}
 	t.svc = cliententity.Client{ID: uuid.NewV7(), ClientID: "svc", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Settings: serviceAccount(perms...), Version: 1}
 	t.other = cliententity.Client{ID: uuid.NewV7(), ClientID: "web", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Version: 4}
 	t.otherSvc = cliententity.Client{ID: uuid.NewV7(), ClientID: "svc2", ClientType: cliententity.TypeConfidential, Status: cliententity.StatusActive, Settings: serviceAccount(cliententity.PermissionUsersRead), Version: 2}
+	t.httpPriv, err = fakes.GenerateTestP256Key()
+	if err != nil {
+		panic(err)
+	}
+	secStore.RegisterKey(t.realmID, t.svc.ClientID, t.svc.ID, cliententity.KeyPurposeHTTPSignature, "h1", &t.httpPriv.PublicKey)
 	t.clients = &fakeClients{byID: map[uuid.UUID]cliententity.Client{t.svc.ID: t.svc, t.other.ID: t.other, t.otherSvc.ID: t.otherSvc}}
 	t.identity = &fakeIdentity{
 		user: identityentity.User{ID: uuid.NewV7(), Version: 2, Attributes: map[string]any{"name": "Alice", "email": "alice@example.com", "cpf": "123"}},
@@ -148,8 +163,11 @@ func newHarness(tokenScopes []string, perms ...string) *harness {
 	t.realms = &fakeRealms{}
 	t.audit = &recordingAudit{}
 	t.h = NewHandler(Deps{
-		Verifier: fakeVerifier{"svc": tokenScopes, "svc2": {cliententity.PermissionUsersRead}},
-		Clients:  t.clients, Identity: t.identity, Realms: t.realms, Audit: t.audit,
+		Verifier:     fakeVerifier{scopes: map[string][]string{"svc": tokenScopes, "svc2": {cliententity.PermissionUsersRead}}, dpopJKT: fakes.DPoPJKT(&dpopPriv.PublicKey)},
+		Signatures:   &httpsec.MessageSignatureVerifier{Keys: secStore, Replay: secStore},
+		DPoPVerifier: httpsec.NewDPoPVerifier(secStore, secStore, secStore),
+		Tx:           &fakes.TxManager{}, Idempotency: secStore,
+		Clients: t.clients, Identity: t.identity, Realms: t.realms, Audit: t.audit,
 	})
 	return t
 }
@@ -157,18 +175,41 @@ func newHarness(tokenScopes []string, perms ...string) *harness {
 func (t *harness) do(method, path, token, body string, headers ...string) *httptest.ResponseRecorder {
 	var req *http.Request
 	if body != "" {
-		req = httptest.NewRequest(method, path, strings.NewReader(body))
+		req = httptest.NewRequest(method, "https://sso"+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 	} else {
-		req = httptest.NewRequest(method, path, nil)
+		req = httptest.NewRequest(method, "https://sso"+path, nil)
 	}
 	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "DPoP "+token)
+		htu := "https://sso/realms/acme" + path
+		if q := strings.IndexByte(htu, '?'); q >= 0 {
+			htu = htu[:q]
+		}
+		proof, _ := fakes.SignDPoPProof(t.dpopPriv, method, htu, "", httpsec.ComputeATH(token), uuid.NewV7().String(), time.Now())
+		req.Header.Set("DPoP", proof)
 	}
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
 	}
 	ctx := oidcentity.WithRealmContext(req.Context(), oidcentity.RealmContext{ID: t.realmID, Slug: "acme", Issuer: "https://sso/realms/acme"})
+	escapedPath := "/realms/acme" + req.URL.EscapedPath()
+	ctx = oidcentity.WithRequestTarget(ctx, oidcentity.RequestTarget{
+		Method:      method,
+		Scheme:      "https",
+		Authority:   "sso",
+		EscapedPath: escapedPath,
+		RawQuery:    req.URL.RawQuery,
+	})
+	if token != "" {
+		original := req.Clone(ctx)
+		original.URL.Path = escapedPath
+		if err := fakes.SignManagementRequest(original, t.httpPriv, "h1"); err != nil {
+			panic(err)
+		}
+		req.Header = original.Header
+		req.Body = original.Body
+	}
 	rec := httptest.NewRecorder()
 	t.h.ServeHTTP(rec, req.WithContext(ctx))
 	return rec
@@ -178,12 +219,22 @@ func TestAuthentication(t *testing.T) {
 	h := newHarness([]string{cliententity.PermissionUsersRead}, cliententity.PermissionUsersRead)
 	for name, token := range map[string]string{"missing": "", "invalid": "garbage", "unknown client": "token-ghost"} {
 		rec := h.do(http.MethodGet, "/api/v1/users", token, "")
-		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("WWW-Authenticate"), "Bearer") {
-			t.Errorf("%s token: got %d", name, rec.Code)
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("WWW-Authenticate"), "DPoP") {
+			t.Errorf("%s token: got %d headers=%v", name, rec.Code, rec.Header())
 		}
 	}
+	// Bearer must be rejected even with a valid token string.
+	bearerReq := httptest.NewRequest(http.MethodGet, "https://sso/api/v1/users", nil)
+	bearerReq.Header.Set("Authorization", "Bearer token-svc")
+	bearerCtx := oidcentity.WithRealmContext(bearerReq.Context(), oidcentity.RealmContext{ID: h.realmID, Slug: "acme", Issuer: "https://sso/realms/acme"})
+	bearerCtx = oidcentity.WithRequestTarget(bearerCtx, oidcentity.RequestTarget{Method: http.MethodGet, Scheme: "https", Authority: "sso", EscapedPath: "/realms/acme/api/v1/users"})
+	bearerRec := httptest.NewRecorder()
+	h.h.ServeHTTP(bearerRec, bearerReq.WithContext(bearerCtx))
+	if bearerRec.Code != http.StatusUnauthorized || !strings.Contains(bearerRec.Header().Get("WWW-Authenticate"), "DPoP") {
+		t.Fatalf("Bearer must be rejected with 401 DPoP challenge: %d %v", bearerRec.Code, bearerRec.Header())
+	}
 	if rec := h.do(http.MethodGet, "/api/v1/users", "token-svc", ""); rec.Code != http.StatusOK {
-		t.Fatalf("valid token: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("valid DPoP token: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -267,8 +318,6 @@ func TestClientWritesCannotEscalate(t *testing.T) {
 		name, method, path, body string
 	}{
 		{"update itself", http.MethodPatch, "/api/v1/clients/" + h.svc.ID.String(), `{"name":"x"}`},
-		{"rotate own secret", http.MethodPost, "/api/v1/clients/" + h.svc.ID.String() + "/secrets/rotate", ""},
-		{"rotate a service account's secret", http.MethodPost, "/api/v1/clients/" + h.otherSvc.ID.String() + "/secrets/rotate", ""},
 		{"update a service account", http.MethodPatch, "/api/v1/clients/" + h.otherSvc.ID.String(), `{"name":"x"}`},
 		{"delete a service account", http.MethodDelete, "/api/v1/clients/" + h.otherSvc.ID.String(), ""},
 		{"grant a service account", http.MethodPatch, "/api/v1/clients/" + h.other.ID.String(), `{"settings":{"service_account":{"enabled":true,"permissions":["identra:realm:write"]}}}`},
@@ -290,8 +339,9 @@ func TestClientWritesCannotEscalate(t *testing.T) {
 	if rec.Code != http.StatusOK || h.clients.updated == nil || h.clients.actorType != auditentity.ActorClient || h.clients.updated.ExpectedVersion != 4 {
 		t.Fatalf("update regular client: code=%d params=%+v actor=%q", rec.Code, h.clients.updated, h.clients.actorType)
 	}
-	if rec := h.do(http.MethodPost, "/api/v1/clients/"+h.other.ID.String()+"/secrets/rotate", "token-svc", ""); rec.Code != http.StatusOK {
-		t.Fatalf("rotate regular client secret: %d", rec.Code)
+
+	if rec := h.do(http.MethodPost, "/api/v1/clients/"+h.other.ID.String()+"/secrets/rotate", "token-svc", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("removed secret rotation route: got %d", rec.Code)
 	}
 }
 

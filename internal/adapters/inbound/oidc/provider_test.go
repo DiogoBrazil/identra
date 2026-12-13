@@ -15,12 +15,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	jose "github.com/go-jose/go-jose/v4"
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
+	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
@@ -59,11 +62,18 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 	repo.RegisterRealmKey(realmBID, keyB)
 
 	redirectURI := "https://app.example.com/callback"
+	secStore := fakes.NewMemorySecurityStore()
+	clientPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatalf("GenerateTestP256Key: %v", err)
+	}
+	const clientKID = "client-a-k1"
+	secStore.RegisterKey(realmAID, "client-a", uuid.NewV7(), cliententity.KeyPurposeClientAuth, clientKID, &clientPriv.PublicKey)
+
 	repo.RegisterClient(realmAID, &fakes.MemoryClient{
 		ID:            "client-a",
-		SecretHash:    fakes.HashClientSecret("super-client-secret"),
 		Type:          op.ApplicationTypeWeb,
-		Auth:          zoidc.AuthMethodBasic,
+		Auth:          zoidc.AuthMethodPrivateKeyJWT,
 		Redirects:     []string{redirectURI},
 		AllowedScopes: []string{"openid", "profile", "email"},
 		LoginPath:     "/realms/realm-a/login",
@@ -76,6 +86,10 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 			"realm-b": {ID: realmBID, Slug: "realm-b"},
 		},
 		Repository: repo,
+		Tx:         &fakes.TxManager{},
+		ClientKeys: secStore,
+		Replay:     secStore,
+		DPoPNonces: secStore,
 	})
 	if err != nil {
 		t.Fatalf("NewMultiRealmHandler: %v", err)
@@ -106,6 +120,22 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 		if !slices.Equal(doc.GrantTypesSupported, []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken, zoidc.GrantTypeClientCredentials}) ||
 			!slices.Equal(doc.ResponseTypesSupported, []string{string(zoidc.ResponseTypeCode)}) || doc.DeviceAuthorizationEndpoint != "" {
 			t.Fatalf("unexpected Discovery grant and response capabilities: %v %v", doc.GrantTypesSupported, doc.ResponseTypesSupported)
+		}
+		if !slices.Equal(doc.TokenEndpointAuthMethodsSupported, []zoidc.AuthMethod{zoidc.AuthMethodNone, zoidc.AuthMethodPrivateKeyJWT}) ||
+			!slices.Equal(doc.IntrospectionEndpointAuthMethodsSupported, []zoidc.AuthMethod{zoidc.AuthMethodPrivateKeyJWT}) ||
+			!slices.Equal(doc.RevocationEndpointAuthMethodsSupported, []zoidc.AuthMethod{zoidc.AuthMethodNone, zoidc.AuthMethodPrivateKeyJWT}) ||
+			!slices.Equal(doc.TokenEndpointAuthSigningAlgValuesSupported, []string{"ES256"}) ||
+			!slices.Equal(doc.IntrospectionEndpointAuthSigningAlgValuesSupported, []string{"ES256"}) ||
+			!slices.Equal(doc.RevocationEndpointAuthSigningAlgValuesSupported, []string{"ES256"}) {
+			t.Fatalf("discovery advertises unsupported client authentication: %+v", doc)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		dpopAlgs, ok := raw["dpop_signing_alg_values_supported"].([]any)
+		if !ok || len(dpopAlgs) != 1 || dpopAlgs[0] != "ES256" {
+			t.Fatalf("DPoP discovery = %v", raw["dpop_signing_alg_values_supported"])
 		}
 	}
 
@@ -153,10 +183,34 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 		}
 	}
 
-	// 4. Full Authorization Code + PKCE S256 flow on realm-a
+	// 4. Full Authorization Code + PKCE S256 + DPoP flow on realm-a
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier-length-ok"
 	challengeSum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeSum[:])
+	dpopPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatalf("GenerateTestP256Key dpop: %v", err)
+	}
+	dpopJKT := fakes.DPoPJKT(&dpopPriv.PublicKey)
+
+	// Reject missing dpop_jkt
+	noDPoPJKTURL := "https://sso.example.com/realms/realm-a/authorize?" + url.Values{
+		"client_id":             {"client-a"},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"scope":                 {"openid profile"},
+		"state":                 {"state-no-dpop"},
+		"nonce":                 {"nonce-no-dpop"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+	}.Encode()
+	recNoJKT := httptest.NewRecorder()
+	handler.ServeHTTP(recNoJKT, httptest.NewRequest(http.MethodGet, noDPoPJKTURL, nil))
+	if recNoJKT.Code == http.StatusFound {
+		if loc, _ := url.Parse(recNoJKT.Header().Get("Location")); loc.Query().Get("error") == "" {
+			t.Fatalf("expected error redirect when dpop_jkt omitted, got %s", loc.String())
+		}
+	}
 
 	authURL := "https://sso.example.com/realms/realm-a/authorize?" + url.Values{
 		"client_id":             {"client-a"},
@@ -167,6 +221,7 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 		"nonce":                 {"nonce-abc"},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
+		"dpop_jkt":              {dpopJKT},
 	}.Encode()
 
 	recAuth := httptest.NewRecorder()
@@ -204,20 +259,54 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 		t.Fatalf("unexpected RP callback query: %s", rpRedirect.RawQuery)
 	}
 
-	// 5. Test valid exchange, replay rejection, and wrong code_verifier on a fresh code.
+	// 5. Test valid exchange (with AS DPoP-Nonce challenge), Basic auth rejection, replay rejection, and wrong code_verifier on a fresh code.
 	tokenReq := func(authCode, codeVerifier string) *httptest.ResponseRecorder {
-		form := url.Values{
-			"grant_type":    {"authorization_code"},
-			"code":          {authCode},
-			"redirect_uri":  {redirectURI},
-			"code_verifier": {codeVerifier},
+		const tokenURL = "https://sso.example.com/realms/realm-a/token"
+		send := func(nonce string) *httptest.ResponseRecorder {
+			assertion, err := fakes.SignClientAssertion(clientPriv, clientKID, "client-a", "https://sso.example.com/realms/realm-a", uuid.NewV7().String(), time.Now())
+			if err != nil {
+				t.Fatalf("SignClientAssertion: %v", err)
+			}
+			proof, err := fakes.SignDPoPProof(dpopPriv, http.MethodPost, tokenURL, nonce, "", uuid.NewV7().String(), time.Now())
+			if err != nil {
+				t.Fatalf("SignDPoPProof: %v", err)
+			}
+			form := url.Values{
+				"grant_type":            {"authorization_code"},
+				"code":                  {authCode},
+				"redirect_uri":          {redirectURI},
+				"code_verifier":         {codeVerifier},
+				"client_assertion_type": {httpsec.ClientAssertionTypeJWTBearer},
+				"client_assertion":      {assertion},
+			}
+			req := httptest.NewRequest(http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("DPoP", proof)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec
 		}
-		req := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/realm-a/token", strings.NewReader(form.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.SetBasicAuth("client-a", "super-client-secret")
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
+		rec := send("")
+		if rec.Code == http.StatusBadRequest && rec.Header().Get("DPoP-Nonce") != "" {
+			rec = send(rec.Header().Get("DPoP-Nonce"))
+		}
 		return rec
+	}
+
+	// Verify HTTP Basic auth is strictly rejected without consuming the authorization code.
+	basicForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}
+	reqBasic := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/realm-a/token", strings.NewReader(basicForm.Encode()))
+	reqBasic.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqBasic.SetBasicAuth("client-a", "super-client-secret")
+	recBasic := httptest.NewRecorder()
+	handler.ServeHTTP(recBasic, reqBasic)
+	if recBasic.Code != http.StatusUnauthorized || !strings.Contains(recBasic.Body.String(), "invalid_client") {
+		t.Fatalf("expected 401 invalid_client for Basic auth, got %d: %s", recBasic.Code, recBasic.Body.String())
 	}
 
 	recToken := tokenReq(code, verifier)
@@ -228,8 +317,30 @@ func TestMultiRealmDiscoveryJWKSAndAuthCodePKCEFlow(t *testing.T) {
 	if err := json.Unmarshal(recToken.Body.Bytes(), &tokenResp); err != nil {
 		t.Fatalf("decode token response: %v", err)
 	}
-	if tokenResp.IDToken == "" || tokenResp.AccessToken == "" {
-		t.Fatal("expected both id_token and access_token")
+	if tokenResp.IDToken == "" || tokenResp.AccessToken == "" || tokenResp.TokenType != "DPoP" {
+		t.Fatalf("expected DPoP token_type with id_token and access_token, got %+v", tokenResp)
+	}
+
+	// Verify /userinfo requires DPoP and rejects Bearer
+	uiBearer := httptest.NewRequest(http.MethodGet, "https://sso.example.com/realms/realm-a/userinfo", nil)
+	uiBearer.Header.Set("Authorization", "Bearer "+tokenResp.AccessToken)
+	recUIBearer := httptest.NewRecorder()
+	handler.ServeHTTP(recUIBearer, uiBearer)
+	if recUIBearer.Code != http.StatusUnauthorized || !strings.Contains(recUIBearer.Header().Get("WWW-Authenticate"), "DPoP") {
+		t.Fatalf("expected 401 DPoP challenge for Bearer /userinfo, got %d %v", recUIBearer.Code, recUIBearer.Header())
+	}
+
+	uiProof, err := fakes.SignDPoPProof(dpopPriv, http.MethodGet, "https://sso.example.com/realms/realm-a/userinfo", "", httpsec.ComputeATH(tokenResp.AccessToken), uuid.NewV7().String(), time.Now())
+	if err != nil {
+		t.Fatalf("SignDPoPProof userinfo: %v", err)
+	}
+	uiDPoP := httptest.NewRequest(http.MethodGet, "https://sso.example.com/realms/realm-a/userinfo", nil)
+	uiDPoP.Header.Set("Authorization", "DPoP "+tokenResp.AccessToken)
+	uiDPoP.Header.Set("DPoP", uiProof)
+	recUIDPoP := httptest.NewRecorder()
+	handler.ServeHTTP(recUIDPoP, uiDPoP)
+	if recUIDPoP.Code != http.StatusOK {
+		t.Fatalf("expected 200 on DPoP /userinfo, got %d: %s", recUIDPoP.Code, recUIDPoP.Body.String())
 	}
 
 	// Verify ID token signature using realm-a JWKS
@@ -285,10 +396,15 @@ func TestCORSAllowsOnlyRegisteredOriginsWithoutCredentials(t *testing.T) {
 	repo := fakes.NewMemoryPoCRepository()
 	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid-cors"))
 	repo.RegisterAllowedOrigin(realmID, "https://spa.example.com")
+	secStore := fakes.NewMemorySecurityStore()
 	handler, err := NewMultiRealmHandler(ProviderConfig{
 		PublicBaseURL: "https://sso.example.com",
 		Lookup:        memoryRealmLookup{"realm-a": {ID: realmID, Slug: "realm-a"}},
 		Repository:    repo,
+		Tx:            &fakes.TxManager{},
+		ClientKeys:    secStore,
+		Replay:        secStore,
+		DPoPNonces:    secStore,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -332,10 +448,15 @@ func TestTokenAndIntrospectionEndpointsAreRateLimited(t *testing.T) {
 	repo := fakes.NewMemoryPoCRepository()
 	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid-limited"))
 	limiter := &denyingLimiter{}
+	secStore := fakes.NewMemorySecurityStore()
 	handler, err := NewMultiRealmHandler(ProviderConfig{
 		PublicBaseURL:   "https://sso.example.com",
 		Lookup:          memoryRealmLookup{"limited": {ID: realmID, Slug: "limited"}},
 		Repository:      repo,
+		Tx:              &fakes.TxManager{},
+		ClientKeys:      secStore,
+		Replay:          secStore,
+		DPoPNonces:      secStore,
 		EndpointLimiter: limiter,
 	})
 	if err != nil {

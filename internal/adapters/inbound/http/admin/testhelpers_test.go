@@ -458,6 +458,7 @@ func (f *fakeAuditUseCase) List(_ context.Context, filter auditentity.ListFilter
 var _ inbound.ClientUseCase = (*fakeClientUseCase)(nil)
 
 type fakeClientUseCase struct {
+	inbound.ClientUseCase
 	mu      sync.Mutex
 	clients map[uuid.UUID]map[uuid.UUID]cliententity.Client
 }
@@ -512,11 +513,7 @@ func (f *fakeClientUseCase) Create(_ context.Context, realmID uuid.UUID, _ strin
 		UpdatedAt:              now,
 	}
 	f.clients[realmID][c.ID] = c
-	res := inbound.CreateClientResult{Client: c}
-	if params.ClientType == cliententity.TypeConfidential {
-		res.PlainSecret = "secret-" + uuid.NewV7().String()
-	}
-	return res, nil
+	return inbound.CreateClientResult{Client: c}, nil
 }
 
 func (f *fakeClientUseCase) GetByID(_ context.Context, realmID, id uuid.UUID) (cliententity.Client, error) {
@@ -591,17 +588,29 @@ func (f *fakeClientUseCase) Delete(_ context.Context, realmID uuid.UUID, _ strin
 	return nil
 }
 
-func (f *fakeClientUseCase) RotateSecret(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, clientRefID uuid.UUID, _ time.Duration) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.clients[realmID][clientRefID]; !ok {
-		return "", cliententity.ErrClientNotFound
-	}
-	return "rotated-secret-" + uuid.NewV7().String(), nil
+func (f *fakeClientUseCase) RegisterPublicKey(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, params inbound.RegisterClientKeyParams) (cliententity.ClientPublicKey, error) {
+	return cliententity.ClientPublicKey{
+		ID:          uuid.NewV7(),
+		RealmID:     realmID,
+		ClientRefID: params.ClientRefID,
+		Purpose:     params.Purpose,
+		KID:         params.KID,
+		PublicJWK:   params.PublicJWK,
+		Status:      cliententity.PublicKeyActive,
+	}, nil
 }
 
-func (f *fakeClientUseCase) VerifySecret(_ context.Context, _ uuid.UUID, _, _ string) error {
-	return nil
+func (f *fakeClientUseCase) ListPublicKeys(_ context.Context, _ uuid.UUID, _ string, _ *uuid.UUID, _ uuid.UUID) ([]cliententity.ClientPublicKey, error) {
+	return nil, nil
+}
+
+func (f *fakeClientUseCase) RevokePublicKey(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, clientRefID, keyID uuid.UUID) (cliententity.ClientPublicKey, error) {
+	return cliententity.ClientPublicKey{
+		ID:          keyID,
+		RealmID:     realmID,
+		ClientRefID: clientRefID,
+		Status:      cliententity.PublicKeyRevoked,
+	}, nil
 }
 
 // --- fakeIdentityUseCase ---

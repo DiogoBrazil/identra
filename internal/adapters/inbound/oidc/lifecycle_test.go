@@ -2,6 +2,7 @@ package oidc_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -21,6 +22,7 @@ import (
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	idoidc "github.com/DiogoBrazil/identra/internal/adapters/inbound/oidc"
 	outcrypto "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/httpclient"
@@ -28,6 +30,7 @@ import (
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
 
 var (
@@ -40,7 +43,6 @@ type lifecycleRepo struct {
 	realm        realmentity.Realm
 	key          *idoidc.ECDSASigningKey
 	client       cliententity.Client
-	secretHash   string
 	authReqs     map[string]*ssoAuthReq
 	codes        map[string]string
 	refreshToks  map[string]*memRT
@@ -54,6 +56,7 @@ type memRT struct {
 	userID    string
 	clientID  string
 	scopes    []string
+	dpopJKT   string
 	rotatedAt *time.Time
 	revokedAt *time.Time
 }
@@ -63,13 +66,18 @@ type memAT struct {
 	userID    string
 	clientID  string
 	scopes    []string
+	dpopJKT   string
 	revokedAt *time.Time
 }
 
 type memRTRequest struct {
+	repo     *lifecycleRepo
+	familyID uuid.UUID
 	userID   string
 	clientID string
 	scopes   []string
+	dpopJKT  string
+	rotated  bool
 }
 
 func (r *memRTRequest) GetAMR() []string            { return []string{"pwd"} }
@@ -79,6 +87,14 @@ func (r *memRTRequest) GetClientID() string         { return r.clientID }
 func (r *memRTRequest) GetScopes() []string         { return r.scopes }
 func (r *memRTRequest) GetSubject() string          { return r.userID }
 func (r *memRTRequest) SetCurrentScopes(s []string) { r.scopes = s }
+func (r *memRTRequest) DPoPJKT() string             { return r.dpopJKT }
+func (r *memRTRequest) IsRotated() bool             { return r.rotated }
+func (r *memRTRequest) RevokeReusedFamily(context.Context) error {
+	r.repo.mu.Lock()
+	defer r.repo.mu.Unlock()
+	r.repo.revokeFamilyLocked(r.familyID)
+	return nil
+}
 
 func generateTestOpaque(bytesLen int) (string, error) {
 	b := make([]byte, bytesLen)
@@ -88,14 +104,13 @@ func generateTestOpaque(bytesLen int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func newLifecycleRepo(t *testing.T) (*lifecycleRepo, string) {
+func newLifecycleRepo(t *testing.T) *lifecycleRepo {
 	t.Helper()
 	cipher, _ := outcrypto.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	realmID := uuid.NewV7()
 	k, _ := outcrypto.GenerateES256Key(cipher, realmID.String())
 	priv, _ := outcrypto.DecryptES256PrivateKey(cipher, realmID.String(), k.PrivateKeyEnc)
 
-	secret := "identra_cs_lifecycle_secret_123456"
 	return &lifecycleRepo{
 		realm: realmentity.Realm{ID: realmID, Slug: "realm-a", DisplayName: "Realm A", Status: realmentity.StatusActive},
 		key:   &idoidc.ECDSASigningKey{KeyID: k.KID, Alg: jose.ES256, PrivKey: priv},
@@ -110,12 +125,11 @@ func newLifecycleRepo(t *testing.T) (*lifecycleRepo, string) {
 			AllowedScopes: []string{"openid", "profile", "offline_access"},
 			Settings:      cliententity.DefaultSettings(),
 		},
-		secretHash:  hashClientSecretHex(secret),
 		authReqs:    make(map[string]*ssoAuthReq),
 		codes:       make(map[string]string),
 		refreshToks: make(map[string]*memRT),
 		accessToks:  make(map[string]*memAT),
-	}, secret
+	}
 }
 
 func (r *lifecycleRepo) GetActiveBySlug(_ context.Context, slug string) (oidcentity.RealmInfo, error) {
@@ -130,12 +144,6 @@ func (r *lifecycleRepo) GetClient(_ context.Context, _ uuid.UUID, clientID strin
 		return nil, errors.New("not found")
 	}
 	return postgres.NewClientAdapter(r.client, r.realm.Slug), nil
-}
-func (r *lifecycleRepo) VerifyClientSecret(_ context.Context, _ uuid.UUID, clientID, secret string) error {
-	if clientID != r.client.ClientID || hashClientSecretHex(secret) != r.secretHash {
-		return errors.New("invalid client secret")
-	}
-	return nil
 }
 func (r *lifecycleRepo) ActiveSigningKey(context.Context, uuid.UUID) (op.SigningKey, error) {
 	return r.key, nil
@@ -163,6 +171,7 @@ func (r *lifecycleRepo) CreateAuthRequest(_ context.Context, _ uuid.UUID, req *z
 		userID:       uuid.MustParse(userID),
 		authTime:     time.Now().UTC(),
 		amr:          []string{"pwd"},
+		dpopJKT:      func() string { j, _ := oidcentity.DPoPJKTFromContext(context.Background()); return j }(),
 	}
 	r.authReqs[ar.id] = ar
 	return ar, nil
@@ -192,20 +201,42 @@ func (r *lifecycleRepo) ConsumeAuthRequestByCode(_ context.Context, _ uuid.UUID,
 	delete(r.codes, code)
 	return r.authReqs[reqID], nil
 }
+func (r *lifecycleRepo) LockPendingCode(_ context.Context, _ uuid.UUID, code string) (op.AuthRequest, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	reqID, ok := r.codes[code]
+	if !ok {
+		return nil, errors.New("consumed")
+	}
+	return r.authReqs[reqID], nil
+}
+func (r *lifecycleRepo) MarkCodeConsumed(_ context.Context, _ uuid.UUID, code string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.codes[code]; !ok {
+		return errors.New("consumed")
+	}
+	delete(r.codes, code)
+	return nil
+}
+func (r *lifecycleRepo) LockRefreshGrant(ctx context.Context, realmID uuid.UUID, rt string) (op.RefreshTokenRequest, error) {
+	return r.TokenRequestByRefreshToken(ctx, realmID, rt)
+}
 func (r *lifecycleRepo) DeleteAuthRequest(_ context.Context, _ uuid.UUID, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.authReqs, id)
 	return nil
 }
-func (r *lifecycleRepo) CreateAccessToken(_ context.Context, _ uuid.UUID, req op.TokenRequest) (string, time.Time, error) {
+func (r *lifecycleRepo) CreateAccessToken(ctx context.Context, _ uuid.UUID, req op.TokenRequest) (string, time.Time, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := uuid.NewV7().String()
-	r.accessToks[id] = &memAT{id: id, userID: req.GetSubject(), clientID: r.client.ClientID, scopes: slices.Clone(req.GetScopes())}
+	jkt, _ := oidcentity.DPoPJKTFromContext(ctx)
+	r.accessToks[id] = &memAT{id: id, userID: req.GetSubject(), clientID: r.client.ClientID, scopes: slices.Clone(req.GetScopes()), dpopJKT: jkt}
 	return id, time.Now().UTC().Add(5 * time.Minute), nil
 }
-func (r *lifecycleRepo) RotateRefreshToken(_ context.Context, _ uuid.UUID, req op.TokenRequest, curRT string) (string, string, time.Time, error) {
+func (r *lifecycleRepo) RotateRefreshToken(ctx context.Context, _ uuid.UUID, req op.TokenRequest, curRT string) (string, string, time.Time, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var famID uuid.UUID
@@ -225,15 +256,21 @@ func (r *lifecycleRepo) RotateRefreshToken(_ context.Context, _ uuid.UUID, req o
 	}
 
 	newRT, _ := generateTestOpaque(24)
+	jkt, _ := oidcentity.DPoPJKTFromContext(ctx)
+	familyJKT := jkt
+	if bound, ok := req.(interface{ DPoPJKT() string }); ok {
+		familyJKT = bound.DPoPJKT()
+	}
 	r.refreshToks[newRT] = &memRT{
 		id:       uuid.NewV7(),
 		familyID: famID,
 		userID:   req.GetSubject(),
 		clientID: r.client.ClientID,
 		scopes:   slices.Clone(req.GetScopes()),
+		dpopJKT:  familyJKT,
 	}
 	atID := uuid.NewV7().String()
-	r.accessToks[atID] = &memAT{id: atID, userID: req.GetSubject(), clientID: r.client.ClientID, scopes: slices.Clone(req.GetScopes())}
+	r.accessToks[atID] = &memAT{id: atID, userID: req.GetSubject(), clientID: r.client.ClientID, scopes: slices.Clone(req.GetScopes()), dpopJKT: jkt}
 	return atID, newRT, time.Now().UTC().Add(5 * time.Minute), nil
 }
 func (r *lifecycleRepo) TokenRequestByRefreshToken(_ context.Context, _ uuid.UUID, rt string) (op.RefreshTokenRequest, error) {
@@ -243,11 +280,10 @@ func (r *lifecycleRepo) TokenRequestByRefreshToken(_ context.Context, _ uuid.UUI
 	if cur == nil {
 		return nil, op.ErrInvalidRefreshToken
 	}
-	if cur.rotatedAt != nil || cur.revokedAt != nil {
-		r.revokeFamilyLocked(cur.familyID)
+	if cur.revokedAt != nil {
 		return nil, op.ErrInvalidRefreshToken
 	}
-	return &memRTRequest{userID: cur.userID, clientID: cur.clientID, scopes: slices.Clone(cur.scopes)}, nil
+	return &memRTRequest{repo: r, familyID: cur.familyID, userID: cur.userID, clientID: cur.clientID, scopes: slices.Clone(cur.scopes), dpopJKT: cur.dpopJKT, rotated: cur.rotatedAt != nil}, nil
 }
 func (r *lifecycleRepo) revokeFamilyLocked(famID uuid.UUID) {
 	now := time.Now().UTC()
@@ -288,8 +324,21 @@ func (r *lifecycleRepo) SetIntrospectionFromToken(_ context.Context, _ uuid.UUID
 	}
 	resp.Subject = subject
 	resp.ClientID = clientID
+	resp.TokenType = "DPoP"
 	resp.Scope = at.scopes
+	if at.dpopJKT != "" {
+		resp.Claims = map[string]any{"cnf": map[string]string{"jkt": at.dpopJKT}}
+	}
 	return nil
+}
+func (r *lifecycleRepo) GetAccessTokenDPoPJKT(_ context.Context, _ uuid.UUID, tokenID, _ string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	at := r.accessToks[tokenID]
+	if at == nil || at.revokedAt != nil || at.dpopJKT == "" {
+		return "", errors.New("inactive")
+	}
+	return at.dpopJKT, nil
 }
 func (r *lifecycleRepo) TerminateSession(context.Context, uuid.UUID, string, string) error {
 	return nil
@@ -310,11 +359,27 @@ func (r *lifecycleRepo) SetUserinfoFromRequest(_ context.Context, _ uuid.UUID, u
 }
 
 func TestRefreshRotationReuseDetectionIntrospectRevokeAndBackChannelSSRF(t *testing.T) {
-	repo, secret := newLifecycleRepo(t)
+	repo := newLifecycleRepo(t)
+	secStore := fakes.NewMemorySecurityStore()
+	clientPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatalf("GenerateTestP256Key: %v", err)
+	}
+	const clientKID = "lifecycle-k1"
+	secStore.RegisterKey(repo.realm.ID, "app-lifecycle", repo.client.ID, cliententity.KeyPurposeClientAuth, clientKID, &clientPriv.PublicKey)
+	dpopPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatalf("GenerateTestP256Key dpop: %v", err)
+	}
+
 	handler, err := idoidc.NewMultiRealmHandler(idoidc.ProviderConfig{
 		PublicBaseURL: "https://sso.example.com",
 		Lookup:        repo,
 		Repository:    repo,
+		Tx:            &fakes.TxManager{},
+		ClientKeys:    secStore,
+		Replay:        secStore,
+		DPoPNonces:    secStore,
 	})
 	if err != nil {
 		t.Fatalf("NewMultiRealmHandler: %v", err)
@@ -341,19 +406,60 @@ func TestRefreshRotationReuseDetectionIntrospectRevokeAndBackChannelSSRF(t *test
 	}
 	ar.(*ssoAuthReq).authenticated = true
 	ar.(*ssoAuthReq).consented = true
+	ar.(*ssoAuthReq).dpopJKT = fakes.DPoPJKT(&dpopPriv.PublicKey)
 
 	recCB := httptest.NewRecorder()
 	handler.ServeHTTP(recCB, httptest.NewRequest(http.MethodGet, "https://sso.example.com/realms/realm-a/authorize/callback?id="+ar.GetID(), nil))
 	loc, _ := url.Parse(recCB.Header().Get("Location"))
 	code := loc.Query().Get("code")
 
-	postToken := func(form url.Values) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/realm-a/token", strings.NewReader(form.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.SetBasicAuth("app-lifecycle", secret)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
+	postTokenWithKey := func(form url.Values, proofPriv *ecdsa.PrivateKey) *httptest.ResponseRecorder {
+		const tokenURL = "https://sso.example.com/realms/realm-a/token"
+		send := func(nonce string) *httptest.ResponseRecorder {
+			f := url.Values{}
+			for k, v := range form {
+				f[k] = slices.Clone(v)
+			}
+			assertion, err := fakes.SignClientAssertion(clientPriv, clientKID, "app-lifecycle", "https://sso.example.com/realms/realm-a", uuid.NewV7().String(), time.Now())
+			if err != nil {
+				t.Fatalf("SignClientAssertion: %v", err)
+			}
+			proof, err := fakes.SignDPoPProof(proofPriv, http.MethodPost, tokenURL, nonce, "", uuid.NewV7().String(), time.Now())
+			if err != nil {
+				t.Fatalf("SignDPoPProof: %v", err)
+			}
+			f.Set("client_assertion_type", httpsec.ClientAssertionTypeJWTBearer)
+			f.Set("client_assertion", assertion)
+			req := httptest.NewRequest(http.MethodPost, tokenURL, strings.NewReader(f.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("DPoP", proof)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec
+		}
+		rec := send("")
+		if rec.Code == http.StatusBadRequest && rec.Header().Get("DPoP-Nonce") != "" {
+			rec = send(rec.Header().Get("DPoP-Nonce"))
+		}
 		return rec
+	}
+	postToken := func(form url.Values) *httptest.ResponseRecorder {
+		return postTokenWithKey(form, dpopPriv)
+	}
+
+	// Verify Basic auth is rejected before consuming the authorization code
+	basicReq := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/realm-a/token", strings.NewReader(url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {"https://app.example.com/cb"},
+		"code_verifier": {verifier},
+	}.Encode()))
+	basicReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	basicReq.SetBasicAuth("app-lifecycle", "legacy")
+	basicRec := httptest.NewRecorder()
+	handler.ServeHTTP(basicRec, basicReq)
+	if basicRec.Code != http.StatusUnauthorized || !strings.Contains(basicRec.Body.String(), "invalid_client") {
+		t.Fatalf("expected 401 invalid_client for Basic auth, got %d %s", basicRec.Code, basicRec.Body.String())
 	}
 
 	rec1 := postToken(url.Values{
@@ -373,9 +479,16 @@ func TestRefreshRotationReuseDetectionIntrospectRevokeAndBackChannelSSRF(t *test
 
 	// 2. Introspect active access token -> active: true; revoke -> active: false
 	introspect := func(token string) bool {
-		req := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/realm-a/introspect", strings.NewReader(url.Values{"token": {token}}.Encode()))
+		assertion, err := fakes.SignClientAssertion(clientPriv, clientKID, "app-lifecycle", "https://sso.example.com/realms/realm-a", uuid.NewV7().String(), time.Now())
+		if err != nil {
+			t.Fatalf("SignClientAssertion: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/realm-a/introspect", strings.NewReader(url.Values{
+			"token":                 {token},
+			"client_assertion_type": {httpsec.ClientAssertionTypeJWTBearer},
+			"client_assertion":      {assertion},
+		}.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.SetBasicAuth("app-lifecycle", secret)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		var resp zoidc.IntrospectionResponse
@@ -386,9 +499,17 @@ func TestRefreshRotationReuseDetectionIntrospectRevokeAndBackChannelSSRF(t *test
 		t.Fatal("expected access token active before revocation")
 	}
 
-	reqRev := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/realm-a/revoke", strings.NewReader(url.Values{"token": {tok1.AccessToken}, "token_type_hint": {"access_token"}}.Encode()))
+	revAssertion, err := fakes.SignClientAssertion(clientPriv, clientKID, "app-lifecycle", "https://sso.example.com/realms/realm-a", uuid.NewV7().String(), time.Now())
+	if err != nil {
+		t.Fatalf("SignClientAssertion: %v", err)
+	}
+	reqRev := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/realm-a/revoke", strings.NewReader(url.Values{
+		"token":                 {tok1.AccessToken},
+		"token_type_hint":       {"access_token"},
+		"client_assertion_type": {httpsec.ClientAssertionTypeJWTBearer},
+		"client_assertion":      {revAssertion},
+	}.Encode()))
 	reqRev.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqRev.SetBasicAuth("app-lifecycle", secret)
 	recRev := httptest.NewRecorder()
 	handler.ServeHTTP(recRev, reqRev)
 	if recRev.Code != http.StatusOK {

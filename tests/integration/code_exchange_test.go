@@ -29,6 +29,7 @@ import (
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
+	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
 
 type codeTestRealms struct{ realm realmentity.Realm }
@@ -69,7 +70,7 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events, nil)
+	clients := clientusecase.NewService(postgres.NewClientRepository(pool), postgres.NewClientPublicKeyRepository(pool), cryptoadapter.NewClientPublicKeyValidator(), txManager, events, nil)
 	const redirect = "https://app.example.test/callback"
 	registered, err := clients.Create(ctx, rl.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID: "code-client", Name: "Code Client", ClientType: cliententity.TypePublic, RedirectURIs: []string{redirect},
@@ -79,6 +80,11 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 	}
 	const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier-length-ok"
 	challenge := sha256.Sum256([]byte(verifier))
+	dpopPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dpopJKT := fakes.DPoPJKT(&dpopPriv.PublicKey)
 	userID, sessionID, requestID := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
 	if err := database.WithinRealmTx(ctx, pool, rl.ID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO users (id, realm_id) VALUES ($1, $2)`, userID, rl.ID); err != nil {
@@ -92,9 +98,9 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO auth_requests (id, realm_id, client_ref_id, client_id, redirect_uri, code_challenge, code_challenge_method,
-			    scopes, response_type, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, 'S256', ARRAY['openid','offline_access'], 'code', NOW() + interval '5 minutes')`,
-			requestID, rl.ID, registered.Client.ID, registered.Client.ClientID, redirect, base64.RawURLEncoding.EncodeToString(challenge[:]))
+			    scopes, response_type, dpop_jkt, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'S256', ARRAY['openid','offline_access'], 'code', $7, NOW() + interval '5 minutes')`,
+			requestID, rl.ID, registered.Client.ID, registered.Client.ClientID, redirect, base64.RawURLEncoding.EncodeToString(challenge[:]), dpopJKT)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -119,18 +125,38 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 	if err := repo.SaveAuthCode(ctx, rl.ID, requestID.String(), code); err != nil {
 		t.Fatal(err)
 	}
+	secStore := postgres.NewSecurityStoreRepository(pool)
 	server, err := inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
-		PublicBaseURL: "https://sso.example.test", Lookup: codeTestRealms{realm: rl}, Repository: repo, Tx: txManager,
+		PublicBaseURL: "https://sso.example.test",
+		Lookup:        codeTestRealms{realm: rl},
+		Repository:    repo,
+		Tx:            txManager,
+		ClientKeys:    postgres.NewClientPublicKeyRepository(pool),
+		Replay:        secStore,
+		DPoPNonces:    secStore,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	tokenURL := "https://sso.example.test/realms/" + rl.Slug + "/token"
 	requestToken := func(form url.Values) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "https://sso.example.test/realms/"+rl.Slug+"/token", strings.NewReader(form.Encode())).WithContext(ctx)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		response := httptest.NewRecorder()
-		server.ServeHTTP(response, req)
-		return response
+		send := func(nonce string) *httptest.ResponseRecorder {
+			proof, err := fakes.SignDPoPProof(dpopPriv, http.MethodPost, tokenURL, nonce, "", uuid.NewV7().String(), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, tokenURL, strings.NewReader(form.Encode())).WithContext(ctx)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("DPoP", proof)
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, req)
+			return response
+		}
+		resp := send("")
+		if resp.Code == http.StatusBadRequest && resp.Header().Get("DPoP-Nonce") != "" {
+			resp = send(resp.Header().Get("DPoP-Nonce"))
+		}
+		return resp
 	}
 	form := url.Values{
 		"grant_type": {"authorization_code"}, "client_id": {registered.Client.ClientID},
