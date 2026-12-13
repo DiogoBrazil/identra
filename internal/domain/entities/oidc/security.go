@@ -38,6 +38,9 @@ var (
 	ErrReplayDetected         = errors.New("replay detected")
 	ErrPersistenceUnavailable = errors.New("security persistence unavailable")
 	ErrIdempotencyConflict    = errors.New("idempotency key reused with different request content")
+	// ErrIdempotencyTxAborted means a statement of the operation failed (e.g. a unique
+	// violation) and PostgreSQL aborted the shared transaction, so the outcome cannot be recorded.
+	ErrIdempotencyTxAborted = errors.New("idempotent operation transaction aborted")
 )
 
 // IdempotentResponse holds a stored response for a completed idempotent management mutation.

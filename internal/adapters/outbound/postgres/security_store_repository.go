@@ -226,6 +226,10 @@ func (r *SecurityStoreRepository) Complete(ctx context.Context, realmID, actorCl
 	}
 	expiresAt := time.Now().UTC().Add(ttl)
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		// 'E': a statement of the operation already failed in this transaction.
+		if tx.Conn().PgConn().TxStatus() == 'E' {
+			return oidcentity.ErrIdempotencyTxAborted
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE idempotent_operations
 			SET status_code = $5, response_headers = $6, response_body = $7, expires_at = $8
@@ -239,6 +243,9 @@ func (r *SecurityStoreRepository) Complete(ctx context.Context, realmID, actorCl
 		}
 		return nil
 	})
+	if errors.Is(err, oidcentity.ErrIdempotencyTxAborted) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
 	}

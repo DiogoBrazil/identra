@@ -336,6 +336,89 @@ func TestPostgreSQL19ServiceAccountManagementAPI(t *testing.T) {
 		t.Fatalf("concurrent idempotency failed: %d/%d count=%d", concurrentResponses[0].Code, concurrentResponses[1].Code, countUsers("idempotent-concurrent@example.test"))
 	}
 
+	// A creation rejected by a unique constraint aborts the shared transaction: the caller gets
+	// the domain 409 (not 503), nothing is recorded, and a retry with the key runs afresh.
+	countOperations := func(f realmFixture, key string) int {
+		var count int
+		if err := database.WithinRealmTx(ctx, pool, f.realm.ID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT count(*) FROM idempotent_operations WHERE realm_id = $1 AND idempotency_key = $2`, f.realm.ID, key).Scan(&count)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	duplicateUser := createBody("alice@mgmt-a.test", "Duplicate")
+	for attempt := range 2 {
+		rec := callWithBody(http.MethodPost, a, "/users", at, duplicateUser, "Idempotency-Key", "duplicate-user-1")
+		if rec.Code != http.StatusConflict || countUsers("alice@mgmt-a.test") != 1 || countOperations(a, "duplicate-user-1") != 0 {
+			t.Fatalf("duplicate user attempt %d: %d %s (users=%d ops=%d)", attempt, rec.Code, rec.Body.String(), countUsers("alice@mgmt-a.test"), countOperations(a, "duplicate-user-1"))
+		}
+	}
+	concurrentDuplicates := make([]*httptest.ResponseRecorder, 4)
+	var duplicateWG sync.WaitGroup
+	for i := range concurrentDuplicates {
+		duplicateWG.Go(func() {
+			concurrentDuplicates[i] = callWithBody(http.MethodPost, a, "/users", at, duplicateUser, "Idempotency-Key", "duplicate-user-concurrent")
+		})
+	}
+	duplicateWG.Wait()
+	for i, rec := range concurrentDuplicates {
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("concurrent duplicate %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if countUsers("alice@mgmt-a.test") != 1 || countOperations(a, "duplicate-user-concurrent") != 0 {
+		t.Fatal("concurrent duplicates left an effect or a recorded operation")
+	}
+
+	c := newRealm("mgmt-c", cliententity.PermissionClientsRead, cliententity.PermissionClientsWrite)
+	server, err = inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
+		PublicBaseURL: base, Repository: repo, Tx: txManager, Management: management,
+		ClientKeys: keyRepo, Replay: secStore, DPoPNonces: secStore,
+		Lookup: multiRealmLookup{a.realm.Slug: a.realm, b.realm.Slug: b.realm, c.realm.Slug: c.realm},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cTokenRec := tokenWithKey(c, c.priv, c.kid)
+	if cTokenRec.Code != http.StatusOK {
+		t.Fatalf("client_credentials realm C: %d %s", cTokenRec.Code, cTokenRec.Body.String())
+	}
+	var cIssued zoidc.AccessTokenResponse
+	if err := json.Unmarshal(cTokenRec.Body.Bytes(), &cIssued); err != nil {
+		t.Fatal(err)
+	}
+	duplicateClient := `{"client_id":"orders-api","name":"Duplicate","client_type":"confidential","redirect_uris":["https://dup.example.test/cb"]}`
+	for attempt := range 2 {
+		rec := callWithBody(http.MethodPost, c, "/clients", cIssued.AccessToken, duplicateClient, "Idempotency-Key", "duplicate-client-1")
+		// The domain maps a taken client_id to 412 client_conflict; what matters is that the
+		// aborted transaction yields that response (not 503) and records nothing.
+		if rec.Code != http.StatusPreconditionFailed || !strings.Contains(rec.Body.String(), "client_conflict") || countOperations(c, "duplicate-client-1") != 0 {
+			t.Fatalf("duplicate client attempt %d: %d %s (ops=%d)", attempt, rec.Code, rec.Body.String(), countOperations(c, "duplicate-client-1"))
+		}
+	}
+	// A handled refusal keeps its audit record and is replayed from the stored outcome.
+	serviceAccountClient := `{"client_id":"sa-attempt","name":"SA","client_type":"confidential","redirect_uris":["https://sa.example.test/cb"],"settings":{"service_account":{"enabled":true,"permissions":["identra:users:read"]}}}`
+	for attempt := range 2 {
+		rec := callWithBody(http.MethodPost, c, "/clients", cIssued.AccessToken, serviceAccountClient, "Idempotency-Key", "sa-attempt-1")
+		if rec.Code != http.StatusForbidden || countOperations(c, "sa-attempt-1") != 1 {
+			t.Fatalf("service account creation attempt %d: %d %s (ops=%d)", attempt, rec.Code, rec.Body.String(), countOperations(c, "sa-attempt-1"))
+		}
+	}
+	var deniedAudits int
+	if err := database.WithinRealmTx(ctx, pool, c.realm.ID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE realm_id = $1 AND event_type = 'management.access_denied' AND metadata->>'permission' = 'create_service_account'`, c.realm.ID).Scan(&deniedAudits)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if deniedAudits != 1 {
+		t.Fatalf("denied service account creation audits = %d, want 1", deniedAudits)
+	}
+	createdClient := callWithBody(http.MethodPost, c, "/clients", cIssued.AccessToken, `{"client_id":"web-portal","name":"Web","client_type":"public","redirect_uris":["https://web.example.test/cb"]}`, "Idempotency-Key", "client-create-1")
+	if createdClient.Code != http.StatusCreated || countOperations(c, "client-create-1") != 1 {
+		t.Fatalf("client creation: %d %s", createdClient.Code, createdClient.Body.String())
+	}
+
 	// Writes are audited as the client.
 	if rec := call(http.MethodDelete, a, "/users/"+a.userID.String(), at, "If-Match", `"1"`); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete user: %d %s", rec.Code, rec.Body.String())

@@ -20,7 +20,9 @@ const (
 	idempotencyRetention   = 24 * time.Hour
 )
 
-var errDiscardIdempotentResponse = errors.New("discard non-idempotent server error response")
+// errDiscardIdempotentResponse rolls back the claim together with any partial work, so the
+// response is returned without being recorded and a retry with the same key runs afresh.
+var errDiscardIdempotentResponse = errors.New("discard unrecordable idempotent response")
 
 type bufferedManagementResponse struct {
 	header http.Header
@@ -79,6 +81,12 @@ func writeIdempotentResponse(w http.ResponseWriter, status int, headers map[stri
 // serveIdempotentCreate executes a creation and records its response in the same realm
 // transaction. Nothing is sent to the caller before that transaction commits. A retry uses
 // fresh DPoP/signature nonces but the same signed Idempotency-Key and request content.
+// Concurrent requests with one key serialize on the claim row.
+//
+// Outcomes are recorded when the transaction is healthy: 2xx and handled 4xx responses (with
+// their audit records, e.g. denied attempts). Server errors, and client errors produced by a
+// failed statement that aborted the transaction (e.g. a unique violation mapped to 409), are not
+// recorded: the claim is rolled back and the handler's response is returned as is.
 func (h *Handler) serveIdempotentCreate(w http.ResponseWriter, r *http.Request, p Principal, next principalHandler) {
 	if h.deps.Tx == nil || h.deps.Idempotency == nil {
 		httpapi.WriteProblem(w, r, http.StatusServiceUnavailable, "temporarily_unavailable", "Idempotency persistence is not configured")
@@ -128,10 +136,15 @@ func (h *Handler) serveIdempotentCreate(w http.ResponseWriter, r *http.Request, 
 		}
 		current = newBufferedManagementResponse()
 		next(current, r.WithContext(ctx), p)
-		if current.statusCode() >= http.StatusInternalServerError {
+		status := current.statusCode()
+		if status >= http.StatusInternalServerError {
 			return errDiscardIdempotentResponse
 		}
-		return h.deps.Idempotency.Complete(ctx, p.RealmID, p.ClientRefID, operation, idempotencyKey, current.snapshot(), idempotencyRetention)
+		err = h.deps.Idempotency.Complete(ctx, p.RealmID, p.ClientRefID, operation, idempotencyKey, current.snapshot(), idempotencyRetention)
+		if errors.Is(err, oidcentity.ErrIdempotencyTxAborted) && status >= http.StatusBadRequest {
+			return errDiscardIdempotentResponse
+		}
+		return err
 	})
 	if errors.Is(err, errDiscardIdempotentResponse) {
 		writeIdempotentResponse(w, current.statusCode(), idempotentHeaders(current.header), current.body.Bytes())
