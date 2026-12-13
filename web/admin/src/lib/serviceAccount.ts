@@ -8,7 +8,7 @@ export const MANAGEMENT_PERMISSIONS: { value: ManagementPermission; label: strin
   {
     value: 'identra:clients:write',
     label: 'Gerenciar clients',
-    hint: 'Cria, altera, desativa, exclui e gira segredos de clients comuns. Nunca altera contas de serviço nem a si mesmo.'
+    hint: 'Cria, altera, desativa e exclui clients comuns. Nunca altera contas de serviço, a si mesmo nem chaves de clients.'
   },
   { value: 'identra:realm:read', label: 'Ler o realm', hint: 'Consulta as configurações do realm.' },
   { value: 'identra:realm:write', label: 'Configurar o realm', hint: 'Altera configurações e tema do realm (não o status).' }
