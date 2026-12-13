@@ -319,7 +319,7 @@ capacidade. Esses números foram invalidados em `security-evolution-status.md`.
   - `docs/OPERATIONS.md` §10 (contrato de proxy, TLS nativo, Caddy testado, notas de nginx,
     pool, prazo e relógio);
   - `README.md`;
-  - `docs/TESTE-INTEGRACAO.md` §5 (topologia);
+  - `docs/TESTE-INTEGRACAO.md` §6 (topologia);
   - `docs/ARCHITECTURE.md` (regra de uma conexão por requisição);
   - `api/management-openapi.yaml` (idempotência, conflitos, `503`);
   - `docs/audits/security-evolution-status.md` (capacidade antiga invalidada).
