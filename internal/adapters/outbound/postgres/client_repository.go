@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -28,7 +27,7 @@ func NewClientRepository(pool *pgxpool.Pool) *ClientRepository {
 	return &ClientRepository{pool: pool}
 }
 
-func (r *ClientRepository) Create(ctx context.Context, c cliententity.Client, initialSecretHash string) (cliententity.Client, error) {
+func (r *ClientRepository) Create(ctx context.Context, c cliententity.Client) (cliententity.Client, error) {
 	settingsBytes, err := json.Marshal(c.Settings)
 	if err != nil {
 		return cliententity.Client{}, fmt.Errorf("marshal client settings: %w", err)
@@ -64,14 +63,6 @@ func (r *ClientRepository) Create(ctx context.Context, c cliententity.Client, in
 		}
 		_ = json.Unmarshal(rawSettings, &created.Settings)
 
-		if initialSecretHash != "" {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO client_secrets (realm_id, client_ref_id, secret_hash, description)
-				VALUES ($1, $2, $3, 'initial')
-			`, c.RealmID, created.ID, initialSecretHash); err != nil {
-				return fmt.Errorf("insert initial client secret: %w", err)
-			}
-		}
 		return nil
 	})
 	return created, err
@@ -261,63 +252,6 @@ func (r *ClientRepository) Delete(ctx context.Context, realmID, id uuid.UUID, ex
 		}
 		return nil
 	})
-}
-
-func (r *ClientRepository) RotateSecret(ctx context.Context, realmID, clientRefID uuid.UUID, newSecretHash, desc string, prevExpiresAt *time.Time) error {
-	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		if prevExpiresAt == nil {
-			if _, err := tx.Exec(ctx, `
-				UPDATE client_secrets SET revoked_at = NOW()
-				WHERE realm_id = $1 AND client_ref_id = $2 AND revoked_at IS NULL
-			`, realmID, clientRefID); err != nil {
-				return err
-			}
-		} else {
-			if _, err := tx.Exec(ctx, `
-				UPDATE client_secrets SET expires_at = COALESCE(LEAST(expires_at, $3), $3)
-				WHERE realm_id = $1 AND client_ref_id = $2 AND revoked_at IS NULL
-			`, realmID, clientRefID, *prevExpiresAt); err != nil {
-				return err
-			}
-		}
-
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO client_secrets (realm_id, client_ref_id, secret_hash, description)
-			VALUES ($1, $2, $3, $4)
-		`, realmID, clientRefID, newSecretHash, desc); err != nil {
-			return fmt.Errorf("insert rotated secret: %w", err)
-		}
-		return nil
-	})
-}
-
-func (r *ClientRepository) ListActiveSecretHashes(ctx context.Context, realmID uuid.UUID, clientID string) ([]string, error) {
-	var hashes []string
-	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT cs.secret_hash
-			FROM client_secrets cs
-			JOIN clients c ON c.realm_id = cs.realm_id AND c.id = cs.client_ref_id
-			WHERE c.realm_id = $1
-			  AND c.client_id = $2
-			  AND c.status = 'active'
-			  AND cs.revoked_at IS NULL
-			  AND (cs.expires_at IS NULL OR cs.expires_at > NOW())
-		`, realmID, clientID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var h string
-			if err := rows.Scan(&h); err != nil {
-				return err
-			}
-			hashes = append(hashes, h)
-		}
-		return rows.Err()
-	})
-	return hashes, err
 }
 
 // clientColumnsC lists the columns scanned by clientScanTargets, for a query aliasing clients as c.

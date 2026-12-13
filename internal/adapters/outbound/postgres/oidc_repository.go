@@ -99,11 +99,6 @@ func (r *OIDCRepository) GetClient(ctx context.Context, realmID uuid.UUID, clien
 	return NewClientAdapter(c, rc.Slug), nil
 }
 
-// VerifyClientSecret verifies confidential client credentials in constant time.
-func (r *OIDCRepository) VerifyClientSecret(ctx context.Context, realmID uuid.UUID, clientID, clientSecret string) error {
-	return r.clients.VerifySecret(ctx, realmID, clientID, clientSecret)
-}
-
 // ActiveSigningKey loads and decrypts the realm's active signing key inside WithinRealmTx.
 func (r *OIDCRepository) ActiveSigningKey(ctx context.Context, realmID uuid.UUID) (op.SigningKey, error) {
 	return reqmemo.Do(ctx, activeSigningKey{realmID}, func() (op.SigningKey, error) {
@@ -215,18 +210,19 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 		maxAge = &v
 	}
 	expiresAt := time.Now().UTC().Add(10 * time.Minute)
+	dpopJKT, _ := oidcentity.DPoPJKTFromContext(ctx)
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO auth_requests (
 				id, realm_id, client_ref_id, client_id, redirect_uri, state, nonce,
 				code_challenge, code_challenge_method, scopes, response_type, response_mode,
-				prompt, max_age, expires_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+				prompt, max_age, expires_at, dpop_jkt
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16, ''))
 		`, reqID, realmID, c.ID, c.ClientID, req.RedirectURI, req.State, req.Nonce,
 			req.CodeChallenge, string(req.CodeChallengeMethod), nonNilSlice(req.Scopes),
 			string(req.ResponseType), string(req.ResponseMode), nonNilSlice(req.Prompt),
-			maxAge, expiresAt)
+			maxAge, expiresAt, dpopJKT)
 		return err
 	})
 	if err != nil {
@@ -244,6 +240,7 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 		scopes:       slices.Clone(req.Scopes),
 		responseType: req.ResponseType,
 		responseMode: req.ResponseMode,
+		dpopJKT:      dpopJKT,
 		challenge: &zoidc.CodeChallenge{
 			Challenge: req.CodeChallenge,
 			Method:    req.CodeChallengeMethod,
@@ -262,7 +259,8 @@ func (r *OIDCRepository) AuthRequestByID(ctx context.Context, realmID uuid.UUID,
 		ar, err := r.scanAuthRequest(ctx, tx, `
 			SELECT ar.id, ar.client_ref_id, ar.client_id, c.audiences, ar.redirect_uri, ar.state, ar.nonce,
 			       ar.code_challenge, ar.code_challenge_method, ar.scopes, ar.response_type, ar.response_mode,
-			       ar.user_id, ar.user_session_id, ar.auth_time, ar.amr, ar.acr, ar.authenticated, ar.consented
+			       ar.user_id, ar.user_session_id, ar.auth_time, ar.amr, ar.acr, ar.authenticated, ar.consented,
+			       COALESCE(ar.dpop_jkt, '')
 			FROM auth_requests ar
 			JOIN clients c ON c.realm_id = ar.realm_id AND c.id = ar.client_ref_id
 			WHERE ar.realm_id = $1 AND ar.id = $2 AND ar.expires_at > NOW()
@@ -303,7 +301,8 @@ func (r *OIDCRepository) LockPendingCode(ctx context.Context, realmID uuid.UUID,
 		ar, err := r.scanAuthRequest(ctx, tx, `
 			SELECT ar.id, ar.client_ref_id, ar.client_id, c.audiences, ar.redirect_uri, ar.state, ar.nonce,
 			       ar.code_challenge, ar.code_challenge_method, ar.scopes, ar.response_type, ar.response_mode,
-			       ar.user_id, ar.user_session_id, ar.auth_time, ar.amr, ar.acr, ar.authenticated, ar.consented
+			       ar.user_id, ar.user_session_id, ar.auth_time, ar.amr, ar.acr, ar.authenticated, ar.consented,
+			       COALESCE(ar.dpop_jkt, '')
 			FROM authorization_codes ac
 			JOIN auth_requests ar ON ar.realm_id = ac.realm_id AND ar.id = ac.auth_request_id
 			JOIN clients c ON c.realm_id = ar.realm_id AND c.id = ar.client_ref_id
@@ -371,12 +370,16 @@ func (r *OIDCRepository) CreateAccessToken(ctx context.Context, realmID uuid.UUI
 
 	tokenID := uuid.NewV7()
 	exp := time.Now().UTC().Add(ttl)
+	dpopJKT, _ := oidcentity.DPoPJKTFromContext(ctx)
+	if !cliententity.ValidateDPoPJKT(dpopJKT) {
+		return "", time.Time{}, errors.New("access token requires a DPoP binding")
+	}
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO issued_access_tokens (id, realm_id, user_id, client_ref_id, user_session_id, scopes, audiences, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`, tokenID, realmID, userID, clientRefID, userSessionID, nonNilSlice(req.GetScopes()), nonNilSlice(req.GetAudience()), exp)
+			INSERT INTO issued_access_tokens (id, realm_id, user_id, client_ref_id, user_session_id, scopes, audiences, expires_at, dpop_jkt)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
+		`, tokenID, realmID, userID, clientRefID, userSessionID, nonNilSlice(req.GetScopes()), nonNilSlice(req.GetAudience()), exp, dpopJKT)
 		return err
 	})
 	if err != nil {
@@ -399,6 +402,7 @@ type pgRefreshTokenRequest struct {
 	amr           []string
 	authTime      time.Time
 	rotated       bool
+	dpopJKT       string
 }
 
 func (r *pgRefreshTokenRequest) GetAMR() []string            { return r.amr }
@@ -410,6 +414,7 @@ func (r *pgRefreshTokenRequest) GetSubject() string          { return r.userID.S
 func (r *pgRefreshTokenRequest) SetCurrentScopes(s []string) { r.scopes = s }
 func (r *pgRefreshTokenRequest) SessionID() *uuid.UUID       { return r.userSessionID }
 func (r *pgRefreshTokenRequest) IsRotated() bool             { return r.rotated }
+func (r *pgRefreshTokenRequest) DPoPJKT() string             { return r.dpopJKT }
 
 func (r *pgRefreshTokenRequest) RevokeReusedFamily(ctx context.Context) error {
 	return database.WithinRealmTx(ctx, r.repo.pool, r.realmID, func(tx pgx.Tx) error {
@@ -470,12 +475,17 @@ func (r *OIDCRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UU
 	accessExp := now.Add(accessTTL)
 	refreshExp := now.Add(refreshTTL)
 
+	dpopJKT, _ := oidcentity.DPoPJKTFromContext(ctx)
+	if !cliententity.ValidateDPoPJKT(dpopJKT) {
+		return "", "", time.Time{}, errors.New("access token requires a DPoP binding")
+	}
+
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		if previous == nil {
 			familyID = uuid.NewV7()
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO refresh_token_families (realm_id, id, user_id, user_session_id, client_ref_id, audiences)
-				VALUES ($1,$2,$3,$4,$5,$6)`, realmID, familyID, userID, userSessionID, clientRefID, nonNilSlice(req.GetAudience())); err != nil {
+				INSERT INTO refresh_token_families (realm_id, id, user_id, user_session_id, client_ref_id, audiences, dpop_jkt)
+				VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7, ''))`, realmID, familyID, userID, userSessionID, clientRefID, nonNilSlice(req.GetAudience()), dpopJKT); err != nil {
 				return fmt.Errorf("insert refresh token family: %w", err)
 			}
 		} else {
@@ -524,9 +534,9 @@ func (r *OIDCRepository) RotateRefreshToken(ctx context.Context, realmID uuid.UU
 		}
 
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO issued_access_tokens (id, realm_id, user_id, client_ref_id, user_session_id, scopes, audiences, expires_at, refresh_family_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		`, accessTokenID, realmID, userID, clientRefID, userSessionID, nonNilSlice(req.GetScopes()), nonNilSlice(req.GetAudience()), accessExp, familyID); err != nil {
+			INSERT INTO issued_access_tokens (id, realm_id, user_id, client_ref_id, user_session_id, scopes, audiences, expires_at, refresh_family_id, dpop_jkt)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10, ''))
+		`, accessTokenID, realmID, userID, clientRefID, userSessionID, nonNilSlice(req.GetScopes()), nonNilSlice(req.GetAudience()), accessExp, familyID, dpopJKT); err != nil {
 			return fmt.Errorf("insert access token: %w", err)
 		}
 		return nil
@@ -551,7 +561,7 @@ func (r *OIDCRepository) LockRefreshGrant(ctx context.Context, realmID uuid.UUID
 		var familyRevokedAt *time.Time
 		tokenHash := sha256Bytes(refreshToken)
 		err := tx.QueryRow(ctx, `
-			SELECT f.id, f.user_id, f.client_ref_id, f.user_session_id, f.revoked_at, c.client_id, c.audiences, f.audiences, c.allowed_scopes
+			SELECT f.id, f.user_id, f.client_ref_id, f.user_session_id, f.revoked_at, COALESCE(f.dpop_jkt, ''), c.client_id, c.audiences, f.audiences, c.allowed_scopes
 			FROM refresh_tokens rt
 			JOIN refresh_token_families f ON f.realm_id = rt.realm_id AND f.id = rt.family_id
 			JOIN clients c ON c.realm_id = f.realm_id AND c.id = f.client_ref_id
@@ -563,7 +573,7 @@ func (r *OIDCRepository) LockRefreshGrant(ctx context.Context, realmID uuid.UUID
 			FOR UPDATE OF f
 			FOR SHARE OF c, u, us, rl
 		`, realmID, tokenHash).Scan(
-			&out.familyID, &out.userID, &out.clientRefID, &out.userSessionID, &familyRevokedAt, &out.clientID, &currentlyAllowed, &originalAudiences, &allowedScopes)
+			&out.familyID, &out.userID, &out.clientRefID, &out.userSessionID, &familyRevokedAt, &out.dpopJKT, &out.clientID, &currentlyAllowed, &originalAudiences, &allowedScopes)
 		if errors.Is(err, pgx.ErrNoRows) || familyRevokedAt != nil {
 			return op.ErrInvalidRefreshToken
 		}
@@ -690,11 +700,11 @@ func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID 
 
 	var scopes, audiences []string
 	var expiresAt, createdAt time.Time
-	var ownerClientID string
+	var ownerClientID, dpopJKT string
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, c.client_id`+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID)
+			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, c.client_id, COALESCE(t.dpop_jkt, '')`+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID, &dpopJKT)
 	})
 	if err != nil {
 		return errors.New("token inactive")
@@ -705,15 +715,43 @@ func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID 
 	if callerClientID != ownerClientID && !slices.Contains(audiences, callerClientID) {
 		return errors.New("token inactive")
 	}
+	if !cliententity.ValidateDPoPJKT(dpopJKT) {
+		return errors.New("token inactive")
+	}
 
 	resp.Subject = subject
 	resp.ClientID = ownerClientID
+	resp.TokenType = "DPoP"
 	resp.Scope = scopes
 	resp.Audience = audiences
 	resp.Expiration = zoidc.Time(expiresAt.Unix())
 	resp.IssuedAt = zoidc.Time(createdAt.Unix())
 	resp.JWTID = tokenID
+	resp.Claims = map[string]any{"cnf": map[string]string{"jkt": dpopJKT}}
 	return nil
+}
+
+// GetAccessTokenDPoPJKT resolves the bound DPoP thumbprint for an active user access token under RLS.
+func (r *OIDCRepository) GetAccessTokenDPoPJKT(ctx context.Context, realmID uuid.UUID, tokenID, subject string) (string, error) {
+	tokUUID, err := uuid.Parse(tokenID)
+	if err != nil {
+		return "", errors.New("invalid token id")
+	}
+	subUUID, err := uuid.Parse(subject)
+	if err != nil {
+		return "", errors.New("invalid subject id")
+	}
+	var dpopJKT string
+	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT COALESCE(t.dpop_jkt, '')`+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(&dpopJKT)
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", errors.New("access token inactive or missing")
+		}
+		return "", fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
+	}
+	return dpopJKT, nil
 }
 
 // TerminateSession is the legacy op.Storage hook. Identra implements CanTerminateSessionFromRequest,
@@ -1157,7 +1195,7 @@ func (r *OIDCRepository) scanAuthRequest(ctx context.Context, tx pgx.Tx, query s
 	err := tx.QueryRow(ctx, query, args...).Scan(
 		&reqID, &out.clientRefID, &out.clientID, &extraAud, &out.redirectURI, &out.state, &out.nonce,
 		&challenge, &method, &out.scopes, &respType, &respMode,
-		&userID, &out.userSessionID, &authTime, &out.amr, &out.acr, &out.authenticated, &out.consented,
+		&userID, &out.userSessionID, &authTime, &out.amr, &out.acr, &out.authenticated, &out.consented, &out.dpopJKT,
 	)
 	if err != nil {
 		return nil, err
@@ -1200,7 +1238,7 @@ func (a *ClientAdapter) AuthMethod() zoidc.AuthMethod {
 	if a.c.ClientType == cliententity.TypePublic {
 		return zoidc.AuthMethodNone
 	}
-	return zoidc.AuthMethodBasic
+	return zoidc.AuthMethodPrivateKeyJWT
 }
 func (a *ClientAdapter) ResponseTypes() []zoidc.ResponseType {
 	return []zoidc.ResponseType{zoidc.ResponseTypeCode}
@@ -1276,6 +1314,7 @@ type pgAuthRequest struct {
 	acr           string
 	authenticated bool
 	consented     bool
+	dpopJKT       string
 }
 
 func (a *pgAuthRequest) GetID() string                          { return a.id }
@@ -1294,6 +1333,7 @@ func (a *pgAuthRequest) GetState() string                       { return a.state
 func (a *pgAuthRequest) GetSubject() string                     { return a.subject }
 func (a *pgAuthRequest) Done() bool                             { return a.authenticated && a.consented }
 func (a *pgAuthRequest) SessionID() *uuid.UUID                  { return a.userSessionID }
+func (a *pgAuthRequest) DPoPJKT() string                        { return a.dpopJKT }
 
 type ecdsaSigningKey struct {
 	KeyID   string

@@ -47,6 +47,9 @@ var realmSteps = []purgeStep{
 		AND NOT EXISTS (SELECT 1 FROM issued_access_tokens a WHERE a.realm_id = x.realm_id AND a.refresh_family_id = x.id)
 		AND $2::timestamptz IS NOT NULL`, func(c outbound.RetentionCutoffs) time.Time { return c.RefreshTokens }},
 	{"action_tokens", "x.expires_at < $2 OR x.consumed_at < $2", func(c outbound.RetentionCutoffs) time.Time { return c.ActionTokens }},
+	{"replay_nonces", "x.expires_at < $2", func(c outbound.RetentionCutoffs) time.Time { return c.ReplayNonces }},
+	{"dpop_nonces", "x.expires_at < $2", func(c outbound.RetentionCutoffs) time.Time { return c.DPoPNonces }},
+	{"idempotent_operations", "x.expires_at < $2", func(c outbound.RetentionCutoffs) time.Time { return c.IdempotentOperations }},
 }
 
 func (r *MaintenanceRepository) RealmIDs(ctx context.Context) ([]uuid.UUID, error) {
