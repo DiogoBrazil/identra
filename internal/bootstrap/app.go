@@ -18,6 +18,7 @@ import (
 	adminhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http/admin"
 	authhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http/auth"
 	managementhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http/management"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	inboundoidc "github.com/DiogoBrazil/identra/internal/adapters/inbound/oidc"
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/httpclient"
@@ -87,6 +88,9 @@ func RunServe() error {
 	adminRepo := postgres.NewAdminRepository(pool)
 	identityRepo := postgres.NewIdentityRepository(pool)
 	clientRepo := postgres.NewClientRepository(pool)
+	clientKeyRepo := postgres.NewClientPublicKeyRepository(pool)
+	clientKeyValidator := cryptoadapter.NewClientPublicKeyValidator()
+	secStore := postgres.NewSecurityStoreRepository(pool)
 	keyRepo := postgres.NewKeyStoreRepository(pool)
 	authRepo := postgres.NewAuthRepository(pool)
 	mfaRepo := postgres.NewMFARepository(pool)
@@ -100,7 +104,7 @@ func RunServe() error {
 	if err := EnsureBootstrapAdmin(ctx, adminUC, logger); err != nil {
 		return err
 	}
-	clientUC := clientusecase.NewService(clientRepo, txManager, auditUC, identityRepo)
+	clientUC := clientusecase.NewService(clientRepo, clientKeyRepo, clientKeyValidator, txManager, auditUC, identityRepo)
 	keyUC := keyusecase.NewService(keyRepo, keyRepo, keyGen, txManager, auditUC)
 	identityUC := identityusecase.NewService(
 		identityRepo,
@@ -193,6 +197,7 @@ func RunServe() error {
 		Auth:           authUC,
 		Verification:   verificationUC,
 		TrustedProxies: cfg.TrustedProxies,
+		Logger:         logger,
 		ServerInfo: inbound.ServerInfo{
 			PublicBaseURL:         cfg.PublicBaseURL,
 			PasswordResetDelivery: recoveryNotifier != nil,
@@ -223,6 +228,10 @@ func RunServe() error {
 	// Realm management API for service accounts (client_credentials tokens).
 	managementHandler := managementhttp.NewHandler(managementhttp.Deps{
 		Verifier:     serviceAccountVerifier{inboundoidc.NewServiceAccountVerifier(oidcRepo)},
+		Signatures:   &httpsec.MessageSignatureVerifier{Keys: clientKeyRepo, Replay: secStore},
+		DPoPVerifier: httpsec.NewDPoPVerifier(clientKeyRepo, secStore, secStore),
+		Tx:           txManager,
+		Idempotency:  secStore,
 		Clients:      clientUC,
 		Identity:     identityUC,
 		Realms:       realmUC,
@@ -247,6 +256,9 @@ func RunServe() error {
 		Lookup:        realmRepo,
 		Repository:    oidcRepo,
 		Tx:            txManager,
+		ClientKeys:    clientKeyRepo,
+		Replay:        secStore,
+		DPoPNonces:    secStore,
 		// Generous per-IP budgets: they bound floods of client-authentication and token lookups
 		// without throttling a busy confidential client behind one address.
 		EndpointLimiter: ratelimit.NewMultiDimRateLimiter(
@@ -340,5 +352,5 @@ func (a serviceAccountVerifier) Verify(ctx context.Context, raw string) (managem
 	if err != nil {
 		return managementhttp.Token{}, err
 	}
-	return managementhttp.Token{ClientID: tok.ClientID, Scopes: tok.Scopes}, nil
+	return managementhttp.Token{ClientID: tok.ClientID, Scopes: tok.Scopes, DPoPJKT: tok.DPoPJKT}, nil
 }
