@@ -311,6 +311,7 @@ func RunServe() error {
 		RegisterAPI:    adminHandler.RegisterRoutes,
 		PublicHost:     cfg.PublicBaseParsedURL.Host,
 		AdminHost:      adminHost,
+		TrustedProxies: cfg.TrustedProxies,
 	})
 
 	srv := httpserver.NewServer(cfg.HTTPAddr, router)

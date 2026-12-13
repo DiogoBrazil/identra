@@ -173,6 +173,19 @@ func ExtractPublicTarget(r *http.Request, publicBaseURL string, trustedProxies [
 	return target, nil
 }
 
+// EffectiveHost returns the authority the client addressed: the single X-Forwarded-Host value
+// when the peer is a trusted proxy (which may rewrite Host for its upstream, e.g. HTTPS
+// upstreams), otherwise the Host header. It only selects a value for routing; ExtractPublicTarget
+// still validates the request strictly.
+func EffectiveHost(r *http.Request, trustedProxies []netip.Prefix) string {
+	if xf := r.Header.Values("X-Forwarded-Host"); len(xf) == 1 && isTrustedProxyAddr(r.RemoteAddr, trustedProxies) {
+		if v := strings.TrimSpace(xf[0]); v != "" && !strings.Contains(v, ",") {
+			return v
+		}
+	}
+	return r.Host
+}
+
 func normalizeAuthority(rawHost, scheme string) (string, error) {
 	trimmed := strings.TrimSpace(rawHost)
 	if trimmed == "" || strings.ContainsAny(trimmed, "/\\@#? ") {

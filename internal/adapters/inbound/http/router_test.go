@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
+	"time"
 )
 
 func TestAdministrativeAndPublicHostsAreIsolated(t *testing.T) {
@@ -126,5 +128,81 @@ func TestHealthProbeLogLevels(t *testing.T) {
 	}
 	if out := serve("/realms/example/jwks"); !bytes.Contains([]byte(out), []byte("http_request")) {
 		t.Fatalf("regular requests must log at info, got %q", out)
+	}
+}
+
+func TestEveryRequestContextIsBoundedBelowWriteTimeout(t *testing.T) {
+	var deadline time.Time
+	var ok bool
+	router := NewRouter(Dependencies{
+		OIDCHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			deadline, ok = r.Context().Deadline()
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/realms/acme/jwks", nil))
+	end := time.Now()
+	if !ok {
+		t.Fatal("request context has no deadline")
+	}
+	if remaining := deadline.Sub(end); remaining <= 0 || remaining > RequestDeadline || RequestDeadline >= 30*time.Second {
+		t.Fatalf("unexpected request deadline %v (limit %v)", remaining, RequestDeadline)
+	}
+}
+
+// A trusted proxy that rewrites Host for an HTTPS upstream (as Caddy >= 2.11 does) still routes
+// by the client's authority in X-Forwarded-Host; the same header from any other peer is ignored.
+func TestHostSplitUsesForwardedHostOnlyFromTrustedProxies(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	router := NewRouter(Dependencies{
+		PublicHost:     "sso.example.test",
+		AdminHost:      "admin.example.test",
+		CookieSecure:   true,
+		OIDCHandler:    ok,
+		AdminUIHandler: ok,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")},
+	})
+	for _, tc := range []struct {
+		peer, forwardedHost, target string
+		status                      int
+	}{
+		{"10.0.0.5:4000", "admin.example.test", "/admin/", http.StatusNoContent},
+		{"10.0.0.5:4000", "sso.example.test", "/realms/acme/jwks", http.StatusNoContent},
+		{"10.0.0.5:4000", "sso.example.test", "/admin/", http.StatusNotFound},
+		{"10.0.0.5:4000", "other.example.test", "/realms/acme/jwks", http.StatusNotFound},
+		{"192.0.2.9:4000", "admin.example.test", "/admin/", http.StatusNotFound},
+		{"192.0.2.9:4000", "sso.example.test", "/realms/acme/jwks", http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "https://identra-1:8443"+tc.target, nil)
+		req.RemoteAddr = tc.peer
+		req.Header.Set("X-Forwarded-Host", tc.forwardedHost)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("peer %s X-Forwarded-Host %s %s returned %d, want %d", tc.peer, tc.forwardedHost, tc.target, rec.Code, tc.status)
+		}
+	}
+}
+
+func TestNonCanonicalPathsAreRejectedNotRedirected(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	router := NewRouter(Dependencies{OIDCHandler: ok, AdminUIHandler: ok})
+	for target, want := range map[string]int{
+		"/realms/acme/.well-known/openid-configuration": http.StatusNoContent,
+		"/admin/": http.StatusNoContent,
+		"/admin":  http.StatusFound,
+		"/realms/acme//.well-known/openid-configuration": http.StatusBadRequest,
+		"/realms/acme/./token":                           http.StatusBadRequest,
+		"/realms/acme/api/v1/../token":                   http.StatusBadRequest,
+		"/realms//acme/token":                            http.StatusBadRequest,
+		"/realms/acme/token/.":                           http.StatusBadRequest,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.URL.Path = target
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("%s returned %d, want %d", target, rec.Code, want)
+		}
 	}
 }
