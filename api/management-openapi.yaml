@@ -8,27 +8,36 @@ info:
     copy under its issuer, and a service account only ever acts on its own realm.
 
 
-    Authentication: obtain an access token at the realm token endpoint with the
-    client_credentials grant (client_id and secret through HTTP Basic, RFC 6749 §2.3.1):
+    Authentication uses three independent P-256 keys and no shared client secret:
 
-        POST {issuer}/token
-        Authorization: Basic base64(client_id:client_secret)
-        Content-Type: application/x-www-form-urlencoded
+    1. Obtain a token with client_credentials and private_key_jwt. The compact assertion uses
+       alg=ES256, typ=client-authentication+jwt, a registered client_auth kid, iss=sub=client_id,
+       aud equal to the realm issuer as its sole audience, iat/exp/jti and at most 60 seconds of
+       validity. Each assertion jti is single-use across token, introspection and revocation.
+       Send a DPoP proof (typ=dpop+jwt, ES256, embedded public JWK, htm=POST, public htu, iat/jti)
+       and answer use_dpop_nonce with a new assertion and a new proof containing DPoP-Nonce.
+    2. The response has token_type=DPoP and a JWT access token (typ=at+jwt, ES256) with
+       sub=client_id, aud=[{issuer}/api/v1], cnf.jkt and the granted permissions in scope. No
+       refresh or ID token is issued. Without scope every current permission is requested;
+       otherwise each requested scope must be granted. Bearer tokens are rejected.
+    3. Call every operation, including GET, with Authorization: DPoP <token>, a fresh DPoP proof
+       containing ath, and one RFC 9421 signature. Signature-Input and Signature contain the same
+       single label. Covered components are @method, @scheme, @authority, @path, @query,
+       authorization and dpop. Required parameters are keyid (a registered http_signature key),
+       alg="ecdsa-p256-sha256", created, expires (at most 60 seconds), nonce (single-use) and
+       tag="identra-management". Content-Encoding and ambiguous/duplicate fields are rejected.
 
-        grant_type=client_credentials[&scope=identra:users:read ...]
+    When a route accepts a body, content-type and content-digest are also covered. Content-Digest
+    is the RFC 9530 dictionary member sha-256=:<base64 SHA-256 of the exact received bytes>:.
+    Unexpected bodies are rejected. POST /users and POST /clients also require a covered
+    Idempotency-Key. Reusing that key with identical content returns the stored response without
+    repeating the effect; different content returns 409 idempotency_conflict. A retry always uses
+    fresh DPoP and HTTP signature identifiers. If-Match is covered whenever supplied.
 
-    The response carries a JWT access token (typ at+jwt, ES256) with sub = client_id,
-    aud = [{issuer}/api/v1] and the granted permissions in scope; no refresh or ID token. Without
-    a scope parameter every permission is granted; otherwise each requested scope must be one.
-    Send it as "Authorization: Bearer <token>". On every call the client is checked again: a
-    disabled client, a disabled service account or a withdrawn permission is refused at once,
-    even for tokens already issued.
-
-
-    Rules that keep a service account from widening its own access: it cannot create a service
-    account, change one, rotate its secret or delete it (that stays in the admin console), and it
-    cannot change itself. Sensitive user attributes are returned as "[SENSITIVE]". Writes are
-    recorded in the audit log with actor_type "client" and the client's id.
+    On every call the client, service account, keys and permission are checked again. A disabled
+    client, revoked key or withdrawn permission is refused at once. Service accounts cannot manage
+    client credentials, create/change service accounts or change themselves. Sensitive user
+    attributes are returned as "[SENSITIVE]". Writes are audited with actor_type "client".
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
@@ -74,9 +83,15 @@ paths:
       tags: [Users]
       summary: Create a user
       description: >
-        Requires identra:users:write. Attributes follow the realm's published schema. Unless
-        email_verified is true, a verification link is e-mailed when the instance can send it, and
-        the user signs in only after using it.
+        Requires identra:users:write and a signed Idempotency-Key. Attributes follow the realm's
+        published schema. Unless email_verified is true, a verification link is e-mailed when the
+        instance can send it, and the user signs in only after using it.
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/SignatureInput"
+        - $ref: "#/components/parameters/Signature"
+        - $ref: "#/components/parameters/ContentDigest"
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -192,9 +207,15 @@ paths:
       tags: [Clients]
       summary: Create a client
       description: >
-        Requires identra:clients:write. Same body as the Admin API (CreateClientRequest), except
-        that settings.service_account is refused (403). A confidential client's secret is returned
-        once, as client_secret.
+        Requires identra:clients:write and a signed Idempotency-Key. Same body as the Admin API
+        (CreateClientRequest), except that settings.service_account is refused (403). No client
+        secret is generated or returned; register public keys through the Admin API instead.
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/SignatureInput"
+        - $ref: "#/components/parameters/Signature"
+        - $ref: "#/components/parameters/ContentDigest"
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -263,33 +284,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/Problem" }
-  /clients/{client_id}/secrets/rotate:
-    parameters:
-      - $ref: "#/components/parameters/ClientRefID"
-    post:
-      tags: [Clients]
-      summary: Rotate a confidential client's secret
-      description: Requires identra:clients:write. Refused for the caller and for service accounts.
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                grace_period_seconds: { type: integer, minimum: 0, maximum: 604800 }
-      responses:
-        "200":
-          description: The new secret, shown once.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  client_secret: { type: string }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/Problem" }
-
   /realm:
     get:
       tags: [Realm]
@@ -335,7 +329,7 @@ components:
             identra:users:read: List and read users.
             identra:users:write: Create, update and delete users.
             identra:clients:read: List and read clients.
-            identra:clients:write: Create, update, disable, delete and rotate secrets of regular clients.
+            identra:clients:write: Create, update, disable and delete regular clients; credential custody remains with administrators.
             identra:realm:read: Read the realm.
             identra:realm:write: Update the realm's display name, settings and theme.
   parameters:
@@ -361,8 +355,38 @@ components:
     IfMatch:
       name: If-Match
       in: header
-      description: The resource version from its ETag, for example "3".
+      description: The resource version from its ETag, for example "3"; covered by the HTTP signature.
       schema: { type: string }
+    DPoP:
+      name: DPoP
+      in: header
+      required: true
+      description: Fresh RFC 9449 proof with ath; a single header is required.
+      schema: { type: string }
+    SignatureInput:
+      name: Signature-Input
+      in: header
+      required: true
+      description: One RFC 9421 labelled signature input using the profile in info.description.
+      schema: { type: string }
+    Signature:
+      name: Signature
+      in: header
+      required: true
+      description: The RFC 9421 signature byte sequence with the same label as Signature-Input.
+      schema: { type: string }
+    ContentDigest:
+      name: Content-Digest
+      in: header
+      required: true
+      description: RFC 9530 sha-256 digest of the exact request body.
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique operation identifier covered by the HTTP signature; 1..128 URL-safe characters.
+      schema: { type: string, pattern: "^[A-Za-z0-9._-]{1,128}$" }
   headers:
     ETag:
       description: The resource version.

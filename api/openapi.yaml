@@ -688,7 +688,7 @@ paths:
               $ref: "#/components/schemas/CreateClientRequest"
       responses:
         "201":
-          description: Client created (returns one-time client_secret for confidential clients)
+          description: Client created; confidential clients authenticate with separately registered public keys and never receive a shared secret
           headers:
             ETag:
               schema:
@@ -701,8 +701,6 @@ paths:
                 properties:
                   client:
                     $ref: "#/components/schemas/Client"
-                  client_secret:
-                    type: string
         "400":
           $ref: "#/components/responses/ProblemError"
 
@@ -787,38 +785,161 @@ paths:
         "412":
           $ref: "#/components/responses/ProblemError"
 
-  /realms/{id}/clients/{client_id}/secrets/rotate:
+  /realms/{id}/clients/{client_id}/keys:
     parameters:
       - $ref: "#/components/parameters/RealmIDParam"
       - $ref: "#/components/parameters/ClientUUIDParam"
-    post:
+    get:
       tags: [Clients]
-      summary: Rotate confidential client secret with optional grace window
+      summary: List a confidential client's registered public keys
       security:
         - adminSessionCookie: []
-          csrfHeader: []
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                grace_period_seconds:
-                  type: integer
-                  minimum: 0
-                  maximum: 604800
       responses:
         "200":
-          description: Newly generated secret (shown once)
+          description: Public keys, thumbprints, validity and revocation state
           content:
             application/json:
               schema:
                 type: object
-                required: [client_secret]
+                required: [items]
                 properties:
-                  client_secret:
-                    type: string
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ClientPublicKey"
+    post:
+      tags: [Clients]
+      summary: Register a P-256 public key for private_key_jwt or HTTP Message Signatures
+      description: Requires a global administrator or a realm administrator with explicit credential delegation.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterClientKeyRequest"
+      responses:
+        "201":
+          description: Public key registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientPublicKey"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/clients/{client_id}/keys/{key_id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - $ref: "#/components/parameters/ClientUUIDParam"
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Clients]
+      summary: Revoke a client public key immediately
+      description: Requires the same credential authority as registration and writes an audit event.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      responses:
+        "200":
+          description: Public key revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientPublicKey"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/credential-authority:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Clients]
+      summary: Check whether the current administrator may manage client credentials
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Effective authority in this realm
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [allowed]
+                properties:
+                  allowed:
+                    type: boolean
+
+  /realms/{id}/credential-delegates:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Clients]
+      summary: List realm administrators and their credential delegation
+      description: Only an enabled global administrator may read this list.
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Realm administrators; delegation defaults to false and is never automatic
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CredentialDelegate"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/credential-delegates/{administrator_id}:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: administrator_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags: [Clients]
+      summary: Grant or revoke explicit client credential management delegation
+      description: Only an enabled global administrator may change delegation. Service accounts cannot use this endpoint.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [granted]
+              properties:
+                granted:
+                  type: boolean
+      responses:
+        "204":
+          description: Delegation updated and audited
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
 
   /realms/{id}/users/{user_id}/send-verification:
     parameters:
@@ -1500,10 +1621,11 @@ components:
     ServiceAccount:
       type: object
       description: >
-        Machine-to-machine access for a confidential client with JWT access tokens: the client
-        obtains its own token with the client_credentials grant (client_secret_basic) and calls the
-        realm management API (/realms/{slug}/api/v1, see api/management-openapi.yaml) with the
-        permissions listed, always limited to its own realm. A client with a service account needs
+        Machine-to-machine access for a confidential client with DPoP-bound JWT access tokens:
+        the client authenticates client_credentials with private_key_jwt and calls the realm
+        management API (/realms/{slug}/api/v1, see api/management-openapi.yaml) with DPoP and
+        HTTP Message Signatures. It uses the permissions listed, always limited to its own realm,
+        and has no client credential management authority. A client with a service account needs
         no redirect URI. Scopes starting with "identra:" are reserved and cannot be listed in
         allowed_scopes or default_scopes.
       required: [enabled, permissions]
@@ -1667,6 +1789,85 @@ components:
           type: string
         settings:
           $ref: "#/components/schemas/ClientSettings"
+
+    RegisterClientKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [purpose, kid, public_jwk]
+      properties:
+        purpose:
+          type: string
+          enum: [client_auth, http_signature]
+        kid:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,128}$"
+        public_jwk:
+          type: object
+          description: Public EC P-256 JWK; private material, symmetric keys and incompatible metadata are rejected.
+        description:
+          type: string
+          maxLength: 256
+        not_before:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    ClientPublicKey:
+      type: object
+      required: [id, realm_id, client_ref_id, purpose, kid, public_jwk, thumbprint_jkt, created_at, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        realm_id:
+          type: string
+          format: uuid
+        client_ref_id:
+          type: string
+          format: uuid
+        purpose:
+          type: string
+          enum: [client_auth, http_signature]
+        kid:
+          type: string
+        public_jwk:
+          type: object
+        thumbprint_jkt:
+          type: string
+          description: RFC 7638 base64url SHA-256 thumbprint.
+        description:
+          type: string
+        not_before:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [active, pending, expired, revoked]
+
+    CredentialDelegate:
+      type: object
+      required: [administrator_id, email, granted]
+      properties:
+        administrator_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        granted:
+          type: boolean
+          description: Explicit delegation by a global administrator; false by default.
 
     RealmKeyMetadata:
       type: object

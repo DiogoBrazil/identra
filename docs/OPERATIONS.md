@@ -125,6 +125,7 @@ A resource server (an API that receives the user's access token) needs no secret
 1. **Validate user tokens locally.**
    - Read `jwks_uri` from the realm discovery document and cache the keys. Refetch them, rate-limited, on an unknown `kid`.
    - Accept only `alg ES256` and `typ at+jwt`.
+   - Require `Authorization: DPoP <access_token>` plus a fresh DPoP proof; check `ath`, `cnf.jkt`, method, public target, time and replay.
    - Check:
      - `iss` exactly equal to the realm issuer;
      - `aud` containing the API's identifier;
@@ -133,21 +134,41 @@ A resource server (an API that receives the user's access token) needs no secret
    - The client the users log in with must list the API's identifier in its *audiences*.
 2. **Call Identra as the API itself.**
    - Register the API as a confidential client with a **service account** and only the permissions it needs (for example `identra:users:read`). It needs no redirect URI.
-   - Get a token with `grant_type=client_credentials`, sending `client_id`/secret through HTTP Basic, and cache it until shortly before `expires_in`.
-   - Call `{issuer}/api/v1/...` with `Authorization: Bearer`.
+   - Register distinct P-256 public keys for `client_auth` and `http_signature`. Store the corresponding private keys outside the browser and outside the source tree. DPoP uses a third, ephemeral key.
+   - Obtain a token with `grant_type=client_credentials` and `private_key_jwt`; cache it only until shortly before `expires_in`.
+   - Call `{issuer}/api/v1/...` with `Authorization: DPoP`, a fresh proof and an RFC 9421 HTTP Message Signature. Signatures are required for reads and writes.
 3. **Suggested `.env` for the API:**
    ```dotenv
    IDENTRA_ISSUER=https://id.example.com/realms/acme   # endpoints come from discovery
    IDENTRA_AUDIENCE=orders-api                         # expected in "aud" of user tokens
    IDENTRA_ALLOWED_CLIENT_IDS=orders-web               # optional: clients whose tokens are accepted
    IDENTRA_CLIENT_ID=orders-api                        # this API's service account
-   IDENTRA_CLIENT_SECRET_FILE=/run/secrets/identra_client_secret
+   IDENTRA_CLIENT_AUTH_KEY_FILE=/run/secrets/orders_auth.pem
+   IDENTRA_CLIENT_AUTH_KID=orders-auth-2026
+   IDENTRA_CLIENT_HTTP_SIGNATURE_KEY_FILE=/run/secrets/orders_http.pem
+   IDENTRA_CLIENT_HTTP_SIGNATURE_KID=orders-http-2026
    ```
-   - Prefer a secret file or vault to a plain variable.
-   - Never put the secret in a browser bundle.
-   - Rotate it with *Rotacionar segredo* and a grace period.
+   - Add the matching public JWKs to the service-account client with their corresponding purposes.
+   - Keep the `client_auth`, `http_signature` and DPoP keys distinct. Never put a private key in a browser bundle.
+   - Realm administrators need explicit credential-management delegation; only global administrators can grant or revoke it. Service accounts cannot manage client credentials.
 
 Disabling the client, turning its service account off or withdrawing a permission takes effect on the next call, even for tokens already issued. Writes appear in the audit log with `actor_type` `client`.
+
+### Rotating an M2M client key
+
+1. Generate a new P-256 key in the secret manager with a new `kid`; keep `client_auth`,
+   `http_signature` and DPoP keys distinct.
+2. Register its public JWK for the matching purpose. Deploy the private key and new `kid` to
+   every API instance, then verify token issuance for `client_auth` or a signed management read
+   for `http_signature`.
+3. After all instances use the replacement, revoke the old public key. For a suspected
+   compromise, revoke it immediately. A revoked `client_auth` key cannot issue new tokens, but
+   already-issued access tokens remain usable until expiry unless the service account is disabled
+   or its permission is withdrawn; both controls take effect on the next management call.
+4. Review the audit events for registration and revocation. A global administrator can perform
+   these operations in any realm; a realm administrator needs explicit credential delegation.
+   Only a global administrator can grant or revoke that delegation. It is never assigned
+   automatically, and service accounts cannot manage client credentials.
 
 ### Cross-origin calls (CORS)
 
