@@ -13,16 +13,16 @@ import (
 	"github.com/dunglas/httpsfv"
 	"github.com/yaronf/httpsign"
 
-	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
 
 var ErrInvalidMessageSignature = errors.New("invalid management message signature")
 
+// MessageSignatureVerifier verifies RFC 9421 management request signatures. Keys also consumes
+// the signature nonce, so verification and replay protection share one connection.
 type MessageSignatureVerifier struct {
-	Keys   ClientKeyLookup
-	Replay outbound.ReplayStore
+	Keys ClientKeyLookup
 }
 
 // singleMember enforces canonical Structured Fields serialization in this profile.
@@ -45,7 +45,7 @@ func singleMember(h http.Header, name string) (string, error) {
 }
 
 func (v *MessageSignatureVerifier) Verify(r *http.Request, target oidcentity.RequestTarget, realmID uuid.UUID, clientID string) error {
-	if v == nil || v.Keys == nil || v.Replay == nil {
+	if v == nil || v.Keys == nil {
 		return oidcentity.ErrPersistenceUnavailable
 	}
 	signature, err := singleMember(r.Header, "Signature")
@@ -107,32 +107,39 @@ func (v *MessageSignatureVerifier) Verify(r *http.Request, target oidcentity.Req
 		return ErrInvalidMessageSignature
 	}
 
-	var ref uuid.UUID
-	err = v.Keys.WithActivePublicKey(r.Context(), realmID, clientID, cliententity.KeyPurposeHTTPSignature, *details.KeyID, func(pub *ecdsa.PublicKey, clientRefID uuid.UUID, _ []byte) error {
-		ref = clientRefID
-		cfg := httpsign.NewVerifyConfig().SetAllowedAlgs([]string{details.Alg}).SetAllowedTags([]string{"identra-management"}).SetKeyID(*details.KeyID).
+	// The body is read and hashed before any database connection is taken, so a slow client
+	// never holds a pooled connection. The digest is only trusted once the signature covering
+	// the content-digest field verifies below.
+	if hasBody {
+		if err := httpsign.ValidateContentDigestHeader(r.Header.Values("Content-Digest"), &r.Body, []string{"sha-256"}, httpsign.NewDigestOptions().SetMaxBodySize(1<<20)); err != nil {
+			return ErrInvalidMessageSignature
+		}
+	}
+
+	keyID := *details.KeyID
+	_, _, err = v.Keys.AcceptWithActiveKey(r.Context(), realmID, clientID, cliententity.KeyPurposeHTTPSignature, keyID, func(pub *ecdsa.PublicKey, clientRefID uuid.UUID) (oidcentity.ReplayItem, error) {
+		cfg := httpsign.NewVerifyConfig().SetAllowedAlgs([]string{details.Alg}).SetAllowedTags([]string{"identra-management"}).SetKeyID(keyID).
 			SetNotNewerThan(5 * time.Second).SetNotOlderThan(65 * time.Second).SetRejectExpired(false).
 			SetSchemeFromRequest(func(*http.Request) string { return target.Scheme })
 		verifier, err := httpsign.NewP256Verifier(*pub, cfg, *fields)
 		if err != nil || httpsign.VerifyRequest(input, *verifier, signed) != nil {
-			return ErrInvalidMessageSignature
+			return oidcentity.ReplayItem{}, ErrInvalidMessageSignature
 		}
-		if hasBody {
-			if err := httpsign.ValidateContentDigestHeader(r.Header.Values("Content-Digest"), &r.Body, []string{"sha-256"}, httpsign.NewDigestOptions().SetMaxBodySize(1<<20)); err != nil {
-				return ErrInvalidMessageSignature
-			}
-		}
-		err = v.Replay.Consume(r.Context(), realmID, oidcentity.ReplayItem{Purpose: oidcentity.ReplayPurposeHTTPSignature, ScopeKey: strings.Join([]string{ref.String(), *details.KeyID}, "/"), TokenID: *details.Nonce, ExpiresAt: details.Expires.Add(35 * time.Second)})
-		if errors.Is(err, oidcentity.ErrReplayDetected) {
-			return ErrInvalidMessageSignature
-		}
-		if err != nil {
-			return fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
-		}
-		return nil
+		return oidcentity.ReplayItem{
+			Purpose:   oidcentity.ReplayPurposeHTTPSignature,
+			ScopeKey:  strings.Join([]string{clientRefID.String(), keyID}, "/"),
+			TokenID:   *details.Nonce,
+			ExpiresAt: details.Expires.Add(35 * time.Second),
+		}, nil
 	})
-	if errors.Is(err, cliententity.ErrClientKeyNotFound) {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, cliententity.ErrClientKeyNotFound), errors.Is(err, oidcentity.ErrReplayDetected), errors.Is(err, ErrInvalidMessageSignature):
 		return ErrInvalidMessageSignature
+	case errors.Is(err, oidcentity.ErrPersistenceUnavailable):
+		return err
+	default:
+		return fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
 	}
-	return err
 }

@@ -97,7 +97,7 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 
 	baseURL := strings.TrimRight(cfg.PublicBaseURL, "/")
 	storage := NewStorage(cfg.Repository)
-	assertions := httpsec.NewClientAssertionVerifier(cfg.ClientKeys, cfg.Replay)
+	assertions := httpsec.NewClientAssertionVerifier(cfg.ClientKeys)
 	dpop := httpsec.NewDPoPVerifier(cfg.ClientKeys, cfg.Replay, cfg.DPoPNonces)
 
 	opCfg := &op.Config{

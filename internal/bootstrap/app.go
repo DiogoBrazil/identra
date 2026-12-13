@@ -228,7 +228,7 @@ func RunServe() error {
 	// Realm management API for service accounts (client_credentials tokens).
 	managementHandler := managementhttp.NewHandler(managementhttp.Deps{
 		Verifier:     serviceAccountVerifier{inboundoidc.NewServiceAccountVerifier(oidcRepo)},
-		Signatures:   &httpsec.MessageSignatureVerifier{Keys: clientKeyRepo, Replay: secStore},
+		Signatures:   &httpsec.MessageSignatureVerifier{Keys: clientKeyRepo},
 		DPoPVerifier: httpsec.NewDPoPVerifier(clientKeyRepo, secStore, secStore),
 		Tx:           txManager,
 		Idempotency:  secStore,

@@ -90,14 +90,14 @@ func (r *RealmRepository) CreateWithKey(ctx context.Context, realm realmentity.R
 }
 
 func (r *RealmRepository) GetByID(ctx context.Context, id uuid.UUID) (realmentity.Realm, error) {
-	return scanRealm(r.pool.QueryRow(ctx, `
+	return scanRealm(database.Reader(ctx, r.pool).QueryRow(ctx, `
 		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
 		FROM realms WHERE id = $1
 	`, id))
 }
 
 func (r *RealmRepository) GetBySlug(ctx context.Context, slug string) (realmentity.Realm, error) {
-	return scanRealm(r.pool.QueryRow(ctx, `
+	return scanRealm(database.Reader(ctx, r.pool).QueryRow(ctx, `
 		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
 		FROM realms WHERE slug = $1
 	`, slug))
@@ -110,7 +110,7 @@ var _ outbound.RealmLookup = (*RealmRepository)(nil)
 func (r *RealmRepository) GetActiveBySlug(ctx context.Context, slug string) (oidcentity.RealmInfo, error) {
 	var info oidcentity.RealmInfo
 	var status realmentity.Status
-	err := r.pool.QueryRow(ctx, `SELECT id, slug, status FROM realms WHERE slug = $1`, slug).Scan(&info.ID, &info.Slug, &status)
+	err := database.Reader(ctx, r.pool).QueryRow(ctx, `SELECT id, slug, status FROM realms WHERE slug = $1`, slug).Scan(&info.ID, &info.Slug, &status)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return oidcentity.RealmInfo{}, realmentity.ErrRealmNotFound
@@ -123,7 +123,7 @@ func (r *RealmRepository) GetActiveBySlug(ctx context.Context, slug string) (oid
 }
 
 func (r *RealmRepository) List(ctx context.Context, limit, offset int) ([]realmentity.Realm, error) {
-	rows, err := r.pool.Query(ctx, `
+	rows, err := database.Reader(ctx, r.pool).Query(ctx, `
 		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
 		FROM realms ORDER BY created_at DESC LIMIT $1 OFFSET $2
 	`, limit, offset)
@@ -138,7 +138,7 @@ func (r *RealmRepository) ListByIDs(ctx context.Context, ids []uuid.UUID, limit,
 	if len(ids) == 0 {
 		return []realmentity.Realm{}, nil
 	}
-	rows, err := r.pool.Query(ctx, `
+	rows, err := database.Reader(ctx, r.pool).Query(ctx, `
 		SELECT id, slug, display_name, status, settings, theme, version, created_at, updated_at
 		FROM realms WHERE id = ANY($1) ORDER BY created_at DESC LIMIT $2 OFFSET $3
 	`, ids, limit, offset)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 	"github.com/DiogoBrazil/identra/internal/shared/secjson"
 )
@@ -124,51 +125,87 @@ func (r *ClientPublicKeyRepository) RevokePublicKey(ctx context.Context, realmID
 	return out, err
 }
 
+// LookupActivePublicKey resolves an active key without consuming any replay identifier.
+// Request verifiers must use AcceptWithActiveKey instead.
 func (r *ClientPublicKeyRepository) LookupActivePublicKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string) (*ecdsa.PublicKey, uuid.UUID, []byte, error) {
 	var pub *ecdsa.PublicKey
 	var ref uuid.UUID
 	var thumbprint []byte
-	err := r.WithActivePublicKey(ctx, realmID, clientID, purpose, kid, func(p *ecdsa.PublicKey, id uuid.UUID, tp []byte) error {
-		pub, ref, thumbprint = p, id, tp
-		return nil
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var err error
+		pub, ref, thumbprint, err = lockActivePublicKey(ctx, tx, realmID, clientID, purpose, kid)
+		return err
 	})
 	return pub, ref, thumbprint, err
 }
 
-// WithActivePublicKey keeps FOR SHARE locks on the key and client until fn returns.
-// Verifiers use the callback to verify the message and commit replay consumption before
-// a concurrent revocation can commit, establishing an observable acceptance order.
-func (r *ClientPublicKeyRepository) WithActivePublicKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, fn func(*ecdsa.PublicKey, uuid.UUID, []byte) error) error {
-	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		var rawJWK, thumbprint []byte
-		var clientRefID uuid.UUID
-		err := tx.QueryRow(ctx, `
-			SELECT k.public_jwk, k.client_ref_id, k.thumbprint
-			FROM client_public_keys k
-			JOIN clients c ON c.realm_id = k.realm_id AND c.id = k.client_ref_id
-			WHERE k.realm_id = $1
-			  AND c.client_id = $2
-			  AND c.status = 'active'
-			  AND c.client_type = 'confidential'
-			  AND k.purpose = $3
-			  AND k.kid = $4
-			  AND k.revoked_at IS NULL
-			  AND (k.not_before IS NULL OR k.not_before <= clock_timestamp())
-			  AND (k.expires_at IS NULL OR k.expires_at > clock_timestamp())
-			FOR SHARE OF k, c
-		`, realmID, clientID, string(purpose), kid).Scan(&rawJWK, &clientRefID, &thumbprint)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return cliententity.ErrClientKeyNotFound
-		}
+// AcceptWithActiveKey locks the active key and its client FOR SHARE, runs verify (pure CPU work:
+// it must not perform I/O or use the pool), and records the returned replay identifier, all in
+// one independent transaction on a single connection. A concurrent revocation therefore waits
+// for this commit, giving an observable acceptance order, while no request ever holds one pooled
+// connection while waiting for another. The transaction is independent of any business
+// transaction bound to ctx, so a later business rollback never reopens the replay window.
+func (r *ClientPublicKeyRepository) AcceptWithActiveKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, verify func(pub *ecdsa.PublicKey, clientRefID uuid.UUID) (oidcentity.ReplayItem, error)) (uuid.UUID, []byte, error) {
+	var ref uuid.UUID
+	var thumbprint []byte
+	var verifyErr error
+	err := database.WithinIndependentRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		pub, clientRefID, tp, err := lockActivePublicKey(ctx, tx, realmID, clientID, purpose, kid)
 		if err != nil {
-			return fmt.Errorf("lookup active client public key: %w", err)
+			return err
 		}
-		parsed, err := secjson.ParseStrictP256PublicJWK(rawJWK)
+		item, err := verify(pub, clientRefID)
 		if err != nil {
-			return fmt.Errorf("stored client public key invalid: %w", err)
+			verifyErr = err
+			return err
 		}
-		return fn(parsed.PublicKey, clientRefID, thumbprint)
+		if err := consumeReplayTx(ctx, tx, realmID, item); err != nil {
+			return err
+		}
+		ref, thumbprint = clientRefID, tp
+		return nil
 	})
+	switch {
+	case err == nil:
+		return ref, thumbprint, nil
+	case verifyErr != nil:
+		return uuid.Nil(), nil, verifyErr
+	case errors.Is(err, cliententity.ErrClientKeyNotFound), errors.Is(err, oidcentity.ErrReplayDetected):
+		return uuid.Nil(), nil, err
+	default:
+		return uuid.Nil(), nil, fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
+	}
+}
+
+func lockActivePublicKey(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string) (*ecdsa.PublicKey, uuid.UUID, []byte, error) {
+	var rawJWK, thumbprint []byte
+	var clientRefID uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT k.public_jwk, k.client_ref_id, k.thumbprint
+		FROM client_public_keys k
+		JOIN clients c ON c.realm_id = k.realm_id AND c.id = k.client_ref_id
+		WHERE k.realm_id = $1
+		  AND c.client_id = $2
+		  AND c.status = 'active'
+		  AND c.client_type = 'confidential'
+		  AND k.purpose = $3
+		  AND k.kid = $4
+		  AND k.revoked_at IS NULL
+		  AND (k.not_before IS NULL OR k.not_before <= clock_timestamp())
+		  AND (k.expires_at IS NULL OR k.expires_at > clock_timestamp())
+		FOR SHARE OF k, c
+	`, realmID, clientID, string(purpose), kid).Scan(&rawJWK, &clientRefID, &thumbprint)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, uuid.Nil(), nil, cliententity.ErrClientKeyNotFound
+	}
+	if err != nil {
+		return nil, uuid.Nil(), nil, fmt.Errorf("lookup active client public key: %w", err)
+	}
+	parsed, err := secjson.ParseStrictP256PublicJWK(rawJWK)
+	if err != nil {
+		return nil, uuid.Nil(), nil, fmt.Errorf("stored client public key invalid: %w", err)
+	}
+	return parsed.PublicKey, clientRefID, thumbprint, nil
 }
 
 func (r *ClientPublicKeyRepository) HasThumbprintInRealm(ctx context.Context, realmID uuid.UUID, thumbprint []byte) (bool, error) {

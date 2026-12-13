@@ -164,7 +164,7 @@ func newHarness(tokenScopes []string, perms ...string) *harness {
 	t.audit = &recordingAudit{}
 	t.h = NewHandler(Deps{
 		Verifier:     fakeVerifier{scopes: map[string][]string{"svc": tokenScopes, "svc2": {cliententity.PermissionUsersRead}}, dpopJKT: fakes.DPoPJKT(&dpopPriv.PublicKey)},
-		Signatures:   &httpsec.MessageSignatureVerifier{Keys: secStore, Replay: secStore},
+		Signatures:   &httpsec.MessageSignatureVerifier{Keys: secStore},
 		DPoPVerifier: httpsec.NewDPoPVerifier(secStore, secStore, secStore),
 		Tx:           &fakes.TxManager{}, Idempotency: secStore,
 		Clients: t.clients, Identity: t.identity, Realms: t.realms, Audit: t.audit,

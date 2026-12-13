@@ -15,7 +15,6 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	"github.com/DiogoBrazil/identra/internal/shared/secjson"
@@ -38,7 +37,10 @@ var (
 // ClientKeyLookup resolves active client public keys and realm-wide key thumbprints.
 type ClientKeyLookup interface {
 	LookupActivePublicKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string) (*ecdsa.PublicKey, uuid.UUID, []byte, error)
-	WithActivePublicKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, fn func(pub *ecdsa.PublicKey, clientRefID uuid.UUID, thumbprint []byte) error) error
+	// AcceptWithActiveKey locks the active key, runs verify (CPU only), and consumes the returned
+	// replay identifier in one transaction on one connection. It returns ErrClientKeyNotFound,
+	// oidcentity.ErrReplayDetected, verify's own error, or a wrapped ErrPersistenceUnavailable.
+	AcceptWithActiveKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, verify func(pub *ecdsa.PublicKey, clientRefID uuid.UUID) (oidcentity.ReplayItem, error)) (clientRefID uuid.UUID, thumbprint []byte, err error)
 	HasThumbprintInRealm(ctx context.Context, realmID uuid.UUID, thumbprint []byte) (bool, error)
 }
 
@@ -64,17 +66,16 @@ type VerifyAssertionInput struct {
 // ClientAssertionVerifier verifies RFC 7523 + RFC 10070 private_key_jwt assertions
 // with strict header typing, exclusive issuer audience, bounded lifetime, and atomic jti replay protection.
 type ClientAssertionVerifier struct {
-	keys   ClientKeyLookup
-	replay outbound.ReplayStore
-	now    func() time.Time
+	keys ClientKeyLookup
+	now  func() time.Time
 }
 
-// NewClientAssertionVerifier builds a ClientAssertionVerifier.
-func NewClientAssertionVerifier(keys ClientKeyLookup, replay outbound.ReplayStore) *ClientAssertionVerifier {
+// NewClientAssertionVerifier builds a ClientAssertionVerifier. The key lookup also records the
+// assertion jti, so key resolution and replay consumption share one connection.
+func NewClientAssertionVerifier(keys ClientKeyLookup) *ClientAssertionVerifier {
 	return &ClientAssertionVerifier{
-		keys:   keys,
-		replay: replay,
-		now:    func() time.Time { return time.Now().UTC() },
+		keys: keys,
+		now:  func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -198,38 +199,30 @@ func (v *ClientAssertionVerifier) Verify(ctx context.Context, in VerifyAssertion
 		return AuthenticatedClient{}, invalidAssertion("invalid assertion jti")
 	}
 
-	var authenticated AuthenticatedClient
-	err = v.keys.WithActivePublicKey(ctx, in.RealmID, claims.Iss, cliententity.KeyPurposeClientAuth, hdr.KID, func(pubKey *ecdsa.PublicKey, clientRefID uuid.UUID, thumbprint []byte) error {
+	clientRefID, thumbprint, err := v.keys.AcceptWithActiveKey(ctx, in.RealmID, claims.Iss, cliententity.KeyPurposeClientAuth, hdr.KID, func(pubKey *ecdsa.PublicKey, clientRefID uuid.UUID) (oidcentity.ReplayItem, error) {
 		if _, err := jws.Verify(pubKey); err != nil {
-			return invalidAssertion("assertion signature verification failed")
+			return oidcentity.ReplayItem{}, invalidAssertion("assertion signature verification failed")
 		}
-		if v.replay == nil {
-			return oidcentity.ErrPersistenceUnavailable
-		}
-		if err := v.replay.Consume(ctx, in.RealmID, oidcentity.ReplayItem{
+		return oidcentity.ReplayItem{
 			Purpose:   oidcentity.ReplayPurposeClientAssertion,
 			ScopeKey:  clientRefID.String(),
 			TokenID:   claims.JTI,
 			ExpiresAt: exp.Add(35 * time.Second),
-		}); err != nil {
-			if errors.Is(err, oidcentity.ErrReplayDetected) {
-				return invalidAssertion("assertion jti replayed")
-			}
-			return fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
-		}
-		authenticated = AuthenticatedClient{ClientRefID: clientRefID, ClientID: claims.Iss, KeyID: hdr.KID, KeyThumbprint: thumbprint}
-		return nil
+		}, nil
 	})
 	if err != nil {
-		if errors.Is(err, cliententity.ErrClientKeyNotFound) {
+		switch {
+		case errors.Is(err, cliententity.ErrClientKeyNotFound):
 			return AuthenticatedClient{}, invalidAssertion("unknown or inactive client signing key")
-		}
-		if errors.Is(err, ErrInvalidClientAssertion) || errors.Is(err, oidcentity.ErrPersistenceUnavailable) {
+		case errors.Is(err, oidcentity.ErrReplayDetected):
+			return AuthenticatedClient{}, invalidAssertion("assertion jti replayed")
+		case errors.Is(err, ErrInvalidClientAssertion), errors.Is(err, oidcentity.ErrPersistenceUnavailable):
 			return AuthenticatedClient{}, err
+		default:
+			return AuthenticatedClient{}, fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
 		}
-		return AuthenticatedClient{}, fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
 	}
-	return authenticated, nil
+	return AuthenticatedClient{ClientRefID: clientRefID, ClientID: claims.Iss, KeyID: hdr.KID, KeyThumbprint: thumbprint}, nil
 }
 
 func parseExclusiveAudience(raw json.RawMessage) (string, error) {

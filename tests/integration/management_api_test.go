@@ -151,7 +151,7 @@ func TestPostgreSQL19ServiceAccountManagementAPI(t *testing.T) {
 	secStore := postgres.NewSecurityStoreRepository(pool)
 	management := managementhttp.NewHandler(managementhttp.Deps{
 		Verifier:     managementVerifier{inboundoidc.NewServiceAccountVerifier(repo)},
-		Signatures:   &httpsec.MessageSignatureVerifier{Keys: keyRepo, Replay: secStore},
+		Signatures:   &httpsec.MessageSignatureVerifier{Keys: keyRepo},
 		DPoPVerifier: httpsec.NewDPoPVerifier(keyRepo, secStore, secStore),
 		Tx:           txManager, Idempotency: secStore,
 		Clients: clients, Identity: identities, Realms: realms, Audit: events,

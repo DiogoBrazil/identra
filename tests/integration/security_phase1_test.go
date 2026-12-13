@@ -499,7 +499,7 @@ func TestPostgreSQL19ClientKeysReplayNonceAndRLS(t *testing.T) {
 	}
 }
 
-func credentialTestAdmin(t *testing.T, ctx context.Context, pool *pgxpool.Pool, global bool) uuid.UUID {
+func credentialTestAdmin(t testing.TB, ctx context.Context, pool *pgxpool.Pool, global bool) uuid.UUID {
 	t.Helper()
 	id := uuid.NewV7()
 	if _, err := pool.Exec(ctx, "INSERT INTO administrators(id,email,password_hash,is_global_admin) VALUES($1,$2,'unusable',$3)", id, id.String()+"@example.invalid", global); err != nil {

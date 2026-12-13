@@ -22,8 +22,9 @@ import (
 )
 
 type memKeyLookup struct {
-	mu   sync.Mutex
-	keys map[string]struct {
+	mu     sync.Mutex
+	replay *memReplayStore
+	keys   map[string]struct {
 		pub         *ecdsa.PublicKey
 		clientRefID uuid.UUID
 		thumbprint  []byte
@@ -60,12 +61,22 @@ func (m *memKeyLookup) LookupActivePublicKey(_ context.Context, realmID uuid.UUI
 	return entry.pub, entry.clientRefID, entry.thumbprint, nil
 }
 
-func (m *memKeyLookup) WithActivePublicKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, fn func(*ecdsa.PublicKey, uuid.UUID, []byte) error) error {
+func (m *memKeyLookup) AcceptWithActiveKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, verify func(*ecdsa.PublicKey, uuid.UUID) (oidcentity.ReplayItem, error)) (uuid.UUID, []byte, error) {
 	pub, ref, thumbprint, err := m.LookupActivePublicKey(ctx, realmID, clientID, purpose, kid)
 	if err != nil {
-		return err
+		return uuid.Nil(), nil, err
 	}
-	return fn(pub, ref, thumbprint)
+	item, err := verify(pub, ref)
+	if err != nil {
+		return uuid.Nil(), nil, err
+	}
+	if m.replay == nil {
+		return uuid.Nil(), nil, oidcentity.ErrPersistenceUnavailable
+	}
+	if err := m.replay.Consume(ctx, realmID, item); err != nil {
+		return uuid.Nil(), nil, err
+	}
+	return ref, thumbprint, nil
 }
 
 func (m *memKeyLookup) HasThumbprintInRealm(context.Context, uuid.UUID, []byte) (bool, error) {
@@ -147,7 +158,8 @@ func TestClientAssertionVerifierMatrix(t *testing.T) {
 	keys.add(realmID, "svc-1", clientRefID, cliententity.KeyPurposeClientAuth, "k1", &priv.PublicKey)
 	keys.add(realmID, "svc-1", clientRefID, cliententity.KeyPurposeHTTPSignature, "http-1", &otherPriv.PublicKey)
 	replay := &memReplayStore{}
-	v := httpsec.NewClientAssertionVerifier(keys, replay).WithClock(func() time.Time { return now })
+	keys.replay = replay
+	v := httpsec.NewClientAssertionVerifier(keys).WithClock(func() time.Time { return now })
 
 	baseHdr := func() map[string]any {
 		return map[string]any{"alg": "ES256", "typ": "client-authentication+jwt", "kid": "k1"}

@@ -35,7 +35,9 @@ type ClientPublicKeyRepository interface {
 	GetPublicKey(ctx context.Context, realmID, clientRefID, keyID uuid.UUID) (cliententity.ClientPublicKey, error)
 	RevokePublicKey(ctx context.Context, realmID, clientRefID, keyID uuid.UUID) (cliententity.ClientPublicKey, error)
 	LookupActivePublicKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string) (*ecdsa.PublicKey, uuid.UUID, []byte, error)
-	WithActivePublicKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, fn func(pub *ecdsa.PublicKey, clientRefID uuid.UUID, thumbprint []byte) error) error
+	// AcceptWithActiveKey verifies a request with an active key and consumes its replay identifier
+	// atomically on a single connection; verify must be pure computation (no I/O).
+	AcceptWithActiveKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, verify func(pub *ecdsa.PublicKey, clientRefID uuid.UUID) (oidcentity.ReplayItem, error)) (clientRefID uuid.UUID, thumbprint []byte, err error)
 	HasThumbprintInRealm(ctx context.Context, realmID uuid.UUID, thumbprint []byte) (bool, error)
 }
 

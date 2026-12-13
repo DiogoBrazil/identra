@@ -42,11 +42,32 @@ func (r *SecurityStoreRepository) Consume(ctx context.Context, realmID uuid.UUID
 	if len(items) == 0 {
 		return nil
 	}
+	err := database.WithinIndependentRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		return consumeReplayTx(ctx, tx, realmID, items...)
+	})
+	if err != nil {
+		if errors.Is(err, oidcentity.ErrReplayDetected) {
+			return oidcentity.ErrReplayDetected
+		}
+		return fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
+	}
+	return nil
+}
+
+// consumeReplayTx inserts single-use identifiers within tx and returns ErrReplayDetected when any
+// of them was already recorded. Callers own the transaction and its independence.
+func consumeReplayTx(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, items ...oidcentity.ReplayItem) error {
+	if len(items) == 0 {
+		return nil
+	}
 	purposes := make([]string, len(items))
 	scopeHashes := make([][]byte, len(items))
 	tokenHashes := make([][]byte, len(items))
 	expires := make([]time.Time, len(items))
 	for i, it := range items {
+		if it.Purpose == "" || it.ScopeKey == "" || it.TokenID == "" || it.ExpiresAt.IsZero() {
+			return errors.New("incomplete replay item")
+		}
 		purposes[i] = string(it.Purpose)
 		sh := sha256.Sum256([]byte(it.ScopeKey))
 		th := sha256.Sum256([]byte(it.TokenID))
@@ -55,50 +76,34 @@ func (r *SecurityStoreRepository) Consume(ctx context.Context, realmID uuid.UUID
 		expires[i] = it.ExpiresAt.UTC()
 	}
 
-	var inserted int
-	err := database.WithinIndependentRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		if len(items) == 1 {
-			var one int
-			err := tx.QueryRow(ctx, `
-				INSERT INTO replay_nonces (realm_id, purpose, scope_hash, token_hash, expires_at)
-				VALUES ($1, $2, $3, $4, $5)
-				ON CONFLICT DO NOTHING
-				RETURNING 1
-			`, realmID, purposes[0], scopeHashes[0], tokenHashes[0], expires[0]).Scan(&one)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return oidcentity.ErrReplayDetected
-			}
-			if err != nil {
-				return err
-			}
-			inserted = one
-			return nil
-		}
-
+	if len(items) == 1 {
+		var one int
 		err := tx.QueryRow(ctx, `
-			WITH ins AS (
-				INSERT INTO replay_nonces (realm_id, purpose, scope_hash, token_hash, expires_at)
-				SELECT $1, u.purpose, u.scope_hash, u.token_hash, u.expires_at
-				FROM UNNEST($2::text[], $3::bytea[], $4::bytea[], $5::timestamptz[])
-					AS u(purpose, scope_hash, token_hash, expires_at)
-				ON CONFLICT DO NOTHING
-				RETURNING 1
-			)
-			SELECT COUNT(*) FROM ins
-		`, realmID, purposes, scopeHashes, tokenHashes, expires).Scan(&inserted)
-		if err != nil {
-			return err
-		}
-		if inserted != len(items) {
+			INSERT INTO replay_nonces (realm_id, purpose, scope_hash, token_hash, expires_at)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT DO NOTHING
+			RETURNING 1
+		`, realmID, purposes[0], scopeHashes[0], tokenHashes[0], expires[0]).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return oidcentity.ErrReplayDetected
 		}
-		return nil
-	})
+		return err
+	}
+
+	var inserted int
+	err := tx.QueryRow(ctx, `
+		WITH ins AS (
+			INSERT INTO replay_nonces (realm_id, purpose, scope_hash, token_hash, expires_at)
+			SELECT $1, u.purpose, u.scope_hash, u.token_hash, u.expires_at
+			FROM UNNEST($2::text[], $3::bytea[], $4::bytea[], $5::timestamptz[])
+				AS u(purpose, scope_hash, token_hash, expires_at)
+			ON CONFLICT DO NOTHING
+			RETURNING 1
+		)
+		SELECT COUNT(*) FROM ins
+	`, realmID, purposes, scopeHashes, tokenHashes, expires).Scan(&inserted)
 	if err != nil {
-		if errors.Is(err, oidcentity.ErrReplayDetected) {
-			return oidcentity.ErrReplayDetected
-		}
-		return fmt.Errorf("%w: %v", oidcentity.ErrPersistenceUnavailable, err)
+		return err
 	}
 	if inserted != len(items) {
 		return oidcentity.ErrReplayDetected

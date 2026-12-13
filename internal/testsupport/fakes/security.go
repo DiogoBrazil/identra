@@ -101,12 +101,19 @@ func (s *MemorySecurityStore) LookupActivePublicKey(_ context.Context, realmID u
 	return e.pub, e.clientRefID, e.thumbprint, nil
 }
 
-func (s *MemorySecurityStore) WithActivePublicKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, fn func(*ecdsa.PublicKey, uuid.UUID, []byte) error) error {
+func (s *MemorySecurityStore) AcceptWithActiveKey(ctx context.Context, realmID uuid.UUID, clientID string, purpose cliententity.KeyPurpose, kid string, verify func(*ecdsa.PublicKey, uuid.UUID) (oidcentity.ReplayItem, error)) (uuid.UUID, []byte, error) {
 	pub, ref, thumbprint, err := s.LookupActivePublicKey(ctx, realmID, clientID, purpose, kid)
 	if err != nil {
-		return err
+		return uuid.Nil(), nil, err
 	}
-	return fn(pub, ref, thumbprint)
+	item, err := verify(pub, ref)
+	if err != nil {
+		return uuid.Nil(), nil, err
+	}
+	if err := s.Consume(ctx, realmID, item); err != nil {
+		return uuid.Nil(), nil, err
+	}
+	return ref, thumbprint, nil
 }
 
 func (s *MemorySecurityStore) HasThumbprintInRealm(_ context.Context, realmID uuid.UUID, thumbprint []byte) (bool, error) {
