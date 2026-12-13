@@ -14,7 +14,12 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
   - Claims configurable per realm (standard OIDC claims) and per client (custom claims and token destinations); sensitive attributes are never released
   - Refresh Token Rotation with atomic `SELECT ... FOR UPDATE` and reuse family revocation
   - Token Introspection (RFC 7662) and Revocation (RFC 7009)
-  - Service accounts: `client_credentials` grant for confidential clients with admin-granted permissions, used to call the per-realm management API (`/realms/{slug}/api/v1`, documented in [api/management-openapi.yaml](api/management-openapi.yaml)); see "Integrating an external API" in [docs/OPERATIONS.md](docs/OPERATIONS.md)
+  - No client secrets and no Bearer tokens ([ADR-0010](docs/adr/0010-perfil-de-seguranca-de-clients.md)):
+    - confidential clients use `private_key_jwt`;
+    - every access token is DPoP-bound (RFC 9449, with a server nonce on `/token`);
+    - management calls carry RFC 9421 HTTP Message Signatures;
+    - replay protection is persistent and shared by all instances.
+  - Service accounts: `client_credentials` grant for confidential clients with admin-granted permissions, used to call the per-realm management API (`/realms/{slug}/api/v1`, documented in [api/management-openapi.yaml](api/management-openapi.yaml)). See the [application integration guide](docs/INTEGRACAO-OIDC.md) and "Integrating an external API" in [docs/OPERATIONS.md](docs/OPERATIONS.md).
   - Per-session RP-Initiated Logout that revokes the session's tokens across clients, explicit "end all sessions", and SSRF-safe Back-Channel Logout
 - **Adaptive Identity & MFA**:
   - Dynamic per-realm user profiles validated with compiled JSON Schema Draft 2020-12 (`additionalProperties: false`), NFKC normalization, RE2 patterns, and atomic uniqueness enforcement
@@ -61,7 +66,15 @@ With `docker compose up`, a Mailpit container catches outgoing e-mail (e-mail ve
 
 ## Production Deployment
 
-Use [compose.prod.yml](compose.prod.yml) and [Dockerfile](Dockerfile) with Docker Secrets for database DSNs (`identra_migrator` for `migrate`, `identra_app` for `serve`) and the 32-byte `MASTER_KEY` (`MASTER_KEY_FILE=/run/secrets/identra_master_key`). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the Hexagonal Architecture reference, [docs/OPERATIONS.md](docs/OPERATIONS.md) for the complete operational runbook, and [SECURITY.md](SECURITY.md) for hardening guidelines.
+Use [compose.prod.yml](compose.prod.yml) and [Dockerfile](Dockerfile) with Docker Secrets for database DSNs (`identra_migrator` for `migrate`, `identra_app` for `serve`) and the 32-byte `MASTER_KEY` (`MASTER_KEY_FILE=/run/secrets/identra_master_key`).
+
+Identra runs behind a reverse proxy that follows the contract in [docs/OPERATIONS.md §10](docs/OPERATIONS.md#10-reverse-proxy-backend-tls-capacity-and-clocks) and [ADR-0011](docs/adr/0011-proxy-reverso-e-tls-do-backend.md):
+
+- `TRUSTED_PROXIES` is required.
+- Optional native TLS for the proxy → Identra hop: `TLS_CERT_FILE` and `TLS_KEY_FILE`.
+- The connection pool is sized with `pool_max_conns` in `DATABASE_URL`.
+
+[deploy/caddy/](deploy/caddy) is a tested example: Caddy with its local CA in front of two instances on verified HTTPS. Use `make topology-up`, `make topology-test`, `make topology-browser` and `make topology-down`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the Hexagonal Architecture reference, [docs/OPERATIONS.md](docs/OPERATIONS.md) for the complete operational runbook, and [SECURITY.md](SECURITY.md) for hardening guidelines.
 
 ## CLI Subcommands
 
@@ -69,7 +82,7 @@ Use [compose.prod.yml](compose.prod.yml) and [Dockerfile](Dockerfile) with Docke
 - `identra migrate` — Execute embedded Goose PostgreSQL migrations using `MIGRATOR_DATABASE_URL` (or `DATABASE_URL`)
 - `identra bootstrap-admin --email <email> [--password-file <path>]` — Create the first global administrator once when none exists
 - `identra rotate-master-key --old-key-file <path> --new-key-file <path>` — Re-encrypt envelope-encrypted signing keys and TOTP secrets under a new 32-byte Master Key
-- `identra healthcheck` — Probe `/healthz` for container readiness/liveness checks
+- `identra healthcheck` — Probe `/healthz` for container readiness/liveness checks (over HTTPS, trusting only the configured certificate, when `TLS_CERT_FILE` is set)
 
 ## Testing & Verification
 
@@ -89,6 +102,8 @@ go test -race -v ./tests/integration/...
 ```
 
 `make test`, `make test-e2e` and `make test-integration` run the same suites through `scripts/go-test.sh`: it prints each package result, the output of failed packages only, and a colored count of passed, failed and skipped tests and subtests at the end. It exits with the `go test` status.
+
+`TestPostgreSQL19ConcurrencyAbovePoolCapacity` runs 16 concurrent requests on a 2-connection pool, covering every client-authenticated and signed path. `IDENTRA_CAPACITY=1` enables `TestPostgreSQL19Capacity`, a sustained-load measurement (see [docs/OPERATIONS.md §10](docs/OPERATIONS.md#connection-pool-and-request-deadline)).
 
 `TestPostgreSQL19SingleAdministratorBootstrap` needs a disposable database with no administrator. Against a database where `serve` already created one, add `-skip TestPostgreSQL19SingleAdministratorBootstrap`. The suite creates throwaway realms and leaves them in the database.
 

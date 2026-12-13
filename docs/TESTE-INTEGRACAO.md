@@ -1,6 +1,6 @@
 # Teste de integração: Identra + api-to-test
 
-Este roteiro cobre o fluxo do usuário pela SPA, validação DPoP pela API Go e leitura M2M assinada no Identra. Não use os exemplos antigos de Basic/Bearer nem os requests Insomnia anteriores ao corte: eles não implementam os contratos atuais.
+Este roteiro cobre o fluxo do usuário pela SPA, validação DPoP pela API Go e leitura M2M assinada no Identra. Basic, Bearer e segredos de client não existem mais; a coleção Insomnia antiga foi removida do api-to-test. Para a topologia representativa de produção (Caddy + duas instâncias + TLS verificado), veja a seção 5.
 
 ## Pré-requisitos
 
@@ -70,10 +70,53 @@ Abra `https://localhost:5173`, conclua o login e teste **Criar usuário local** 
 | Administrador de realm sem delegação lista ou altera chaves | `403`, evento de auditoria |
 | Conta de serviço tenta gerenciar chaves | Negado pelo backend |
 
-As escritas de gestão devem usar fixtures isoladas e identidade M2M com apenas a permissão necessária. A suíte PostgreSQL `tests/integration/management_api_test.go` verifica assinatura, digest, idempotência e mutações. O adaptador Go tem uma operação de criação explicitamente limitada ao escopo `identra:users:write`, coberta por verificador independente de teste; falta executá-la contra a instância Identra real com credenciais de escrita isoladas.
+| Criação de usuário com e-mail já existente (`POST /api/v1/users` na gestão) | `409`; nada registrado na idempotência; nova tentativa com a mesma chave reexecuta |
+| Mesma requisição assinada reenviada (mesma ou outra instância) | `401` |
+
+As escritas de gestão devem usar fixtures isoladas e identidade M2M com apenas a permissão necessária. A suíte PostgreSQL `tests/integration/management_api_test.go` verifica assinatura, digest, idempotência, conflitos e mutações. A criação pelo client Go (`identra:users:write`, client separado) é executada contra a instância real na qualificação M2M (seção 5).
 
 ## 4. Limitações conhecidas do roteiro
 
-- A coleção Insomnia histórica usa Bearer e não é compatível com a política atual.
-- Este roteiro não substitui os testes com duas instâncias, proxy TLS, fuzzing, benchmarks e `govulncheck`.
-- A escrita pelo client Go foi testada contra o verificador de protocolo de teste, não contra a instância real; não conceda `identra:users:write` à conta permanente de leitura para contornar isso.
+- O roteiro local (seções 1–3) usa uma instância sem proxy. A seção 5 cobre duas instâncias, proxy TLS e réplica entre instâncias.
+- Fuzzing, `govulncheck` e medição de capacidade fazem parte da validação do repositório (`docs/audits/relatorio-correcoes-auditoria.md`), não deste roteiro.
+
+## 5. Topologia com proxy reverso e TLS (Caddy, duas instâncias)
+
+Pré-requisitos: Docker, Go (toolchain fixada) e, para o navegador, Node com `playwright-core` e um Chromium.
+
+```bash
+cd ~/DEV/identra
+make topology-up        # Caddy 2.11.4 (CA local) + identra-1/identra-2 (HTTPS verificado) + PostgreSQL 19
+make topology-test      # provisiona realm/clients/chaves/usuário pela API admin via Caddy e roda tests/topology
+                        # (TOPOLOGY_FAILOVER=1 também para uma instância e verifica o failover)
+
+# api-to-test na topologia
+(cd ../api-to-test && CGO_ENABLED=0 go build -trimpath -o ../identra/deploy/caddy/out/api ./cmd/api)
+(cd ../api-to-test/web && set -a && . ../../identra/deploy/caddy/out/portal.env && set +a && \
+  npx vite build --outDir ../../identra/deploy/caddy/out/portal --emptyOutDir)
+make topology-app
+
+# navegador real confiando apenas na CA do Caddy (NSS temporário, sem --ignore-certificate-errors)
+make topology-browser PLAYWRIGHT_CORE=/caminho/node_modules/playwright-core CHROMIUM=/caminho/chrome [WAIT_REFRESH=1]
+
+# qualificação M2M do api-to-test pelo proxy (leitura, escrita idempotente, réplica, carga)
+(cd ../api-to-test && CGO_ENABLED=0 go test -c -o /tmp/live.test ./internal/adapters/identra/)
+docker run --rm --network identra-topology_edge --env-file deploy/caddy/out/live.env \
+  -e SSL_CERT_FILE=$PWD/deploy/caddy/out/caddy-root.crt -v $PWD/deploy/caddy/out:$PWD/deploy/caddy/out:ro \
+  -v /tmp/live.test:/live.test:ro gcr.io/distroless/static-debian12:nonroot /live.test -test.v \
+  -test.run TestLiveManagementQualification   # + -e IDENTRA_LIVE_DURATION=10m -e IDENTRA_LIVE_RATE=12 para carga sustentada
+
+make topology-down      # remove containers e volumes (somente dados de teste)
+```
+
+| Verificação | Onde |
+|---|---|
+| TLS cliente → Caddy verificado só com a CA exportada; sem ela, falha | `tests/topology` (`tls_is_verified`), navegador (`ERR_CERT_AUTHORITY_INVALID`) |
+| TLS Caddy → Identra verificado (`tls_trust_pool`), backends sem porta publicada | `deploy/caddy/Caddyfile`, `compose.yml` |
+| Separação admin/público com `Host` reescrito pelo Caddy | `hosts_and_discovery` |
+| `client_credentials` com nonce, gestão assinada, idempotência, duplicidade `409` | `signed_management_requests` |
+| Réplica idêntica recusada em qualquer instância | `replay_across_instances_is_rejected`, qualificação M2M |
+| `X-Forwarded-*` forjado pelo cliente sem efeito | `client_forwarding_headers_are_ignored` |
+| `//`, `%2F`, `%2e%2e`, `\`, `/./` → `400` | `ambiguous_paths_are_rejected` |
+| Queda de uma instância sem reenvio de POST | `failover_without_resending` |
+| Login, consentimento, code + DPoP + nonce, API com DPoP, refresh, logout | `tests/topology/browser-flow.cjs` |

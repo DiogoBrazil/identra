@@ -32,7 +32,12 @@ info:
     Unexpected bodies are rejected. POST /users and POST /clients also require a covered
     Idempotency-Key. Reusing that key with identical content returns the stored response without
     repeating the effect; different content returns 409 idempotency_conflict. A retry always uses
-    fresh DPoP and HTTP signature identifiers. If-Match is covered whenever supplied.
+    fresh DPoP and HTTP signature identifiers. If-Match is covered whenever supplied. A creation
+    refused because its data conflicts with existing data (an e-mail already in use answers 409; a
+    client_id already in use answers 412 client_conflict) is not recorded, so a later request with
+    the same key runs again. Other client errors, such as 403, are recorded and replayed. Server
+    errors (5xx) are never recorded. Every request has a 20-second deadline; past it, or when
+    persistence is unavailable, the answer is 503 and nothing is recorded.
 
     On every call the client, service account, keys and permission are checked again. A disabled
     client, revoked key or withdrawn permission is refused at once. Service accounts cannot manage
@@ -210,6 +215,7 @@ paths:
         Requires identra:clients:write and a signed Idempotency-Key. Same body as the Admin API
         (CreateClientRequest), except that settings.service_account is refused (403). No client
         secret is generated or returned; register public keys through the Admin API instead.
+        A client_id already in use answers 412 client_conflict.
       parameters:
         - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/SignatureInput"
@@ -226,6 +232,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Problem" }
         "412": { $ref: "#/components/responses/Problem" }
   /clients/{client_id}:
     parameters:

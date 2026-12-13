@@ -120,7 +120,7 @@ Every realm with an e-mail attribute (realm settings → *E-mail e recuperação
 
 ### Integrating an external API
 
-A resource server (an API that receives the user's access token) needs no secret to validate tokens. It needs one only to call Identra itself. See [ADR-0009](adr/0009-contas-de-servico-e-api-de-gerenciamento.md) and [api/management-openapi.yaml](../api/management-openapi.yaml).
+A resource server (an API that receives the user's access token) needs no secret to validate tokens. To call Identra itself, it needs registered key pairs, not a secret. See the [application integration guide](INTEGRACAO-OIDC.md), [ADR-0010](adr/0010-perfil-de-seguranca-de-clients.md), [ADR-0009](adr/0009-contas-de-servico-e-api-de-gerenciamento.md) and [api/management-openapi.yaml](../api/management-openapi.yaml).
 
 1. **Validate user tokens locally.**
    - Read `jwks_uri` from the realm discovery document and cache the keys. Refetch them, rate-limited, on an unknown `kid`.
@@ -201,3 +201,118 @@ Migration `00013` creates the supporting indexes with plain `CREATE INDEX`, whic
 
 - Back up the PostgreSQL volume (`pgdata`) with `pg_dump` or physical WAL snapshots (`pg_basebackup`).
 - Store `MASTER_KEY` in an external KMS/vault separately from database backups; database dumps alone cannot decrypt `signing_keys`, TOTP secrets, or encrypted `notification_outbox` payloads without the matching `MASTER_KEY`.
+
+## 10. Reverse Proxy, Backend TLS, Capacity and Clocks
+
+Identra is designed to run behind a reverse proxy, with one or more instances sharing PostgreSQL. DPoP proofs and HTTP Message Signatures bind requests to the **public** target, so the proxy is part of the security contract (ADR-0011). Identra depends on no specific proxy. `deploy/caddy/` is the configuration tested end to end.
+
+### Proxy contract
+
+The proxy must:
+
+1. **Terminate client TLS** for `PUBLIC_BASE_URL` and `ADMIN_BASE_URL`, both `https`, on distinct hosts.
+2. **Preserve the request as sent**:
+   - method;
+   - path, byte for byte (escapes, no normalization, no prefix stripping or rewriting);
+   - raw query, with repeated and empty parameters kept;
+   - body bytes, with no request decompression or re-encoding;
+   - `Authorization`, `DPoP`, `Signature`, `Signature-Input`, `Content-Type`, `Content-Digest` and `Idempotency-Key`.
+
+   The proxy may rewrite `Host` for the upstream only if it sends the public authority in `X-Forwarded-Host`.
+3. **Own the forwarding headers.**
+   - Set `X-Forwarded-Host` and `X-Forwarded-Proto` itself, as single values, discarding whatever the client sent. Identra refuses multiple or comma-chained values for these two, and any forwarding header from an untrusted peer.
+   - `X-Forwarded-For` may be a chain: Identra reads it from the right, skipping `TRUSTED_PROXIES`.
+4. **Never retry after the round trip.** A copy of a request that reached a backend is refused as a replay, and the first attempt may already have taken effect. Retry only connection failures (dial errors), within a short budget.
+5. **Protect the hop to the backends:**
+   - verified TLS to Identra's native listener (below) or an equivalent private, authenticated network;
+   - backends never reachable except through the proxy.
+6. **Health-check** `GET /healthz` (liveness) or `GET /readyz` (database).
+
+Set `TRUSTED_PROXIES` to exactly the proxy addresses (CIDRs). It is required in `compose.prod.yml`. Identra honours `X-Forwarded-*` only from those peers, for the verified public target, for the admin/public host split and for rate limiting by client IP.
+
+Identra answers `400` to ambiguous targets instead of normalizing them:
+
+- separators encoded as `%2F` or `%5C`;
+- encoded dots (`%2e`);
+- backslashes;
+- empty, `.` or `..` segments, such as `//` or `/./`.
+
+### Native TLS on the backend listener
+
+```dotenv
+TLS_CERT_FILE=/run/secrets/identra_tls_cert   # PEM, leaf first (chain optional)
+TLS_KEY_FILE=/run/secrets/identra_tls_key     # PEM private key
+```
+
+- **Pairing.** Set both or neither.
+- **Start-up checks.** The certificate must be readable, match the key and be unexpired. Identra refuses to start otherwise.
+- **Protocol.** TLS 1.2 is the minimum. HTTP/2 is negotiated by ALPN.
+- **Certificate names.** The certificate must name the host the proxy dials, for example `identra-1`. The proxy verifies it against the CA that issued it: never disable verification.
+- **Healthcheck.** With TLS on, `identra healthcheck` (the container healthcheck) uses HTTPS. It trusts only the configured certificate and connects by its first DNS name.
+- **Rotation.** Replace the files and restart the instances one at a time.
+- **Without TLS.** In production, Identra logs a warning. Use this only where the private network itself is authenticated.
+
+### Tested example: Caddy (`deploy/caddy/`)
+
+`make topology-up` starts:
+
+- `caddy:2.11.4`, pinned by digest, with its local CA for `sso.identra.test` and `admin.identra.test`;
+- two Identra instances with HTTPS backends (`gen-backend-certs.sh`) on an internal network;
+- PostgreSQL 19 on another internal network.
+
+Only Caddy publishes a port. The relevant Caddyfile settings:
+
+| Setting | Why |
+|---|---|
+| `tls_trust_pool file /etc/caddy/certs/backend-ca.pem` | Verifies the backend certificate against the backend CA. SNI and the verified name default to the upstream host. |
+| Automatic `Host` rewrite (Caddy ≥ 2.11 with HTTPS upstreams) and the `X-Forwarded-*` Caddy sets itself | Identra reads the public authority from `X-Forwarded-Host`. Caddy ignores client-supplied forwarding headers unless `trusted_proxies` is set; leave it unset at the edge. |
+| ``lb_retry_match expression `false` `` | No retry after the round trip, even for `GET`. |
+| `lb_try_duration 10s`, `dial_timeout 2s`, `fail_duration 30s` | Connection failures move to another instance quickly. |
+| `health_uri /healthz` | Active health checks. |
+
+`make topology-test` runs `tests/topology` through Caddy with only the exported Caddy root trusted. It covers:
+
+- TLS refused without that root;
+- host split;
+- `client_credentials` with the DPoP nonce;
+- signed reads and idempotent writes;
+- replay across both instances refused;
+- forged forwarding headers ignored;
+- ambiguous paths refused;
+- concurrency;
+- failover, with `TOPOLOGY_FAILOVER=1`.
+
+`make topology-browser` drives Chromium with an NSS database trusting only that root. It covers:
+
+- login and consent;
+- authorization code with DPoP and the nonce;
+- API calls;
+- automatic refresh, with `WAIT_REFRESH=1`;
+- logout.
+
+The topology does not prove anything about your corporate CA, managed load balancers, network isolation, clock synchronization or PostgreSQL high availability.
+
+### Other proxies: nginx
+
+These points come from the nginx documentation; this configuration was not tested here.
+
+- **Path.** Use `proxy_pass https://upstream_group;` without a URI part, so the request URI passes unchanged. A URI part, or rewrites, alter `@path`.
+- **Forwarding headers.**
+  - The default `proxy_set_header Host $proxy_host` sends the upstream name, so also set `proxy_set_header X-Forwarded-Host $host` (with the port if it is not the default) and `proxy_set_header X-Forwarded-Proto https`.
+  - For `X-Forwarded-For`, either `$remote_addr` or `$proxy_add_x_forwarded_for` works. Identra reads it from the right, skipping addresses in `TRUSTED_PROXIES`, so a value the client prepended is never taken as its address.
+- **Retries.** The default `proxy_next_upstream error timeout` also resends a `GET` after it was passed to a backend; only `POST` and `PATCH` are spared, unless `non_idempotent` is set. The resent signed `GET` or UserInfo call would be refused as a replay. Prefer `proxy_next_upstream off` and rely on health checks, or accept that such a retry fails with `401`.
+- **Backend TLS.**
+  - `proxy_ssl_verify` is **off** by default: set `proxy_ssl_verify on` and `proxy_ssl_trusted_certificate` to the backend CA.
+  - Set `proxy_ssl_server_name on` for SNI.
+  - Verification uses `proxy_ssl_name`, by default the `proxy_pass` host, which is the upstream group name. Backends in one group therefore need certificates carrying that common name, or a `proxy_ssl_name` they all share.
+
+### Connection pool and request deadline
+
+- **Pool size.** Each instance opens up to `pool_max_conns` connections. Set it in `DATABASE_URL` (`...?pool_max_conns=24`); the pgx default is `max(4, CPUs)`. Size it for the concurrency each instance should serve in parallel, and keep `max_connections` in PostgreSQL above the sum over all instances plus the migrator and maintenance.
+- **One connection per request.** Security-critical paths (client assertion and HTTP signature acceptance, idempotent creations) use a single pooled connection per request. Concurrency above the pool size queues instead of deadlocking.
+- **Deadline.** Every request runs under a 20 s deadline, including the wait for a pooled connection. Past it, the request fails with `503` (fail-closed) instead of waiting indefinitely.
+- **Capacity measurement.** `IDENTRA_CAPACITY=1 go test -run TestPostgreSQL19Capacity ./tests/integration/` measures throughput, latency and pool waits for pool sizes and worker counts you choose. See `docs/audits/relatorio-correcoes-auditoria.md` for the reference numbers.
+
+### Clocks
+
+Client assertions, DPoP proofs and HTTP signatures tolerate 5 s of clock skew and live at most 60 s. Keep clients, proxies, Identra instances and PostgreSQL synchronized (NTP or chrony), and alert on skew above 1 s. A client whose clock runs ahead or behind by more than 5 s is refused with `invalid_client`, `invalid_dpop_proof` or `401`.

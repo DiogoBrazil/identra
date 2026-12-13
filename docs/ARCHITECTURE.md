@@ -83,6 +83,11 @@ Os casos de uso coordenam atomicidade (por exemplo, criação de usuário + regi
 - Nos casos de uso, `txaudit.InRealm(ctx, tx, realmID, fn)` e `txaudit.Record(ctx, audit, ev)` encapsulam esse padrão e aceitam `TxManager` e `AuditUseCase` nulos (executam `fn` direto e não gravam auditoria).
 - No `/token`, `reqmemo.With(ctx)` faz o client, o titular das claims e a chave de assinatura serem lidos uma única vez por requisição. Só resultados bem-sucedidos são memorizados, e apenas enquanto a requisição dura.
 - Em testes unitários, `fakes.TxManager` executa `fn(ctx)` diretamente em memória, permitindo testar 100% dos casos de uso sem banco de dados.
+- **Regra de uma conexão por requisição.** Um caminho de requisição nunca pede uma segunda conexão ao pool enquanto segura outra.
+  - Leituras de tabelas sem RLS feitas dentro de uma transação vinculada (por exemplo, `realms`) usam `database.Reader(ctx, pool)`, que reaproveita a transação do `ctx`.
+  - A aceitação de credenciais de client usa `ClientKeyLookup.AcceptWithActiveKey`, que bloqueia a chave, verifica e consome o replay numa única transação (ADR-0010).
+  - `WithinIndependentRealmTx` abre sempre uma transação nova. Ela só deve ser usada quando nenhuma outra conexão está presa na mesma goroutine.
+  - `TestPostgreSQL19ConcurrencyAbovePoolCapacity` (pool de 2 conexões, 16 requisições concorrentes) protege essa regra.
 
 ---
 

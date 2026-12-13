@@ -4,10 +4,35 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- Client security profile (ADR-0010), replacing client secrets, `client_secret_basic` and Bearer:
+  - `private_key_jwt` client authentication;
+  - DPoP-bound tokens with a server nonce on `/token`;
+  - RFC 9421 HTTP Message Signatures on the management API;
+  - persistent anti-replay;
+  - idempotent creations;
+  - custody of client keys with explicit delegation.
+- Fixes from the independent audit (`docs/audits/relatorio-correcoes-auditoria.md`):
+  - **Pool deadlock (high).** A request authenticating with a client assertion or HTTP signature held one pooled connection (key lookup under `FOR SHARE`) while waiting for a second one (replay consumption). Concurrency at or above the pool size stalled every such request. Lookup, verification and replay consumption now share one transaction and one connection (`ClientKeyLookup.AcceptWithActiveKey`). Idempotent management creations also read the realm through their own transaction.
+  - **Request deadline.** Every request has a 20 s deadline (`router.RequestDeadline`).
+  - **Duplicate creation (medium).** `POST /api/v1/users` with an existing unique attribute answered `503` instead of `409`. When PostgreSQL aborts the idempotent transaction with a client error, Identra now returns that error unrecorded.
+  - **Proxy routing.** Admin/public host routing honours `X-Forwarded-Host` only from `TRUSTED_PROXIES`, as signature verification already did. Previously a proxy that rewrites `Host` (Caddy ≥ 2.11 with HTTPS upstreams) broke the split.
+  - **Non-canonical paths.** Paths such as `//`, `/./` or `/../` are refused with `400` instead of being redirected.
+- `TRUSTED_PROXIES` is required in `compose.prod.yml`.
+
 ### Added
+- Optional native TLS for the proxy → Identra hop (`TLS_CERT_FILE`, `TLS_KEY_FILE`; TLS ≥ 1.2; validated at start-up). With TLS on, the container healthcheck uses HTTPS and trusts only the configured certificate (ADR-0011).
+- `deploy/caddy/`: tested production-like topology with Caddy 2.11.4 (local CA), two Identra instances on verified HTTPS, shared PostgreSQL and private networks. Make targets `topology-up`, `topology-test`, `topology-browser`, `topology-app` and `topology-down`.
+- Permanent tests:
+  - `TestPostgreSQL19ConcurrencyAbovePoolCapacity`;
+  - duplicate creation and idempotency cases in the management API test;
+  - router deadline and host split;
+  - TLS configuration and healthcheck;
+  - `tests/topology` (through the proxy);
+  - opt-in `TestPostgreSQL19Capacity`.
 - Service accounts and the realm management API (ADR-0009):
   - Confidential clients can get `settings.service_account` with permissions `identra:users:read|write`, `identra:clients:read|write` and `identra:realm:read|write`, configured in the Admin Console. Such a client needs no redirect URI.
-  - `client_credentials` grant (`client_secret_basic`) on `/realms/{slug}/token`. It issues a JWT `typ at+jwt` addressed only to `{issuer}/api/v1`, and is advertised in discovery.
+  - `client_credentials` grant on `/realms/{slug}/token` (originally `client_secret_basic`; now `private_key_jwt` with DPoP, see ADR-0010). It issues a JWT `typ at+jwt` addressed only to `{issuer}/api/v1`, and is advertised in discovery.
   - `/realms/{slug}/api/v1/{users,clients,realm}` (`api/management-openapi.yaml`):
     - permissions are checked live on every call;
     - sensitive attributes are masked;

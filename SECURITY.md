@@ -34,7 +34,13 @@ We aim to acknowledge reports within 48 hours and provide an initial remediation
   - Changing or disabling a TOTP factor requires the current password and a current code of the active factor (or, for realm users, a recovery code); a new factor stays pending while the active one keeps working.
   - Administrator sessions opened before TOTP was enabled stop working; realm user sessions without the factor are revoked when it is activated. The sign-in MFA challenge is bound to the password credential, so a password change or reset voids it, and a first-enrollment challenge is refused once a factor is active.
   - Logout without `id_token_hint` requires a same-origin confirmation carrying the page's anti-forgery token, so a cross-site link or form cannot end the SSO session. Administrator sign-in accepts only same-site `application/json` requests (login CSRF).
-  - Service accounts (`client_credentials`, ADR-0009) exist only on confidential clients with JWT access tokens, authenticate with `client_secret_basic`, and receive tokens addressed only to their realm's management API (`aud = {issuer}/api/v1`). Every management call re-checks the client is active, still a service account and still granted the permission, so withdrawing access is immediate. A service account acts only on its own realm, cannot create or change service accounts nor change itself, and sees sensitive attributes masked; the `identra:` scope prefix is reserved so user tokens never carry management permissions.
+  - No client secrets, `client_secret_basic` or Bearer tokens (ADR-0010):
+    - Confidential clients authenticate with `private_key_jwt` (P-256 keys registered per purpose, `typ client-authentication+jwt`, `aud` = realm issuer, single-use `jti`).
+    - Every access token is DPoP-bound (`cnf.jkt`, `token_type=DPoP`), with a server nonce challenge on `/token`.
+    - Management calls also carry an RFC 9421 HTTP Message Signature covering target, query, authorization, proof and body digest.
+    - Each verifier has its own replay namespace. Acceptance is fail-closed: any persistence error refuses the request.
+    - Key lookup, signature verification and replay consumption run in one transaction on one pooled connection, so concurrency above the pool size cannot deadlock. Every request has a 20 s deadline.
+  - Service accounts (`client_credentials`, ADR-0009) exist only on confidential clients with JWT access tokens and receive DPoP tokens addressed only to their realm's management API (`aud = {issuer}/api/v1`). Creations require an `Idempotency-Key` covered by the signature. Every management call re-checks the client is active, still a service account and still granted the permission, so withdrawing access is immediate. A service account acts only on its own realm, cannot create or change service accounts nor change itself, and sees sensitive attributes masked; the `identra:` scope prefix is reserved so user tokens never carry management permissions.
   - Only global administrators change a realm's status. A refresh grant never carries a scope withdrawn from the client's `allowed_scopes`.
   - CORS on protocol endpoints admits only the `allowed_origins` of the realm's active clients and never credentials; discovery and JWKS stay public.
   - Anti-SSRF outbound HTTP dialer & host validator blocking loopback, RFC 1918/ULA private ranges, CGNAT, link-local/cloud metadata (`169.254.169.254`), multicast, reserved and benchmarking ranges, NAT64 prefixes, zoned IPv6 addresses, and redirects on Back-Channel Logout and SMTP delivery. Logout tokens carry `typ: logout+jwt` and expire after 2 minutes.
@@ -46,5 +52,13 @@ We aim to acknowledge reports within 48 hours and provide an initial remediation
 2. Mount `MASTER_KEY_FILE`, `DATABASE_URL_FILE`, `MIGRATOR_DATABASE_URL_FILE` and `SMTP_PASSWORD_FILE` via secrets files rather than plain environment variables. Production refuses `SMTP_TLS=none` and `SMTP_ALLOW_PRIVATE_HOST`.
 3. Ensure `identra_app` and `identra_migrator` use distinct database credentials and `identra_app` never receives superuser or `BYPASSRLS`.
 4. Bind `METRICS_ADDR` (if enabled) strictly to an internal interface or loopback address (`127.0.0.1:9090`) behind your monitoring network, never publicly.
-5. Grant service accounts only the permissions they need (prefer `*:read`), keep their secrets in files or a vault, and rotate them with a grace period; disable the client to cut access at once.
-6. Configure `TRUSTED_PROXIES` accurately to match your reverse proxy CIDRs so client IP rate limiting cannot be spoofed.
+5. Grant service accounts only the permissions they need (prefer `*:read`). Keep their private keys (`client_auth`, `http_signature`) in files or a vault, distinct from each other and from DPoP keys. Rotate them by registering the new public key before revoking the old one; disable the client to cut access at once.
+6. Put Identra behind a reverse proxy that follows the contract in `docs/OPERATIONS.md` §10 and ADR-0011:
+   - it preserves method, path, escapes, query, body and signed headers;
+   - it sets `X-Forwarded-Host`/`-Proto`/`-For` itself, ignoring client values;
+   - it never retries a request after it reached a backend.
+
+   Set `TRUSTED_PROXIES` to exactly the proxy addresses: this protects the rate limiting and the verified public target.
+7. Protect the proxy → Identra hop. Enable native TLS (`TLS_CERT_FILE`/`TLS_KEY_FILE`) and have the proxy verify the backend certificate, or use an equivalent private, authenticated network. Never expose the backends directly.
+8. Keep clocks synchronized (NTP; skew under 5 s between clients, proxies and instances): assertions, DPoP proofs and signatures allow 5 s of skew.
+9. Size the pool with `pool_max_conns` in `DATABASE_URL` (default `max(4, CPUs)`) for the expected concurrency per instance. The PostgreSQL `max_connections` limit must cover all instances.
