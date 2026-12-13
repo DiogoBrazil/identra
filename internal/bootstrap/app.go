@@ -315,10 +315,17 @@ func RunServe() error {
 	})
 
 	srv := httpserver.NewServer(cfg.HTTPAddr, router)
+	listen := srv.ListenAndServe
+	if cfg.TLSCertificate != nil {
+		httpserver.EnableTLS(srv, *cfg.TLSCertificate)
+		listen = func() error { return srv.ListenAndServeTLS("", "") }
+	} else if cfg.Env == config.EnvProduction {
+		logger.Warn("HTTP listener without TLS: keep the reverse proxy to Identra hop on a private, isolated network or set TLS_CERT_FILE and TLS_KEY_FILE")
+	}
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("identra server starting", "addr", cfg.HTTPAddr, "env", cfg.Env)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Info("identra server starting", "addr", cfg.HTTPAddr, "env", cfg.Env, "tls", cfg.TLSCertificate != nil)
+		if err := listen(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)

@@ -2,10 +2,14 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -154,7 +158,8 @@ func RunRotateMasterKey(args []string) error {
 	return nil
 }
 
-// RunHealthcheck probes the local /healthz endpoint.
+// RunHealthcheck probes the local /healthz endpoint. With TLS_CERT_FILE set it uses HTTPS and
+// trusts only the configured certificate, verified for the first name it was issued to.
 func RunHealthcheck() error {
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {
@@ -163,8 +168,11 @@ func RunHealthcheck() error {
 	if strings.HasPrefix(addr, ":") {
 		addr = "127.0.0.1" + addr
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://" + addr + "/healthz")
+	client, scheme, err := healthcheckClient(strings.TrimSpace(os.Getenv("TLS_CERT_FILE")), addr)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Get(scheme + "://" + addr + "/healthz")
 	if err != nil {
 		return err
 	}
@@ -173,6 +181,45 @@ func RunHealthcheck() error {
 		return fmt.Errorf("unexpected healthz status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func healthcheckClient(certFile, addr string) (*http.Client, string, error) {
+	client := &http.Client{Timeout: 3 * time.Second}
+	if certFile == "" {
+		return client, "http", nil
+	}
+	pemBytes, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, "", fmt.Errorf("read TLS_CERT_FILE: %w", err)
+	}
+	block, _ := pem.Decode(pemBytes)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, "", errors.New("TLS_CERT_FILE holds no certificate")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, "", fmt.Errorf("parse TLS_CERT_FILE: %w", err)
+	}
+	serverName := ""
+	switch {
+	case len(leaf.DNSNames) > 0:
+		serverName = leaf.DNSNames[0]
+	case len(leaf.IPAddresses) > 0:
+		serverName = leaf.IPAddresses[0].String()
+	default:
+		return nil, "", errors.New("TLS certificate has no DNS or IP subject alternative name")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	// Dial the local listener but verify the chain and name exactly as for its configured identity.
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	client.Transport = &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, addr)
+		},
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: serverName},
+	}
+	return client, "https", nil
 }
 
 // GlobalAdminBootstrapper is the minimal subset of AdminUseCase used by startup seeding.

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Environment names recognized by Identra.
@@ -36,6 +38,10 @@ type Config struct {
 	LogFormat           string
 	LogLevel            string
 	SMTP                SMTPConfig
+	// TLSCertificate, when set from TLS_CERT_FILE and TLS_KEY_FILE, makes the HTTP listener serve
+	// TLS so the reverse proxy reaches Identra over HTTPS with certificate verification.
+	TLSCertificate *tls.Certificate
+	TLSCertFile    string
 }
 
 // SMTPConfig configures outbound e-mail (password reset). Delivery is disabled when Host is empty.
@@ -166,6 +172,15 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		}
 	}
 
+	tlsCertFile, tlsKeyFile := envTrim("TLS_CERT_FILE"), envTrim("TLS_KEY_FILE")
+	var tlsCert *tls.Certificate
+	if tlsCertFile != "" || tlsKeyFile != "" {
+		tlsCert, err = loadTLSCertificate(readFile, tlsCertFile, tlsKeyFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var masterKey []byte
 	if masterKeyRaw != "" {
 		masterKey, err = DecodeMasterKey(masterKeyRaw)
@@ -188,6 +203,8 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		LogFormat:           logFormat,
 		LogLevel:            logLevel,
 		SMTP:                smtpCfg,
+		TLSCertificate:      tlsCert,
+		TLSCertFile:         tlsCertFile,
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -279,6 +296,29 @@ func (c *Config) Validate() error {
 	}
 
 	return nil
+}
+
+// loadTLSCertificate reads and validates the listener certificate chain and private key.
+func loadTLSCertificate(readFile func(string) ([]byte, error), certFile, keyFile string) (*tls.Certificate, error) {
+	if certFile == "" || keyFile == "" {
+		return nil, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be set together")
+	}
+	certPEM, err := readFile(certFile)
+	if err != nil {
+		return nil, fmt.Errorf("read TLS_CERT_FILE: %w", err)
+	}
+	keyPEM, err := readFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("read TLS_KEY_FILE: %w", err)
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("invalid TLS certificate or key: %w", err)
+	}
+	if cert.Leaf == nil || time.Now().After(cert.Leaf.NotAfter) {
+		return nil, errors.New("TLS certificate is expired")
+	}
+	return &cert, nil
 }
 
 // DecodeMasterKey parses a >= 32-byte Master Key from base64 or hex encoding.
