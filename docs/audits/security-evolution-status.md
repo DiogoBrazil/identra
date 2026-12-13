@@ -2,6 +2,8 @@
 
 Este documento registra o progresso, as decisões técnicas, os arquivos alterados, os testes executados e as pendências da implementação definida em [plano-evolucao-seguranca-identra.md](../../plano-evolucao-seguranca-identra.md).
 
+> **Atualização de 2026-12-13 (correções da auditoria independente).** Os números de capacidade das linhas 47–50 abaixo estão **invalidados**. A "saturação entre 44 e 45 workers" era o deadlock do pool PostgreSQL: a busca da chave segurava uma conexão enquanto o replay pedia outra. Não era limite de capacidade. O defeito foi corrigido (ADR-0010 §6). A nova medição, com o teste opt-in `TestPostgreSQL19Capacity`, a topologia Caddy com duas instâncias e carga sustentada, está em [relatorio-correcoes-auditoria.md](relatorio-correcoes-auditoria.md).
+
 ## Progresso das Fases
 
 | Fase | Estado | Resumo |
@@ -12,7 +14,7 @@ Este documento registra o progresso, as decisões técnicas, os arquivos alterad
 | 3. DPoP no AS e nos três RS | Concluída e integrada | Chrome isolado realizou login e refresh; UserInfo aceitou proofs DPoP com access token JWT e opaco. A SPA acessou a API Go por DPoP com ambos os formatos, incluindo introspecção autenticada do token opaco. |
 | 4. HTTP Signatures e M2M | Concluída e integrada | Leitura e escrita reais passaram com clients e chaves distintos; a repetição idempotente não duplicou a fixture, e o client write-only foi recusado na leitura. Chamadas assinadas passaram através de TLS proxy para Identra/PostgreSQL reais. |
 | 5. Corte integrado | Concluída no ambiente descartável | Discovery, CORS, OpenAPI, GUI, exemplos e runbooks estão alinhados; a execução no navegador/API comprovou os fluxos sem downgrade. O `api-to-test` inclui um teste live opt-in documentado para repetir a qualificação em outro realm descartável. |
-| 6. Qualificação operacional | Parcial; não liberar como capacidade de produção | Duas instâncias Identra compartilharam PostgreSQL 19 atrás de TLS proxy; replay da mesma requisição foi aceito uma vez e rejeitado na outra. A rampa local passou com 44 workers e teve timeouts a partir de 45, com recuperação após os picos. Ainda faltam proxy/CA de implantação real, carga sustentada com baseline e métricas operacionais completas. |
+| 6. Qualificação operacional | Concluída em 2026-12-13, com liberação controlada | A qualificação original (linhas abaixo) foi invalidada pelo deadlock do pool (P1 da auditoria independente). Refeita após as correções: topologia Caddy 2.11.4 com duas instâncias e TLS verificado nos dois saltos; replay entre instâncias recusado; failover; navegador real; capacidade em processo (1,82 milhão de requisições, 0 falhas); carga sustentada de 12 min na topologia (0 falhas, p99 15,3 ms). Pendentes de infraestrutura real: proxy e CA da implantação, NTP, HA do PostgreSQL. Ver [relatorio-correcoes-auditoria.md](relatorio-correcoes-auditoria.md). |
 
 ## Baseline Inicial
 

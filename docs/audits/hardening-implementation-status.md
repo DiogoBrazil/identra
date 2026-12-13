@@ -1,5 +1,7 @@
 # Identra — Progresso do hardening
 
+> **Registro histórico.** Este acompanhamento descreve o hardening a partir do commit `8552aaf` e não reflete o estado atual. O perfil vigente está no [ADR-0010](../adr/0010-perfil-de-seguranca-de-clients.md) e no [ADR-0011](../adr/0011-proxy-reverso-e-tls-do-backend.md); as últimas correções e evidências estão em [relatorio-correcoes-auditoria.md](relatorio-correcoes-auditoria.md).
+
 Base de comparação é o commit `8552aaf`. O [relatório de auditoria](technical-security-audit.md) permanece como referência dos achados. A implementação está em andamento e ainda tem bloqueadores de produção.
 
 | Achado | Alteração nesta etapa | Evidência ou trabalho restante |

@@ -1,5 +1,7 @@
 # Auditoria técnica independente do Identra
 
+> **Baseline histórico.** Esta auditoria descreve o commit `8552aaf` (6 de dezembro de 2026); seus links para o código apontam para a estrutura de diretórios daquele commit, anterior à arquitetura hexagonal atual. O perfil vigente está no [ADR-0010](../adr/0010-perfil-de-seguranca-de-clients.md) e no [ADR-0011](../adr/0011-proxy-reverso-e-tls-do-backend.md); a auditoria mais recente e suas correções estão em [auditoria-independente-evolucao-seguranca.md](auditoria-independente-evolucao-seguranca.md) e [relatorio-correcoes-auditoria.md](relatorio-correcoes-auditoria.md).
+
 **Base auditada** · `development`, commit `8552aaf`, 6 de dezembro de 2026.  
 **Prontidão** · **MVP EXPERIMENTAL**.
 
