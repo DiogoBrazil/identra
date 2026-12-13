@@ -47,7 +47,6 @@ var (
 	ErrInvalidClientConfig = errors.New("invalid client configuration")
 	ErrReservedClaim       = errors.New("target claim is reserved by OIDC/JWT specifications")
 	ErrInvalidRedirectURI  = errors.New("invalid redirect_uri")
-	ErrInvalidClientSecret = errors.New("invalid client credentials")
 )
 
 // Token destinations a claim mapping can target.
@@ -183,9 +182,6 @@ func (s Settings) ValidateServiceAccount(clientType ClientType) error {
 	}
 	return nil
 }
-
-// MaxSecretGracePeriod bounds how long a rotated client secret stays valid.
-const MaxSecretGracePeriod = 7 * 24 * time.Hour
 
 // DefaultSettings returns Secure-by-Default token TTLs (5m access/ID, 7d refresh).
 func DefaultSettings() Settings {
@@ -335,18 +331,6 @@ func (c Client) ServiceAccountPermissions() []string {
 		return nil
 	}
 	return c.Settings.GrantedPermissions()
-}
-
-// ClientSecret represents a hashed secret belonging to a confidential client.
-type ClientSecret struct {
-	ID          uuid.UUID
-	RealmID     uuid.UUID
-	ClientRefID uuid.UUID
-	SecretHash  string
-	Description string
-	ExpiresAt   *time.Time
-	RevokedAt   *time.Time
-	CreatedAt   time.Time
 }
 
 // ValidateClientID verifies client_id format.
