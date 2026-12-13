@@ -33,9 +33,9 @@ func corsOptions(repo RealmRepository) *cors.Options {
 	cache := &originCache{entries: make(map[string]originCacheEntry)}
 	return &cors.Options{
 		AllowCredentials: false,
-		AllowedHeaders:   []string{"Origin", "Accept", "Accept-Language", "Authorization", "Content-Type", "X-Requested-With"},
+		AllowedHeaders:   []string{"Origin", "Accept", "Accept-Language", "Authorization", "Content-Type", "DPoP", "X-Requested-With"},
 		AllowedMethods:   []string{http.MethodGet, http.MethodHead, http.MethodPost},
-		ExposedHeaders:   []string{"Location", "Content-Length"},
+		ExposedHeaders:   []string{"Location", "Content-Length", "DPoP-Nonce", "WWW-Authenticate"},
 		AllowOriginVaryRequestFunc: func(r *http.Request, origin string) (bool, []string) {
 			switch r.URL.Path {
 			case zoidc.DiscoveryEndpoint, "/jwks":

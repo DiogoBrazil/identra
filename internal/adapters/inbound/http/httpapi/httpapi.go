@@ -123,11 +123,18 @@ func WriteIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 // WriteClientError maps OIDC client domain errors to problem responses.
 func WriteClientError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, cliententity.ErrClientNotFound):
-		WriteProblem(w, r, http.StatusNotFound, "not_found", "Client not found")
+	case errors.Is(err, cliententity.ErrCredentialAuthority):
+		WriteProblem(w, r, http.StatusForbidden, "forbidden", "Credential management permission required")
+	case errors.Is(err, cliententity.ErrRealmMemberNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm administrator membership not found")
+	case errors.Is(err, cliententity.ErrClientNotFound), errors.Is(err, cliententity.ErrClientKeyNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, cliententity.ErrClientConflict):
 		WriteProblem(w, r, http.StatusPreconditionFailed, "client_conflict", "Client already exists or version conflict")
-	case errors.Is(err, cliententity.ErrInvalidClientConfig), errors.Is(err, cliententity.ErrReservedClaim), errors.Is(err, cliententity.ErrInvalidRedirectURI):
+	case errors.Is(err, cliententity.ErrClientKeyConflict), errors.Is(err, cliententity.ErrClientKeyMaterialReused):
+		WriteProblem(w, r, http.StatusConflict, "client_key_conflict", err.Error())
+	case errors.Is(err, cliententity.ErrInvalidClientConfig), errors.Is(err, cliententity.ErrReservedClaim), errors.Is(err, cliententity.ErrInvalidRedirectURI),
+		errors.Is(err, cliententity.ErrInvalidClientKey), errors.Is(err, cliententity.ErrPublicClientKeysUnsupported):
 		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 	default:
 		WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Client operation failed")

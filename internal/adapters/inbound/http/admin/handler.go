@@ -3,6 +3,7 @@ package adminhttp
 
 import (
 	"errors"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -37,6 +38,7 @@ type Deps struct {
 	Auth         inbound.AuthUseCase
 	Verification inbound.VerificationUseCase
 	ServerInfo   inbound.ServerInfo
+	Logger       *slog.Logger
 	CookieSecure bool
 	// TrustedProxies lists the reverse proxies whose forwarding headers are believed.
 	TrustedProxies []netip.Prefix
@@ -55,6 +57,7 @@ type Handler struct {
 	verifySvc      inbound.VerificationUseCase
 	serverInfo     inbound.ServerInfo
 	cookieSecure   bool
+	logger         *slog.Logger
 }
 
 // NewHandler constructs the admin API HTTP handler with explicit dependencies.
@@ -70,6 +73,7 @@ func NewHandler(deps Deps) *Handler {
 		verifySvc:      deps.Verification,
 		serverInfo:     deps.ServerInfo,
 		cookieSecure:   deps.CookieSecure,
+		logger:         deps.Logger,
 		trustedProxies: deps.TrustedProxies,
 	}
 }
@@ -410,7 +414,16 @@ func (h *Handler) recordDenied(r *http.Request, actor adminentity.SessionActor, 
 	if h.auditSvc == nil {
 		return
 	}
-	_ = h.auditSvc.Record(r.Context(), auditentity.Event{
+	logger := h.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var realmID *uuid.UUID
+	if id, err := uuid.Parse(r.PathValue("id")); err == nil {
+		realmID = &id
+	}
+	if err := h.auditSvc.Record(r.Context(), auditentity.Event{
+		RealmID:      realmID,
 		EventType:    "admin.access.denied",
 		ActorType:    auditentity.ActorAdministrator,
 		ActorID:      &actor.AdminID,
@@ -418,7 +431,11 @@ func (h *Handler) recordDenied(r *http.Request, actor adminentity.SessionActor, 
 		ResourceID:   resourceID,
 		Outcome:      auditentity.OutcomeDenied,
 		Metadata:     map[string]any{"action": action},
-	})
+	}); err != nil {
+		logger.ErrorContext(r.Context(), "failed to record denied administrative access",
+			"action", action, "resource_type", resourceType, "resource_id", resourceID,
+			"realm_id", realmID, "administrator_id", actor.AdminID, "error", err)
+	}
 }
 
 // authorizedRealmID parses the {id} path value and checks the actor may act on that realm.

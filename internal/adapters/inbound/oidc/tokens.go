@@ -2,12 +2,17 @@ package oidc
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"slices"
 	"time"
 	"uuid"
 
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
+
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
 
 // accessTokenJWTType is the JWS "typ" of JWT access tokens (RFC 9068 §2.1). It lets a resource
@@ -42,7 +47,7 @@ func createTokenResponse(ctx context.Context, request op.IDTokenRequest, client 
 		AccessToken:  accessToken,
 		IDToken:      idToken,
 		RefreshToken: newRefreshToken,
-		TokenType:    zoidc.BearerToken,
+		TokenType:    "DPoP",
 		ExpiresIn:    uint64(validity.Seconds()),
 		Scope:        request.GetScopes(),
 	}, nil
@@ -87,6 +92,10 @@ func needsRefreshToken(request op.TokenRequest, client op.Client) bool {
 }
 
 func signAccessTokenJWT(ctx context.Context, issuer string, request op.TokenRequest, exp time.Time, id string, client op.Client, storage op.Storage) (string, error) {
+	jkt, bound := oidcentity.DPoPJKTFromContext(ctx)
+	if !bound || httpsec.ValidateDPoPJKT(jkt) != nil {
+		return "", errors.New("access token requires a DPoP binding")
+	}
 	claims := zoidc.NewAccessTokenClaims(issuer, request.GetSubject(), request.GetAudience(), exp, id, client.GetID(), client.ClockSkew())
 	scopes := client.RestrictAdditionalAccessTokenScopes()(request.GetScopes())
 	claims.Scopes = scopes
@@ -102,7 +111,13 @@ func signAccessTokenJWT(ctx context.Context, issuer string, request op.TokenRequ
 	if err != nil {
 		return "", err
 	}
-	claims.Claims = private
+	if len(private) > 0 {
+		claims.Claims = maps.Clone(private)
+	}
+	if claims.Claims == nil {
+		claims.Claims = make(map[string]any, 1)
+	}
+	claims.Claims["cnf"] = map[string]string{"jkt": jkt}
 	return signTypedJWT(ctx, storage, claims)
 }
 

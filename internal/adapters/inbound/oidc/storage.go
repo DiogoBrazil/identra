@@ -11,6 +11,7 @@ import (
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
 
@@ -18,7 +19,6 @@ import (
 type RealmRepository interface {
 	Health(ctx context.Context) error
 	GetClient(ctx context.Context, realmID uuid.UUID, clientID string) (op.Client, error)
-	VerifyClientSecret(ctx context.Context, realmID uuid.UUID, clientID, clientSecret string) error
 	ActiveSigningKey(ctx context.Context, realmID uuid.UUID) (op.SigningKey, error)
 	RealmKeySet(ctx context.Context, realmID uuid.UUID) ([]op.Key, error)
 	SignatureAlgorithms(ctx context.Context, realmID uuid.UUID) ([]jose.SignatureAlgorithm, error)
@@ -51,6 +51,14 @@ type TransactionalGrantStore interface {
 type reusableRefreshGrant interface {
 	IsRotated() bool
 	RevokeReusedFamily(ctx context.Context) error
+}
+
+type dpopBoundRequest interface {
+	DPoPJKT() string
+}
+
+type accessTokenBindingReader interface {
+	GetAccessTokenDPoPJKT(ctx context.Context, realmID uuid.UUID, tokenID, subject string) (string, error)
 }
 
 // SessionBoundRequest is implemented by token requests tied to an SSO session.
@@ -88,6 +96,10 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, req *zoidc.AuthRequest,
 	}
 	if req.CodeChallenge == "" || req.CodeChallengeMethod != zoidc.CodeChallengeMethodS256 {
 		return nil, zoidc.ErrInvalidRequest().WithDescription("PKCE with S256 code_challenge_method is required")
+	}
+	jkt, ok := oidcentity.DPoPJKTFromContext(ctx)
+	if !ok || httpsec.ValidateDPoPJKT(jkt) != nil {
+		return nil, zoidc.ErrInvalidRequest().WithDescription("valid dpop_jkt is required")
 	}
 	return s.repo.CreateAuthRequest(ctx, rc.ID, req, userID)
 }
@@ -212,12 +224,8 @@ func (s *Storage) GetClientByClientID(ctx context.Context, clientID string) (op.
 	return s.repo.GetClient(ctx, rc.ID, clientID)
 }
 
-func (s *Storage) AuthorizeClientIDSecret(ctx context.Context, clientID, clientSecret string) error {
-	rc, err := requireRealm(ctx)
-	if err != nil {
-		return err
-	}
-	return s.repo.VerifyClientSecret(ctx, rc.ID, clientID, clientSecret)
+func (s *Storage) AuthorizeClientIDSecret(context.Context, string, string) error {
+	return errors.New("client secret authentication is disabled")
 }
 
 func (s *Storage) SetUserinfoFromScopes(context.Context, *zoidc.UserInfo, string, string, []string) error {

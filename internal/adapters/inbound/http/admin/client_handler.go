@@ -1,6 +1,8 @@
 package adminhttp
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 	"uuid"
@@ -12,16 +14,22 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
+	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 )
 
 func (h *Handler) registerClientRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/admin/realms/{id}/clients", h.requireAuth(true, h.handleCreateClient))
+	mux.Handle("GET /api/v1/admin/realms/{id}/credential-authority", h.requireAuth(false, h.handleCredentialAuthority))
+	mux.Handle("GET /api/v1/admin/realms/{id}/credential-delegates", h.requireAuth(false, h.handleCredentialDelegates))
+	mux.Handle("PUT /api/v1/admin/realms/{id}/credential-delegates/{administrator_id}", h.requireAuth(true, h.handleCredentialDelegation))
 	mux.Handle("GET /api/v1/admin/realms/{id}/clients", h.requireAuth(false, h.handleListClients))
 	mux.Handle("GET /api/v1/admin/realms/{id}/clients/{client_id}", h.requireAuth(false, h.handleGetClient))
 	mux.Handle("PATCH /api/v1/admin/realms/{id}/clients/{client_id}", h.requireAuth(true, h.handleUpdateClient))
-	mux.Handle("POST /api/v1/admin/realms/{id}/clients/{client_id}/secrets/rotate", h.requireAuth(true, h.handleRotateClientSecret))
 	mux.Handle("POST /api/v1/admin/realms/{id}/clients/{client_id}/disable", h.requireAuth(true, h.handleDisableClient))
 	mux.Handle("DELETE /api/v1/admin/realms/{id}/clients/{client_id}", h.requireAuth(true, h.handleDeleteClient))
+	mux.Handle("GET /api/v1/admin/realms/{id}/clients/{client_id}/keys", h.requireAuth(false, h.handleListClientKeys))
+	mux.Handle("POST /api/v1/admin/realms/{id}/clients/{client_id}/keys", h.requireAuth(true, h.handleRegisterClientKey))
+	mux.Handle("POST /api/v1/admin/realms/{id}/clients/{client_id}/keys/{key_id}/revoke", h.requireAuth(true, h.handleRevokeClientKey))
 }
 
 func (h *Handler) authorizeClientRealm(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor, action string) (uuid.UUID, bool) {
@@ -142,36 +150,6 @@ func (h *Handler) handleUpdateClient(w http.ResponseWriter, r *http.Request, act
 	httpapi.WriteJSON(w, http.StatusOK, updated)
 }
 
-type rotateSecretRequest struct {
-	GracePeriodSeconds int `json:"grace_period_seconds"`
-}
-
-func (h *Handler) handleRotateClientSecret(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
-	realmID, ok := h.authorizeClientRealm(w, r, actor, "rotate_client_secret")
-	if !ok {
-		return
-	}
-	cid, err := uuid.Parse(r.PathValue("client_id"))
-	if err != nil {
-		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid client UUID")
-		return
-	}
-	var req rotateSecretRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
-			httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
-			return
-		}
-	}
-
-	secret, err := h.clientSvc.RotateSecret(r.Context(), realmID, auditentity.ActorAdministrator, &actor.AdminID, cid, time.Duration(req.GracePeriodSeconds)*time.Second)
-	if err != nil {
-		httpapi.WriteClientError(w, r, err)
-		return
-	}
-	httpapi.WriteJSON(w, http.StatusOK, map[string]string{"client_secret": secret})
-}
-
 func (h *Handler) handleDisableClient(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
 	realmID, ok := h.authorizeClientRealm(w, r, actor, "disable_client")
 	if !ok {
@@ -211,6 +189,143 @@ func (h *Handler) handleDeleteClient(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	if err := h.clientSvc.Delete(r.Context(), realmID, auditentity.ActorAdministrator, &actor.AdminID, cid, expectedVersion); err != nil {
+		httpapi.WriteClientError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type registerClientKeyRequest struct {
+	Purpose     cliententity.KeyPurpose `json:"purpose"`
+	KID         string                  `json:"kid"`
+	PublicJWK   json.RawMessage         `json:"public_jwk"`
+	Description string                  `json:"description"`
+	NotBefore   *time.Time              `json:"not_before"`
+	ExpiresAt   *time.Time              `json:"expires_at"`
+}
+
+func (h *Handler) handleListClientKeys(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeClientRealm(w, r, actor, "list_client_keys")
+	if !ok {
+		return
+	}
+	cid, err := uuid.Parse(r.PathValue("client_id"))
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid client UUID")
+		return
+	}
+	items, err := h.clientSvc.ListPublicKeys(r.Context(), realmID, auditentity.ActorAdministrator, &actor.AdminID, cid)
+	if err != nil {
+		if errors.Is(err, cliententity.ErrCredentialAuthority) {
+			h.recordDenied(r, actor, "client", cid.String(), "list_client_keys")
+		}
+		httpapi.WriteClientError(w, r, err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) handleRegisterClientKey(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeClientRealm(w, r, actor, "register_client_key")
+	if !ok {
+		return
+	}
+	cid, err := uuid.Parse(r.PathValue("client_id"))
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid client UUID")
+		return
+	}
+	var req registerClientKeyRequest
+	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	created, err := h.clientSvc.RegisterPublicKey(r.Context(), realmID, auditentity.ActorAdministrator, &actor.AdminID, inbound.RegisterClientKeyParams{
+		ClientRefID: cid,
+		Purpose:     req.Purpose,
+		KID:         req.KID,
+		PublicJWK:   req.PublicJWK,
+		Description: req.Description,
+		NotBefore:   req.NotBefore,
+		ExpiresAt:   req.ExpiresAt,
+	})
+	if err != nil {
+		if errors.Is(err, cliententity.ErrCredentialAuthority) {
+			h.recordDenied(r, actor, "realm", realmID.String(), "register_client_key")
+		}
+		httpapi.WriteClientError(w, r, err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusCreated, created)
+}
+
+func (h *Handler) handleRevokeClientKey(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeClientRealm(w, r, actor, "revoke_client_key")
+	if !ok {
+		return
+	}
+	cid, err := uuid.Parse(r.PathValue("client_id"))
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid client UUID")
+		return
+	}
+	kid, err := uuid.Parse(r.PathValue("key_id"))
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid key UUID")
+		return
+	}
+	revoked, err := h.clientSvc.RevokePublicKey(r.Context(), realmID, auditentity.ActorAdministrator, &actor.AdminID, cid, kid)
+	if err != nil {
+		if errors.Is(err, cliententity.ErrCredentialAuthority) {
+			h.recordDenied(r, actor, "realm", realmID.String(), "revoke_client_key")
+		}
+		httpapi.WriteClientError(w, r, err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, revoked)
+}
+
+func (h *Handler) handleCredentialAuthority(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeClientRealm(w, r, actor, "view_credential_authority")
+	if !ok {
+		return
+	}
+	allowed, err := h.clientSvc.CanManageCredentials(r.Context(), realmID, actor.AdminID)
+	if err != nil {
+		httpapi.WriteClientError(w, r, err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, map[string]bool{"allowed": allowed})
+}
+func (h *Handler) handleCredentialDelegates(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeClientRealm(w, r, actor, "list_credential_delegates")
+	if !ok {
+		return
+	}
+	delegates, err := h.clientSvc.ListCredentialDelegates(r.Context(), realmID, actor.AdminID)
+	if err != nil {
+		httpapi.WriteClientError(w, r, err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"items": delegates})
+}
+func (h *Handler) handleCredentialDelegation(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeClientRealm(w, r, actor, "change_credential_delegation")
+	if !ok {
+		return
+	}
+	targetID, err := uuid.Parse(r.PathValue("administrator_id"))
+	var body struct {
+		Granted *bool `json:"granted"`
+	}
+	if err != nil || httpapi.DecodeStrictJSON(r, &body) != nil || body.Granted == nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Administrator UUID and granted boolean required")
+		return
+	}
+	if err := h.clientSvc.SetCredentialDelegation(r.Context(), realmID, actor.AdminID, targetID, *body.Granted); err != nil {
+		if errors.Is(err, cliententity.ErrCredentialAuthority) {
+			h.recordDenied(r, actor, "realm", realmID.String(), "change_credential_delegation")
+		}
 		httpapi.WriteClientError(w, r, err)
 		return
 	}

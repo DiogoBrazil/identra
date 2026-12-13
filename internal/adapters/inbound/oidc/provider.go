@@ -16,6 +16,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
@@ -24,10 +25,11 @@ import (
 // using a single zitadel/oidc/v3 Provider whose issuer is strictly bound to
 // the trusted PUBLIC_BASE_URL and resolved realm slug.
 type MultiRealmHandler struct {
-	publicBaseURL string
-	lookup        outbound.RealmLookup
-	provider      *op.Provider
-	management    http.Handler
+	publicBaseURL  string
+	trustedProxies []netip.Prefix
+	lookup         outbound.RealmLookup
+	provider       *op.Provider
+	management     http.Handler
 }
 
 // ProviderConfig holds initialization parameters for MultiRealmHandler.
@@ -40,8 +42,11 @@ type ProviderConfig struct {
 	Lookup        outbound.RealmLookup
 	Repository    RealmRepository
 	Tx            outbound.TxManager
+	ClientKeys    httpsec.ClientKeyLookup
+	Replay        outbound.ReplayStore
+	DPoPNonces    outbound.DPoPNonceStore
 	// EndpointLimiter, when set, caps requests per client IP to the back-channel endpoints that
-	// authenticate clients and look up tokens (/token, /introspect).
+	// authenticate clients and look up tokens (/token, /introspect, /revoke).
 	EndpointLimiter outbound.AuthRateLimiter
 	// TrustedProxies are the proxies whose X-Forwarded-For names the client IP.
 	TrustedProxies []netip.Prefix
@@ -51,7 +56,7 @@ type ProviderConfig struct {
 }
 
 // rateLimitedEndpoints are the paths the EndpointLimiter applies to.
-var rateLimitedEndpoints = map[string]bool{"/token": true, "/introspect": true}
+var rateLimitedEndpoints = map[string]bool{"/token": true, "/introspect": true, "/revoke": true}
 
 // writeRateLimited answers a throttled back-channel request in the OAuth 2.0 error format.
 func writeRateLimited(w http.ResponseWriter) {
@@ -76,6 +81,13 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 	if cfg.Repository == nil {
 		return nil, errors.New("RealmRepository is required")
 	}
+	grantStore, hasGrants := cfg.Repository.(TransactionalGrantStore)
+	if !hasGrants || cfg.Tx == nil {
+		return nil, errors.New("TransactionalGrantStore and TxManager are required")
+	}
+	if cfg.ClientKeys == nil || cfg.Replay == nil || cfg.DPoPNonces == nil {
+		return nil, errors.New("ClientKeys, Replay, and DPoPNonces stores are required")
+	}
 	if cfg.TokenEncKey == ([32]byte{}) {
 		cfg.TokenEncKey = sha256.Sum256([]byte("identra-dev-ephemeral-token-key"))
 	}
@@ -85,13 +97,15 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 
 	baseURL := strings.TrimRight(cfg.PublicBaseURL, "/")
 	storage := NewStorage(cfg.Repository)
+	assertions := httpsec.NewClientAssertionVerifier(cfg.ClientKeys, cfg.Replay)
+	dpop := httpsec.NewDPoPVerifier(cfg.ClientKeys, cfg.Replay, cfg.DPoPNonces)
 
 	opCfg := &op.Config{
 		CryptoKey:                         cfg.TokenEncKey,
 		CryptoKeyId:                       cfg.TokenEncKeyID,
 		CodeMethodS256:                    true,
 		AuthMethodPost:                    false,
-		AuthMethodPrivateKeyJWT:           false,
+		AuthMethodPrivateKeyJWT:           true,
 		GrantTypeRefreshToken:             true,
 		RequestObjectSupported:            false,
 		SupportedUILocales:                []language.Tag{language.MustParse("pt-BR"), language.English},
@@ -115,9 +129,7 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 		opts = append(opts, op.WithAllowInsecure())
 	}
 
-	grantStore, hasGrants := cfg.Repository.(TransactionalGrantStore)
-	transactional := hasGrants && cfg.Tx != nil
-	var codeExchange, refreshExchange, clientCredentials http.Handler
+	var codeExchange, refreshExchange, clientCredentials, introspect, revoke, userinfo http.Handler
 	var provider *op.Provider
 	opts = append(opts, op.WithHttpInterceptors(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -126,7 +138,17 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 				metadata.GrantTypesSupported = []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken, zoidc.GrantTypeClientCredentials}
 				metadata.ResponseTypesSupported = []string{string(zoidc.ResponseTypeCode)}
 				metadata.DeviceAuthorizationEndpoint = ""
-				op.Discover(w, metadata)
+				metadata.TokenEndpointAuthMethodsSupported = []zoidc.AuthMethod{zoidc.AuthMethodNone, zoidc.AuthMethodPrivateKeyJWT}
+				metadata.TokenEndpointAuthSigningAlgValuesSupported = []string{"ES256"}
+				metadata.IntrospectionEndpointAuthMethodsSupported = []zoidc.AuthMethod{zoidc.AuthMethodPrivateKeyJWT}
+				metadata.IntrospectionEndpointAuthSigningAlgValuesSupported = []string{"ES256"}
+				metadata.RevocationEndpointAuthMethodsSupported = []zoidc.AuthMethod{zoidc.AuthMethodNone, zoidc.AuthMethodPrivateKeyJWT}
+				metadata.RevocationEndpointAuthSigningAlgValuesSupported = []string{"ES256"}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(struct {
+					zoidc.DiscoveryConfiguration
+					DPoPSigningAlgValuesSupported []string `json:"dpop_signing_alg_values_supported"`
+				}{DiscoveryConfiguration: *metadata, DPoPSigningAlgValuesSupported: []string{"ES256"}})
 				return
 			}
 			if cfg.EndpointLimiter != nil && rateLimitedEndpoints[req.URL.Path] {
@@ -144,6 +166,51 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 				next.ServeHTTP(lw, lr)
 				return
 			}
+			if req.URL.Path == "/introspect" {
+				introspect.ServeHTTP(w, req)
+				return
+			}
+			if req.URL.Path == "/revoke" {
+				revoke.ServeHTTP(w, req)
+				return
+			}
+			if req.URL.Path == "/userinfo" {
+				userinfo.ServeHTTP(w, req)
+				return
+			}
+			if req.URL.Path == "/authorize" {
+				if httpsec.TargetErrorFromContext(req.Context()) != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"error":             "invalid_request",
+						"error_description": "invalid request target",
+					})
+					return
+				}
+				var dpopJKT string
+				if req.Method == http.MethodPost {
+					_ = req.ParseForm()
+					vals := req.PostForm["dpop_jkt"]
+					if len(vals) == 1 {
+						dpopJKT = vals[0]
+					} else if len(vals) > 1 {
+						dpopJKT = "invalid"
+					}
+				} else {
+					vals := req.URL.Query()["dpop_jkt"]
+					if len(vals) == 1 {
+						dpopJKT = vals[0]
+					} else if len(vals) > 1 {
+						dpopJKT = "invalid"
+					}
+				}
+				if dpopJKT != "" {
+					req = req.WithContext(oidcentity.WithDPoPJKT(req.Context(), dpopJKT))
+				}
+				next.ServeHTTP(w, req)
+				return
+			}
 			if req.URL.Path == "/token" {
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Pragma", "no-cache")
@@ -152,25 +219,28 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 					w.WriteHeader(http.StatusMethodNotAllowed)
 					return
 				}
-				if req.URL.RawQuery != "" || req.ParseForm() != nil {
-					op.RequestError(w, req, zoidc.ErrInvalidRequest(), nil)
+				form, err := httpsec.ParseStrictOAuthForm(req,
+					"grant_type", "client_id", "client_secret", "client_assertion", "client_assertion_type",
+					"code", "redirect_uri", "code_verifier", "refresh_token", "scope",
+				)
+				if err != nil {
+					op.RequestError(w, req, zoidc.ErrInvalidRequest().WithDescription("%s", err.Error()), nil)
 					return
 				}
-				switch zoidc.GrantType(req.Form.Get("grant_type")) {
+				reqWithForm := req.WithContext(withParsedTokenForm(req.Context(), form))
+				switch zoidc.GrantType(form.Get("grant_type")) {
 				case zoidc.GrantTypeCode:
-					if transactional {
-						codeExchange.ServeHTTP(w, req)
-						return
-					}
+					codeExchange.ServeHTTP(w, reqWithForm)
+					return
 				case zoidc.GrantTypeRefreshToken:
-					if transactional {
-						refreshExchange.ServeHTTP(w, req)
-						return
-					}
+					refreshExchange.ServeHTTP(w, reqWithForm)
+					return
 				case zoidc.GrantTypeClientCredentials:
-					clientCredentials.ServeHTTP(w, req)
+					clientCredentials.ServeHTTP(w, reqWithForm)
 					return
 				case "":
+					op.RequestError(w, req, zoidc.ErrInvalidRequest().WithDescription("grant_type is required"), nil)
+					return
 				default:
 					op.RequestError(w, req, zoidc.ErrUnsupportedGrantType(), nil)
 					return
@@ -198,17 +268,19 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create zitadel oidc provider: %w", err)
 	}
-	clientCredentials = clientCredentialsHandler(provider)
-	if transactional {
-		codeExchange = codeExchangeHandler(provider, grantStore, cfg.Tx)
-		refreshExchange = refreshExchangeHandler(provider, grantStore, cfg.Tx)
-	}
+	clientCredentials = clientCredentialsHandler(provider, assertions, dpop)
+	codeExchange = codeExchangeHandler(provider, grantStore, cfg.Tx, assertions, dpop)
+	refreshExchange = refreshExchangeHandler(provider, grantStore, cfg.Tx, assertions, dpop)
+	introspect = introspectHandler(provider, assertions)
+	revoke = revokeHandler(provider, assertions)
+	userinfo = userinfoHandler(provider, cfg.Repository, dpop)
 
 	return &MultiRealmHandler{
-		publicBaseURL: baseURL,
-		lookup:        cfg.Lookup,
-		provider:      provider,
-		management:    cfg.Management,
+		publicBaseURL:  baseURL,
+		trustedProxies: cfg.TrustedProxies,
+		lookup:         cfg.Lookup,
+		provider:       provider,
+		management:     cfg.Management,
 	}, nil
 }
 
@@ -220,6 +292,12 @@ func (h *MultiRealmHandler) Provider() *op.Provider {
 // ServeHTTP resolves /realms/{slug}/... into a trusted RealmContext and strips the prefix
 // before delegating to the zitadel/oidc/v3 Provider router.
 func (h *MultiRealmHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := httpsec.ValidatePathSafety(r); err != nil {
+		writeOIDCInvalidRequest(w, "ambiguous or malformed request path")
+		return
+	}
+	target, targetErr := httpsec.ExtractPublicTarget(r, h.publicBaseURL, h.trustedProxies)
+
 	slug, rest, ok := splitRealmPath(r.URL.Path)
 	if !ok {
 		writeOIDCNotFound(w, "realm endpoint not found")
@@ -238,6 +316,8 @@ func (h *MultiRealmHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Issuer: h.publicBaseURL + "/realms/" + realm.Slug,
 	}
 	ctx := oidcentity.WithRealmContext(r.Context(), rc)
+	ctx = oidcentity.WithRequestTarget(ctx, target)
+	ctx = httpsec.WithTargetError(ctx, targetErr)
 	r2 := r.Clone(ctx)
 	r2.URL.Path = rest
 	if r2.URL.RawPath != "" {
@@ -275,6 +355,15 @@ func splitRealmPath(path string) (slug, rest string, ok bool) {
 func writeOIDCNotFound(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusNotFound)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error":             "invalid_request",
+		"error_description": msg,
+	})
+}
+
+func writeOIDCInvalidRequest(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"error":             "invalid_request",
 		"error_description": msg,
