@@ -7,7 +7,8 @@ export default defineConfig({
   plugins: [svelte(), tailwindcss()],
   build: {
     outDir: 'dist',
-    emptyOutDir: true
+    emptyOutDir: true,
+    assetsInlineLimit: 0
   },
   server: {
     proxy: {

@@ -122,10 +122,10 @@
 
 {#if initializing}
   <main class="min-h-dvh flex flex-col items-center justify-center gap-3.5 bg-[#f6f6f3] text-[#4a4f57] p-6">
-    <div class="flex items-center justify-center size-11 rounded-xl bg-[#111315] text-white shadow-sm">
-      <BrandMark size={22} />
+    <div class="flex items-center justify-center size-12 rounded-xl bg-[#111315] border border-[#262a30] p-1.5 shadow-sm">
+      <BrandMark size={32} />
     </div>
-    <p class="text-sm font-medium text-[#141619]">Carregando console do Identra…</p>
+    <p class="text-sm font-medium text-[#141619]">Carregando painel do Identra…</p>
   </main>
 {:else if !actor}
   <LoginView onSuccess={handleAuthenticated} />
@@ -150,8 +150,8 @@
         <!-- Brand Header -->
         <div class="flex items-center justify-between gap-2 px-1">
           <div class="flex items-center gap-2.5 min-w-0">
-            <div class="flex items-center justify-center size-8 rounded-lg bg-[#0d5c63] text-white border border-white/15 shrink-0">
-              <BrandMark size={18} />
+            <div class="flex items-center justify-center size-9 rounded-lg bg-[#16191d] border border-white/12 p-1 shrink-0">
+              <BrandMark size={26} />
             </div>
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
@@ -160,7 +160,7 @@
                   IdP
                 </span>
               </div>
-              <p class="text-[11px] text-[#8f96a3] truncate">Console Administrativo</p>
+              <p class="text-[11px] text-[#8f96a3] truncate">Painel administrativo</p>
             </div>
           </div>
 

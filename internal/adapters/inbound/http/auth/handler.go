@@ -58,6 +58,7 @@ type Deps struct {
 type Handler struct {
 	// authCSS is the embedded stylesheet, read once; nil when missing.
 	authCSS        []byte
+	logoMark       []byte
 	authSvc        inbound.AuthUseCase
 	identitySvc    inbound.IdentityUseCase
 	realms         inbound.RealmReader
@@ -83,8 +84,10 @@ func NewHandler(deps Deps) (*Handler, error) {
 		mfaCookieKey = generateFallbackCookieKey()
 	}
 	authCSS, _ := fs.ReadFile(authweb.StaticFS(), "auth.css")
+	logoMark, _ := fs.ReadFile(authweb.StaticFS(), "logo-mark.png")
 	return &Handler{
 		authCSS:        authCSS,
+		logoMark:       logoMark,
 		authSvc:        deps.Auth,
 		identitySvc:    deps.Identity,
 		realms:         deps.Realms,
@@ -204,6 +207,15 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(h.authCSS)
+	case "logo-mark.png":
+		if len(h.logoMark) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(h.logoMark)
 	case "theme.css":
 		rl, ok := h.resolveActiveRealm(w, r)
 		if !ok {
