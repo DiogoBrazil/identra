@@ -45,6 +45,11 @@ internal/
   - `mail/`: `SMTPSender` com proteção anti-SSRF e TLS obrigatório/configurável.
   - `httpclient/`: `BackChannelLogoutDispatcher` com dialer anti-SSRF e assinatura JWT ES256 (`go-jose/v4`).
   - `ratelimit/`: `MultiDimRateLimiter` em memória com janela deslizante por IP, `(realm, IP)` e `(realm, identifier)`.
+- **`web/`** (fora de `internal/`, embutido com `go:embed`):
+  - `web/admin`: console administrativo (Svelte);
+  - `web/auth`: templates das páginas de autenticação;
+  - `web/docs`: portal público de documentação (Astro Starlight), servido em `/docs/` nos dois hosts com CSP própria ([ADR-0013](adr/0013-portal-de-documentacao.md)). O pacote `docsweb` só serve arquivos estáticos e não depende de nenhuma camada de `internal/`.
+- **`examples/`**: exemplos de integração executáveis, cada um com módulo próprio. Não entram no binário nem na imagem final.
 - **`internal/infrastructure/*`**: Componentes técnicos puros (`config`, `database`, `httpserver`, `telemetry`), sem conhecimento de domínio ou casos de uso.
 - **`internal/bootstrap/`**: Composition Root da aplicação (`RunServe`, `RunMigrate`, `RunBootstrapAdmin`, `RunRotateMasterKey`, `RunHealthcheck`).
 

@@ -27,6 +27,20 @@ All notable changes to this project will be documented in this file.
   - Logos are kept in `realm_logos` under row-level security.
 
 ### Added
+- Public developer portal at `/docs/` (ADR-0013), in PT-BR, embedded in the binary and served on both hosts with its own CSP (script hashes, no `unsafe-inline` scripts):
+  - quickstart with screenshots of a local Identra;
+  - frontend, resource-server and service-account guides;
+  - configuration, security and troubleshooting;
+  - OIDC endpoint reference;
+  - management API reference generated from `api/management-openapi.yaml`;
+  - Mermaid diagrams pre-rendered for light and dark themes.
+- Executable integration examples in `examples/`, outside the main module and the image:
+  - `spa-typescript` (Authorization Code + PKCE + DPoP, no runtime libraries);
+  - `go-resource-server` (JWT + DPoP validation);
+  - `go-service-account` (`private_key_jwt`, RFC 9421, idempotency).
+
+  They are covered by `make examples-test` offline and by `make examples-live` against a local stack.
+- `docs/audits/pendencias-documentacao.md`: behaviours found while documenting, recorded for evaluation without changes.
 - Sign-in page branding (ADR-0012):
   - Custom realm logo: `GET|PUT|DELETE /api/v1/admin/realms/{id}/logo`, audited as `realm.logo.updated` and `realm.logo.removed`. It falls back to the default Identra mark.
   - Optional realm `subtitle` (plain text, at most 60 characters) in the Admin and management APIs.

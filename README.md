@@ -36,6 +36,16 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
   - Optional isolated internal Prometheus `/metrics` endpoint (`METRICS_ADDR`) with low-cardinality route labels
   - Realm signing key rotation (`periodic` & `emergency`) and offline Master Key rotation CLI (`rotate-master-key`)
 
+## Developer Portal
+
+Integration documentation for application developers (PT-BR) is served by the binary at `/docs/` on both hosts:
+- quickstart and concepts;
+- frontend (SPA), resource-server and service-account guides;
+- configuration, security and troubleshooting;
+- OIDC endpoint reference and the management API reference generated from `api/management-openapi.yaml`.
+
+Sources live in [web/docs](web/docs) (Astro Starlight; `make docs-dev`, `make docs-build`), and the executable examples it quotes live in [examples](examples) (`make examples-test`, `make examples-live`). See [ADR-0013](docs/adr/0013-portal-de-documentacao.md).
+
 ## Quickstart (Development)
 
 1. Copy environment defaults:
@@ -46,9 +56,10 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
    ```bash
    docker compose up -d postgres
    ```
-3. Build the embedded Admin SPA (only needed at build time, never at runtime):
+3. Build the embedded Admin SPA and developer portal (only needed at build time, never at runtime; without the portal build `/docs/` answers `503`):
    ```bash
    cd web/admin && npm ci && npm run build && cd ../..
+   make docs-build
    ```
 4. Apply migrations and run the server. On startup, `serve` creates the initial global administrator from `ADMIN_EMAIL` / `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`, 15+ characters) when none exists yet:
    ```bash
@@ -89,6 +100,7 @@ Identra runs behind a reverse proxy that follows the contract in [docs/OPERATION
 ```bash
 cd web/admin && npm run check && npm run build
 cd ../..
+make docs-check docs-build examples-test
 go vet ./...
 go test -count=1 -race ./...
 ```
