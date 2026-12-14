@@ -1,0 +1,95 @@
+---
+title: Login e cadastro
+description: "Montar a URL de autorização com PKCE, state, nonce e dpop_jkt, e o que o Identra mostra ao usuário."
+---
+import { Aside } from '@astrojs/starlight/components';
+import Snippet from '../../../../components/Snippet.astro';
+import Shot from '../../../../components/Shot.astro';
+
+## Antes de redirecionar
+
+A SPA gera quatro valores por tentativa de login:
+
+| Valor | Para quê | Onde fica |
+|---|---|---|
+| `state` | Confirmar que o callback responde a um login iniciado por esta aba (CSRF) | `sessionStorage` até o callback |
+| `nonce` | Amarrar o ID token a este login; volta dentro do ID token | `sessionStorage` até o callback |
+| `code_verifier` (PKCE) | Provar, na troca do `code`, que quem troca é quem pediu | `sessionStorage` até o callback |
+| Chave DPoP | Assinar as provas; os tokens ficam presos a ela | IndexedDB, não exportável |
+
+### PKCE
+
+O Identra aceita apenas `code_challenge_method=S256`.
+
+<Snippet file="spa-typescript/src/oidc/pkce.ts" region="pkce" />
+
+### Chave DPoP e `dpop_jkt`
+
+A chave é criada uma vez, com `extractable: false`: scripts da página podem usá-la, mas não
+copiá-la. O thumbprint dela (RFC 7638) vai no parâmetro `dpop_jkt`, e o Identra só troca o `code`
+com uma prova assinada por essa mesma chave.
+
+<Snippet file="spa-typescript/src/oidc/dpop.ts" region="key" />
+
+<Snippet file="spa-typescript/src/oidc/dpop.ts" region="thumbprint" />
+
+## A URL de autorização
+
+<Snippet file="spa-typescript/src/oidc/client.ts" region="login" />
+
+Parâmetros aceitos pelo `/authorize`:
+
+| Parâmetro | Obrigatório | Valor |
+|---|---|---|
+| `response_type` | sim | `code` (único aceito) |
+| `client_id` | sim | Identificador da aplicação |
+| `redirect_uri` | sim | Uma das URIs cadastradas, idêntica |
+| `scope` | sim | Deve conter `openid`. Escopos próprios da sua API precisam estar em **Escopos permitidos** (os desconhecidos são descartados sem erro) |
+| `state` | recomendado | Valor aleatório; volta no callback |
+| `nonce` | recomendado | Valor aleatório; volta no ID token |
+| `code_challenge` e `code_challenge_method` | sim | PKCE, `S256`; sem ele: `invalid_request` |
+| `dpop_jkt` | sim | Thumbprint (RFC 7638) da chave DPoP; sem ele: `invalid_request` "valid dpop_jkt is required" |
+| `prompt` | não | `login` (pede a senha mesmo com sessão ativa), `consent` (mostra o consentimento de novo) ou `none` (falha com `login_required` ou `consent_required` em vez de mostrar páginas) |
+| `max_age` | não | Segundos desde o último login; acima disso, pede a senha de novo |
+| `ui_locales` | não | `pt-BR` ou `en` |
+
+`request` e `request_uri` não são suportados. Veja a [referência do `/authorize`](/docs/referencia/oidc/authorize/).
+
+## O que o usuário vê
+
+O Identra decide a página conforme o estado do usuário. Sua aplicação não monta nenhuma dessas
+telas.
+
+<Shot name="auth-login" alt="Página Entrar do domínio Acme Corp com e-mail e senha preenchidos e o link Criar conta." caption="Login. O link Criar conta só aparece com o autocadastro ativado no domínio." />
+
+- **Já tem sessão SSO válida:** nenhuma tela; o Identra devolve o `code` direto (a menos que
+  `prompt=login` ou `max_age` exijam novo login).
+- **MFA:** se o domínio exigir, ou se o usuário tiver ativado, o Identra pede o código TOTP depois
+  da senha.
+- **Consentimento:** com **Exigir consentimento do usuário**, a tela "Autorizar acesso" aparece no
+  primeiro login. A decisão fica gravada para os mesmos escopos.
+
+<Shot name="auth-consent" alt="Página Autorizar acesso mostrando que Acme Web solicita openid, profile, email, offline_access e orders:read." />
+
+## Cadastro (autocadastro)
+
+Não existe uma URL de cadastro para a sua aplicação montar. O usuário chega ao cadastro pelo link
+**Criar conta** da página de login, que só aparece quando **Permitir autocadastro de novos
+usuários** está ativo no domínio. O formulário mostra os atributos do usuário publicados.
+
+<Shot name="auth-register" alt="Página Criar conta com os campos E-mail e Nome completo." />
+
+O cadastro não pede senha. O Identra envia um link de confirmação ao e-mail (válido por 24
+horas); ao abri-lo, o usuário define a senha e volta à página de login **do mesmo pedido de
+autorização**. Depois de entrar, ele retorna ao `redirect_uri` da sua aplicação normalmente.
+
+<Shot name="auth-register-sent" alt="Página Confirme seu e-mail do domínio Acme Corp: o link de confirmação foi enviado e vale por 24 horas." caption="Depois do cadastro: o usuário confirma pelo link recebido por e-mail." />
+
+<Shot name="auth-verify-email" alt="Página Confirmar e-mail com os campos Nova senha e Confirme a nova senha." />
+
+<Aside type="note">
+Recuperação de senha ("Esqueci minha senha") e a página da conta (`{emissor}/account`, com perfil,
+senha, MFA e sessões) também são do Identra. O link de recuperação só aparece com
+**Permitir que usuários redefinam a senha por e-mail** ativado no domínio (seção **E-mail e
+recuperação de senha**) e o envio de e-mail configurado na instância.
+</Aside>

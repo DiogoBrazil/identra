@@ -1,0 +1,54 @@
+---
+// Shows a region of a file from examples/, delimited by "#region <name>" / "#endregion <name>"
+// comments. The portal never keeps its own copy of example code: what is shown is what runs
+// (and is tested) in examples/. The build fails when a file or region is missing.
+import { Code } from '@astrojs/starlight/components';
+import spaEnv from '../../../../examples/spa-typescript/.env.example?raw';
+import apiEnv from '../../../../examples/go-resource-server/.env.example?raw';
+import saEnv from '../../../../examples/go-service-account/.env.example?raw';
+
+interface Props {
+	file: string; // path under examples/, e.g. "spa-typescript/src/oidc/pkce.ts"
+	region?: string;
+	title?: string;
+}
+const { file, region, title } = Astro.props;
+const sources: Record<string, string | undefined> = {
+	...import.meta.glob<string>([
+			'../../../../examples/**/*.{ts,go,html,json,mjs}',
+			// Never read dependencies, build output or local key material.
+			'!**/node_modules/**',
+			'!**/dist/**',
+			'!**/test-results/**',
+			'!**/playwright-report/**',
+			'!**/secrets/**',
+			'!**/package-lock.json',
+		], {
+		query: '?raw',
+		import: 'default',
+		eager: true,
+	}),
+	// Dotfiles are not matched by import.meta.glob: import them one by one.
+	'../../../../examples/spa-typescript/.env.example': spaEnv,
+	'../../../../examples/go-resource-server/.env.example': apiEnv,
+	'../../../../examples/go-service-account/.env.example': saEnv,
+};
+const source = sources[`../../../../examples/${file}`];
+if (source === undefined) throw new Error(`Example file not found: examples/${file}`);
+
+function extract(text: string, name: string): string {
+	const lines = text.split('\n');
+	const start = lines.findIndex((l) => new RegExp(`#region ${name}\\s*$`).test(l.trim()));
+	const end = lines.findIndex((l, i) => i > start && new RegExp(`#endregion ${name}\\s*$`).test(l.trim()));
+	if (start < 0 || end < 0) throw new Error(`Region "${name}" not found in examples/${file}`);
+	const body = lines.slice(start + 1, end).filter((l) => !/#(end)?region\b/.test(l));
+	const indent = Math.min(...body.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length));
+	return body.map((l) => l.slice(indent)).join('\n').trim();
+}
+
+const code = region ? extract(source, region) : source.trim();
+const ext = file.split('.').pop() ?? '';
+const lang = file.endsWith('.env.example') ? 'ini' : ({ ts: 'ts', go: 'go', html: 'html', json: 'json', mjs: 'js' } as Record<string, string>)[ext] ?? 'text';
+---
+
+<Code code={code} lang={lang} title={title ?? `examples/${file}`} />

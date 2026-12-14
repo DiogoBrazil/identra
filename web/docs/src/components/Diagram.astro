@@ -1,0 +1,20 @@
+---
+// Flow diagram pre-rendered from src/diagrams/<name>.mmd (npm run diagrams) in a light and a dark
+// variant. Static SVG: no diagram JavaScript runs in the browser.
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+	name: string;
+	alt: string;
+}
+const { name, alt } = Astro.props;
+const svgs = import.meta.glob<{ default: ImageMetadata }>('../diagrams/*.svg', { eager: true });
+const light = svgs[`../diagrams/${name}.light.svg`];
+const dark = svgs[`../diagrams/${name}.dark.svg`];
+if (!light || !dark) throw new Error(`Diagram not rendered: ${name} (run npm run diagrams)`);
+---
+
+<figure class="idt-diagram" role="group" aria-label={alt}>
+	<img class="idt-light" src={light.default.src} alt={alt} width={light.default.width} height={light.default.height} loading="lazy" />
+	<img class="idt-dark" src={dark.default.src} alt={alt} width={dark.default.width} height={dark.default.height} loading="lazy" />
+</figure>

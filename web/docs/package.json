@@ -1,0 +1,24 @@
+{
+  "name": "@identra/docs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && node scripts/csp-hashes.mjs && touch dist/.gitkeep",
+    "preview": "astro preview",
+    "check": "astro check",
+    "diagrams": "node scripts/diagrams.mjs"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@astrojs/starlight": "^0.43.3",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@mermaid-js/mermaid-cli": "^12.2.0",
+    "astro": "^7.5.1",
+    "sharp": "^0.35.6",
+    "typescript": "^6.0.3",
+    "yaml": "^2.9.1"
+  }
+}

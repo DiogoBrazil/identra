@@ -1,0 +1,76 @@
+---
+title: Erros
+description: "Códigos de erro OAuth, desafios DPoP e problemas RFC 9457 da API de gerenciamento."
+---
+
+## Endpoints OAuth/OpenID Connect
+
+Formato JSON do OAuth 2.0: `{"error": "...", "error_description": "..."}`. No callback do login, os
+mesmos campos chegam como parâmetros de URL.
+
+| `error` | Onde | Significado | O que fazer |
+|---|---|---|---|
+| `use_dpop_nonce` | `/token` | A prova não traz o nonce atual | Repetir uma vez com o `DPoP-Nonce` recebido |
+| `invalid_dpop_proof` | `/token`, `/userinfo` | Prova ausente ou inválida | Gerar prova nova com os campos corretos |
+| `invalid_request` | Todos | Parâmetro faltando ou malformado, PKCE ou `dpop_jkt` ausente, formulário inválido | Ler `error_description` |
+| `invalid_client` | `/token`, `/introspect`, `/revoke` | Aplicação desconhecida ou asserção inválida | Conferir `client_id`, `kid`, `aud` e chave |
+| `invalid_grant` | `/token` | `code` ou refresh token inválido, expirado, usado ou revogado | Novo login |
+| `invalid_scope` | `/token` | Permissão não concedida (conta de serviço) | Pedir só o concedido |
+| `unsupported_grant_type` | `/token` | Fluxo não suportado | Usar `authorization_code`, `refresh_token` ou `client_credentials` |
+| `access_denied` | Callback | Usuário recusou o consentimento | Informar o usuário |
+| `login_required` / `consent_required` | Callback | `prompt=none` sem sessão ou consentimento | Repetir sem `prompt=none` |
+| `temporarily_unavailable` | `/token`, `/introspect`, `/revoke` | Limite de taxa (`429`, `Retry-After: 60`) | Esperar e tentar de novo |
+
+## Desafios `WWW-Authenticate`
+
+Recursos protegidos (`/userinfo`, API de gerenciamento, e as APIs que seguem o mesmo padrão)
+respondem `401` com:
+
+```http
+WWW-Authenticate: DPoP error="invalid_token", algs="ES256"
+```
+
+A API de gerenciamento usa `realm="identra-management"` no desafio e `error="insufficient_scope",
+scope="<permissão>"` no `403`.
+
+## API de gerenciamento (RFC 9457)
+
+```json
+{
+  "type": "https://identra.dev/problems/idempotency_conflict",
+  "title": "Conflict",
+  "status": 409,
+  "detail": "Idempotency-Key was already used with different request content",
+  "instance": "/realms/acme/api/v1/users"
+}
+```
+
+O código está no fim do `type`. Códigos que a API usa:
+
+| Status | Código | Causa |
+|---|---|---|
+| 400 | `invalid_request`, `validation_error`, `invalid_id` | Corpo, parâmetro ou identificador inválido |
+| 400 | `weak_password` | Senha abaixo do tamanho mínimo do domínio |
+| 400 | `invalid_subtitle` | Subtítulo do domínio inválido |
+| 401 | `unauthorized` | Token, prova DPoP ou assinatura HTTP inválidos (detalhe em `detail` e no `WWW-Authenticate`), ou aplicação que deixou de ser conta de serviço |
+| 403 | `insufficient_scope` | Permissão ausente no token ou retirada |
+| 403 | `forbidden` | Ação não permitida a contas de serviço |
+| 404 | `not_found` | Recurso inexistente neste domínio |
+| 409 | `duplicate_attribute` | Valor único já usado (por exemplo, e-mail) |
+| 409 | `idempotency_conflict` | `Idempotency-Key` reutilizada com outro conteúdo |
+| 412 | `version_conflict` | `If-Match` desatualizado |
+| 412 | `client_conflict` | `client_id` já usado |
+| 412 | `schema_not_published` | Domínio sem atributos do usuário publicados |
+| 413 | `request_too_large` | Corpo grande demais |
+| 428 | `version_required` | Falta `If-Match` |
+| 429 | `rate_limited` | Limite de taxa |
+| 503 | `temporarily_unavailable` | Prazo de 20 s esgotado ou armazenamento indisponível |
+
+Mensagens de `detail` observadas na assinatura e no token:
+
+| `detail` | Causa provável |
+|---|---|
+| `Valid HTTP message signature required` | Assinatura ausente ou inválida: componentes, parâmetros, `kid`, `Content-Digest` |
+| `Invalid DPoP proof` | Prova sem `ath`, com `htu` errado, reutilizada ou de outra chave |
+| `Invalid or expired access token` | Token expirado ou de outro domínio |
+| `Authorization: DPoP access token required` | Esquema `Bearer` ou cabeçalho ausente |

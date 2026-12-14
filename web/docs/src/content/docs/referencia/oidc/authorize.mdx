@@ -1,0 +1,71 @@
+---
+title: authorize
+description: "GET {emissor}/authorize: inicia o login do usuário (Authorization Code com PKCE e dpop_jkt)."
+---
+
+```http
+GET /realms/acme/authorize?response_type=code&client_id=acme-web
+    &redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback
+    &scope=openid%20profile%20email%20offline_access
+    &state=…&nonce=…&code_challenge=…&code_challenge_method=S256
+    &dpop_jkt=…
+```
+
+Navegação do navegador (não use `fetch`). O Identra responde com redirecionamentos para as próprias
+páginas (login, cadastro, MFA, consentimento) e, ao final, para o `redirect_uri`.
+
+## Parâmetros
+
+| Parâmetro | Obrigatório | Descrição |
+|---|---|---|
+| `response_type` | Sim | `code` |
+| `client_id` | Sim | Identificador da aplicação |
+| `redirect_uri` | Sim | Idêntico a uma das **URIs de redirecionamento**; HTTPS |
+| `scope` | Sim | Com `openid`. Escopos próprios (como `orders:read`) só passam se estiverem em **Escopos permitidos**; os desconhecidos são descartados sem erro. Os escopos padrão do OpenID Connect são aceitos (veja a nota abaixo) |
+| `code_challenge` | Sim | `BASE64URL(SHA256(code_verifier))` |
+| `code_challenge_method` | Sim | `S256` |
+| `dpop_jkt` | Sim | Thumbprint RFC 7638 da chave DPoP que fará a troca do code |
+| `state` | Recomendado | Devolvido no callback |
+| `nonce` | Recomendado | Copiado para o ID token |
+| `prompt` | Não | `login`, `consent` ou `none` |
+| `max_age` | Não | Idade máxima, em segundos, da autenticação do usuário |
+| `ui_locales` | Não | `pt-BR` ou `en` |
+
+`request`/`request_uri` não são suportados.
+
+## Respostas
+
+Sucesso:
+
+```http
+HTTP/1.1 302 Found
+Location: https://app.example.com/callback?code=…&state=…
+```
+
+Erro (enviado ao `redirect_uri` quando ele é válido):
+
+| `error` | Quando |
+|---|---|
+| `invalid_request` | Falta PKCE S256 (`PKCE with S256 code_challenge_method is required`) ou `dpop_jkt` (`valid dpop_jkt is required`), ou parâmetro malformado |
+| `access_denied` | O usuário recusou o consentimento |
+| `login_required` | `prompt=none` sem sessão válida |
+| `consent_required` | `prompt=none` sem consentimento registrado |
+
+Exemplo real, sem `dpop_jkt`:
+
+```http
+HTTP/1.1 302 Found
+Location: https://app.example.com/callback?error=invalid_request&error_description=valid+dpop_jkt+is+required&state=s1
+```
+
+`prompt=none` é avaliado depois do redirecionamento interno para a etapa de login; o erro chega ao
+`redirect_uri` da mesma forma.
+
+:::note[Escopos padrão]
+Nos testes, um escopo padrão do OpenID Connect fora dos **Escopos permitidos** da aplicação (por
+exemplo `phone`) continuou no pedido e apareceu na tela de consentimento. Esse comportamento está
+registrado para avaliação. Peça apenas os escopos de que precisa.
+:::
+
+Se o `client_id` ou o `redirect_uri` forem inválidos (incluindo URI `http://`), o Identra **não**
+redireciona: mostra a mensagem de erro na própria página.

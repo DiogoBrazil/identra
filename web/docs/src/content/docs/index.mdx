@@ -1,0 +1,43 @@
+---
+title: Identra Docs
+description: Integre login, proteção de APIs e gerenciamento de usuários ao Identra, com OpenID Connect e tokens vinculados a DPoP.
+template: splash
+tableOfContents: false
+---
+
+<div class="idt-home">
+<section class="idt-hero">
+<div>
+<h1>Login seguro para suas aplicações, sem segredo compartilhado.</h1>
+<p>O Identra autentica os usuários do seu domínio de identidade com OpenID Connect. Cada token emitido fica preso a uma chave do cliente (DPoP): copiado, ele não serve para nada.</p>
+<div class="idt-actions">
+<a class="idt-btn primary" href="/docs/comecando/inicio-rapido/">Fazer o início rápido</a>
+<a class="idt-btn secondary" href="/docs/comecando/">Entender o Identra</a>
+</div>
+</div>
+<ol class="idt-trace" aria-label="Requisições reais de um login em uma SPA de exemplo">
+<li class="reveal" style="--i:0"><span class="m">GET</span><span class="s redir">302</span><span>/realms/acme/authorize?…&amp;dpop_jkt=…</span></li>
+<li class="reveal" style="--i:1"><span class="m">GET</span><span class="s ok">200</span><span>/realms/acme/login</span></li>
+<li class="reveal" style="--i:2"><span class="m">POST</span><span class="s warn">400</span><span>/realms/acme/token</span><span class="note">use_dpop_nonce: o Identra exige um nonce na prova DPoP</span></li>
+<li class="reveal" style="--i:3"><span class="m">POST</span><span class="s ok">200</span><span>/realms/acme/token</span><span class="note">token_type DPoP, ID token e refresh token</span></li>
+<li class="reveal" style="--i:4"><span class="m">GET</span><span class="s ok">200</span><span>/realms/acme/userinfo</span></li>
+<li class="reveal" style="--i:5"><span class="m">GET</span><span class="s ok">200</span><span>api.acme.example/api/me</span><span class="note">sua API valida o token e a prova, sem chamar o Identra</span></li>
+</ol>
+</section>
+
+<h2 class="idt-section-title">O que você quer fazer?</h2>
+<div class="idt-paths">
+<a class="idt-path" href="/docs/integracao/frontend/"><strong>Login no meu frontend</strong><span>SPA ou app: Authorization Code com PKCE, DPoP no navegador, sessão, renovação e logout.</span></a>
+<a class="idt-path" href="/docs/integracao/backend/servidor-de-recursos/"><strong>Proteger minha API</strong><span>Validar o token de acesso e a prova DPoP em cada requisição, com as chaves públicas do domínio.</span></a>
+<a class="idt-path" href="/docs/integracao/backend/conta-de-servico/"><strong>Gerenciar usuários por um serviço</strong><span>Conta de serviço com <code>client_credentials</code>, <code>private_key_jwt</code> e requisições assinadas.</span></a>
+</div>
+
+<h2 class="idt-section-title">Referência</h2>
+<ul class="idt-quick">
+<li><a href="/docs/referencia/oidc/">Endpoints OpenID Connect</a></li>
+<li><a href="/docs/referencia/gerenciamento/">API de gerenciamento</a></li>
+<li><a href="/docs/configuracao/">Variáveis de ambiente</a></li>
+<li><a href="/docs/referencia/erros/">Erros</a></li>
+<li><a href="/docs/solucao-de-problemas/">Solução de problemas</a></li>
+</ul>
+</div>

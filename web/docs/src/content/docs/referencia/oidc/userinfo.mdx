@@ -1,0 +1,34 @@
+---
+title: userinfo
+description: "GET {emissor}/userinfo: declarações do usuário autenticado, com token DPoP."
+---
+
+```http
+GET /realms/acme/userinfo
+Authorization: DPoP <token de acesso>
+DPoP: <prova com htm=GET, htu={emissor}/userinfo e ath>
+```
+
+Não exige nonce. A chave da prova precisa ser a do `cnf.jkt` do token.
+
+Resposta real (escopos `openid profile email`, declarações padrão mapeadas para `name` e `email`):
+
+```json
+{
+  "sub": "01a276ce-f599-7596-b699-da2f0ef0b8bd",
+  "name": "Bruno Lima",
+  "email": "bruno@example.com",
+  "email_verified": false
+}
+```
+
+`email_verified` voltou `false` nesse teste, embora o usuário tivesse confirmado o e-mail pelo
+link de cadastro. O caso está registrado para avaliação; não use esse campo para decidir acesso.
+No Identra, só usuários com e-mail verificado conseguem entrar.
+
+O conteúdo depende dos escopos concedidos, do mapeamento de **Declarações padrão do token** do
+domínio e das declarações personalizadas da aplicação com destino userinfo. Atributos sensíveis
+nunca aparecem.
+
+Sem token válido ou com prova inválida, a resposta é `401` com `WWW-Authenticate: DPoP` e
+`error="invalid_token"` ou `error="invalid_dpop_proof"`.

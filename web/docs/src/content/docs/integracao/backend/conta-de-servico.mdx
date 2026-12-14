@@ -1,0 +1,137 @@
+---
+title: Conta de serviço
+description: "Usar a API de gerenciamento a partir de um backend: client_credentials com private_key_jwt, DPoP e assinatura HTTP RFC 9421."
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+import Snippet from '../../../../components/Snippet.astro';
+import Shot from '../../../../components/Shot.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+Uma conta de serviço é uma aplicação confidencial que age sem usuário: obtém tokens com
+`client_credentials` e chama a [API de gerenciamento](/docs/referencia/gerenciamento/) do próprio
+domínio (usuários, aplicações, configurações do domínio). O código vem de
+[`examples/go-service-account`](https://github.com/DiogoBrazil/identra/tree/main/examples/go-service-account)
+(biblioteca padrão do Go), validado contra um Identra local: listar, criar com idempotência,
+atualizar com `If-Match` e remover usuários.
+
+<Diagram name="conta-de-servico" alt="A conta de serviço pede token com client_assertion e prova DPoP, recebe use_dpop_nonce, repete com o nonce e recebe o token; depois assina a requisição e chama POST /api/v1/users." />
+
+## Três chaves diferentes
+
+| Chave | Registrada no Identra? | Para quê |
+|---|---|---|
+| `client_auth` | Sim, finalidade **client_auth** | Assinar a asserção `private_key_jwt` no `/token` |
+| `http_signature` | Sim, finalidade **http_signature** | Assinar cada requisição à API de gerenciamento (RFC 9421) |
+| DPoP | Não | Assinar as provas DPoP; o token fica preso a ela |
+
+As três são P-256 e **precisam ser diferentes**: o Identra recusa uma chave registrada usada como
+chave DPoP. As privadas nunca saem do seu ambiente.
+
+## Configuração
+
+<Steps>
+
+1. **Gere as chaves.**
+
+   ```sh
+   cd examples/go-service-account
+   go run . keygen    # grava secrets/client_auth.pem e secrets/http_signature.pem (0600)
+   ```
+
+   <Snippet file="go-service-account/main.go" region="keygen" />
+
+2. **Cadastre a aplicação** como **Confidencial (backend)**, marque **Conta de serviço** e as
+   permissões necessárias. Escolha o mínimo: `identra:users:read` para só ler.
+
+   <Shot name="client-create-service-account" alt="Cadastro da aplicação acme-sync como confidencial, com conta de serviço e as permissões Ler usuários e Gerenciar usuários marcadas." />
+
+3. **Registre as chaves públicas** em **Gerenciar credenciais**, uma com a finalidade
+   **Autenticação da aplicação (client_auth)** e outra com **Assinatura HTTP (http_signature)**,
+   usando os `kid` impressos pelo `keygen`.
+
+   <Shot name="client-keys-register" alt="Diálogo Credenciais e chaves públicas com a finalidade client_auth, o identificador da chave e a JWK colada." />
+
+4. **Configure o `.env`.**
+
+   <Snippet file="go-service-account/.env.example" />
+
+</Steps>
+
+## Obter o token
+
+A asserção `private_key_jwt` tem formato fixo:
+
+| Parte | Campos |
+|---|---|
+| Cabeçalho | `alg: "ES256"`, `typ: "client-authentication+jwt"`, `kid` da chave **client_auth** |
+| Corpo | `iss` = `sub` = `client_id`; `aud` = o emissor (uma string); `iat`, `exp` (no máximo 60 s depois), `jti` de uso único; `nbf` opcional. Nada além disso |
+
+<Snippet file="go-service-account/identra/proofs.go" region="assertion" />
+
+<Snippet file="go-service-account/identra/client.go" region="token" />
+
+O token recebido tem `aud: ["{emissor}/api/v1"]`, `sub` = `client_id`, `cnf.jkt` e as permissões
+em `scope`. Não há ID token nem token de atualização: peça outro token quando este expirar. Se
+`IDENTRA_SCOPE` estiver vazio, o Identra concede todas as permissões atuais da conta; se pedir uma
+não concedida, responde `400 invalid_scope`.
+
+## Assinar as requisições (RFC 9421)
+
+Toda chamada à API de gerenciamento, inclusive `GET`, leva:
+
+| Cabeçalho | Conteúdo |
+|---|---|
+| `Authorization` | `DPoP <token>` |
+| `DPoP` | Prova nova com `ath` (sem nonce) |
+| `Signature-Input` | `sig1=("@method" "@scheme" "@authority" "@path" "@query" "authorization" "dpop" ...);created=...;expires=...;nonce="...";keyid="...";alg="ecdsa-p256-sha256";tag="identra-management"` |
+| `Signature` | `sig1=:<assinatura base64>:` |
+| `Content-Type` e `Content-Digest` | Quando há corpo: `sha-256=:<base64>:` do corpo exato |
+| `Idempotency-Key` | Em `POST /users` e `POST /clients` |
+| `If-Match` | Em atualizações e remoções, com a versão atual (ETag) |
+
+Os componentes cobertos são sempre `@method`, `@scheme`, `@authority`, `@path`, `@query`,
+`authorization` e `dpop`, mais `idempotency-key` e `if-match` quando enviados e
+`content-type` e `content-digest` quando há corpo. `expires` vale no máximo 60 s depois de
+`created`; `nonce` é de uso único.
+
+<Snippet file="go-service-account/identra/httpsig.go" region="httpsig" />
+
+<Snippet file="go-service-account/identra/client.go" region="call" />
+
+## Usar a API
+
+<Snippet file="go-service-account/main.go" region="list" />
+
+<Snippet file="go-service-account/main.go" region="create" />
+
+<Snippet file="go-service-account/main.go" region="update" />
+
+Respostas reais observadas:
+
+| Situação | Resposta |
+|---|---|
+| Criar usuário | `201` com o usuário, `version: 1`, `ETag: "1"` e `verification_email_sent` |
+| Repetir com a mesma `Idempotency-Key` e o mesmo corpo | A resposta original, sem criar outro usuário |
+| Mesma chave, corpo diferente | `409` `https://identra.dev/problems/idempotency_conflict` |
+| E-mail já usado | `409` `duplicate_attribute` |
+| Atualizar com `If-Match` desatualizado | `412` |
+| Token só com `identra:users:read` tentando criar | `403` `insufficient_scope`, "Permission identra:users:write is required" |
+
+<Aside type="note">
+Em uma nova tentativa depois de falha de rede, **reuse a mesma `Idempotency-Key`**, mas gere prova
+DPoP, `nonce` e assinatura novos.
+</Aside>
+
+## O que uma conta de serviço não pode fazer
+
+Gerenciar credenciais de aplicações, criar ou alterar contas de serviço, alterar a si mesma e
+trocar o logotipo do domínio são operações reservadas aos administradores no console. A cada
+chamada o Identra confere de novo a aplicação, as chaves e as permissões: desativar a aplicação,
+revogar uma chave ou retirar uma permissão vale imediatamente.
+
+## Testes do exemplo
+
+```sh
+go test ./...                               # offline, contra um Identra simulado
+IDENTRA_LIVE=1 go test -run TestLive -v .   # contra o Identra do .env
+```

@@ -1,0 +1,49 @@
+---
+title: Logout
+description: "Revogar o token de atualização, encerrar a sessão SSO e voltar para a aplicação."
+---
+import { Aside } from '@astrojs/starlight/components';
+import Snippet from '../../../../components/Snippet.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+Sair tem três partes, nesta ordem:
+
+1. **Revogar o token de atualização** no `/revoke`. Uma aplicação pública envia só `token`,
+   `token_type_hint` e `client_id`; não precisa de prova DPoP.
+2. **Apagar o estado local**: tokens, nonce guardado e a chave DPoP.
+3. **Encerrar a sessão SSO** redirecionando o navegador ao `end_session_endpoint` (`/logout`) com
+   `id_token_hint`, `client_id` e `post_logout_redirect_uri`.
+
+<Diagram name="logout" alt="O usuário clica em sair; o frontend revoga o refresh token, apaga a sessão local e a chave DPoP, e redireciona ao /logout do Identra com id_token_hint; o Identra encerra a sessão SSO, notifica backends com back-channel logout e redireciona ao post_logout_redirect_uri." />
+
+<Snippet file="spa-typescript/src/oidc/client.ts" region="logout" />
+
+Resultado verificado no exemplo: `POST /revoke` responde `200`; `GET /logout` com `id_token_hint`
+responde `302` para o `post_logout_redirect_uri`; um novo **Entrar** mostra a página de login,
+porque a sessão SSO acabou.
+
+## Parâmetros do `/logout`
+
+| Parâmetro | Uso |
+|---|---|
+| `id_token_hint` | ID token recebido no login. Com ele, o Identra encerra a sessão sem pedir confirmação |
+| `client_id` | Identificador da aplicação |
+| `post_logout_redirect_uri` | Deve ser exatamente um dos **Redirecionamento após sair (logout)** da aplicação |
+| `state` | Opcional; devolvido no redirecionamento |
+| `ui_locales` | Opcional; `pt-BR` ou `en` |
+
+<Aside type="note">
+Sem `id_token_hint`, o Identra mostra a página de confirmação (`/realms/{slug}/logout/confirm`) e
+o usuário decide se encerra a sessão.
+</Aside>
+
+## Logout em outras aplicações (back-channel)
+
+Se outras aplicações do domínio mantêm sessão própria no servidor, configure nelas
+**Encerramento de sessão em segundo plano (back-channel logout)** com uma URL HTTPS acessível pela
+internet: por proteção contra SSRF, o Identra não entrega a endereços privados, de loopback ou
+link-local (HTTP só é aceito fora do ambiente de produção). Quando a
+sessão SSO termina, o Identra envia a essa URL um `POST` com `logout_token=<JWT>` (formulário). O
+JWT (`typ: logout+jwt`, ES256, assinado com as chaves do domínio) traz `iss`, `aud`, `iat`, `exp`,
+`jti`, `sub`, `sid` e `events` com `http://schemas.openid.net/event/backchannel-logout`. Valide-o como um
+ID token (assinatura via JWKS, `iss`, `aud`) e encerre as sessões locais com aquele `sid`.

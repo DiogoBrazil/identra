@@ -1,0 +1,26 @@
+---
+title: Endpoints OpenID Connect
+description: "Todos os endpoints de um domínio de identidade, com métodos, autenticação e DPoP."
+---
+
+Todos os endpoints ficam abaixo do emissor do domínio, `{emissor}` =
+`https://sso.example.com/realms/{slug}`. Prefira lê-los do [discovery](/docs/referencia/oidc/discovery/)
+a montá-los à mão.
+
+| Endpoint | Método | Autenticação da aplicação | DPoP | CORS |
+|---|---|---|---|---|
+| [`/.well-known/openid-configuration`](/docs/referencia/oidc/discovery/) | GET | — | — | Qualquer origem |
+| [`/jwks`](/docs/referencia/oidc/jwks/) | GET | — | — | Qualquer origem |
+| [`/authorize`](/docs/referencia/oidc/authorize/) | GET | — (navegação) | `dpop_jkt` obrigatório | — |
+| [`/token`](/docs/referencia/oidc/token/) | POST | Pública: `client_id`. Confidencial: `private_key_jwt` | Prova obrigatória, com nonce | Origens cadastradas |
+| [`/userinfo`](/docs/referencia/oidc/userinfo/) | GET | Token de acesso `DPoP` | Prova com `ath` | Origens cadastradas |
+| [`/introspect`](/docs/referencia/oidc/introspect/) | POST | Somente `private_key_jwt` | — | Origens cadastradas |
+| [`/revoke`](/docs/referencia/oidc/revoke/) | POST | Pública: `client_id`. Confidencial: `private_key_jwt` | — | Origens cadastradas |
+| [`/logout`](/docs/referencia/oidc/logout/) | GET | — (navegação) | — | — |
+
+"Origens cadastradas" são as **Origens permitidas (CORS)** de qualquer aplicação do domínio
+(atualizadas em até 30 s). As respostas não liberam credenciais (cookies) e expõem os cabeçalhos
+`DPoP-Nonce` e `WWW-Authenticate`.
+
+Algoritmo único: **ES256**. Fluxos: `authorization_code`, `refresh_token`,
+`client_credentials`. `response_type`: somente `code`.

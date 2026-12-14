@@ -1,0 +1,54 @@
+---
+title: O que é o Identra
+description: Provedor de identidade OpenID Connect com tokens vinculados a DPoP, sem segredos compartilhados.
+---
+import Diagram from '../../../components/Diagram.astro';
+
+O Identra é um provedor de identidade (IdP): ele guarda os usuários, mostra as páginas de login e
+cadastro e emite tokens para as suas aplicações, usando **OAuth 2.0** e **OpenID Connect**. Suas
+aplicações não veem nem armazenam senhas.
+
+<Diagram name="arquitetura" alt="O navegador acessa o frontend, que redireciona ao Identra para login e recebe um code; o frontend chama o backend com um token DPoP; o backend usa as chaves públicas do Identra; um serviço usa a API de gerenciamento com client_credentials e assinatura HTTP." />
+
+## Quando usar
+
+- Você tem uma ou mais aplicações (web, móvel, APIs) e quer um login único para os usuários.
+- Você quer que as APIs aceitem só tokens emitidos para elas e impossíveis de reutilizar por quem
+  os interceptar.
+- Você precisa criar e administrar usuários a partir de outro sistema, por uma API.
+
+## O que é diferente de outros provedores
+
+O Identra é deliberadamente estrito. Algumas práticas comuns em outros provedores **não existem
+aqui**:
+
+| Prática comum | No Identra |
+|---|---|
+| Token `Bearer` | Todo token de acesso é **DPoP** (RFC 9449): vale só junto com uma prova assinada pela chave do cliente. `Bearer` é recusado. |
+| `client_secret` | Não existe. Aplicações confidenciais se autenticam com **`private_key_jwt`** (chave privada que só elas têm). |
+| Fluxo implícito, senha (ROPC) | Apenas `authorization_code` (com PKCE S256 obrigatório), `refresh_token` e `client_credentials`. |
+| HTTP em `localhost` | As URIs de redirecionamento precisam ser **HTTPS**, inclusive em desenvolvimento. |
+| Algoritmos RSA/HMAC | Apenas **ES256** (P-256) para tokens, asserções e provas. |
+
+## Divisão de responsabilidades
+
+| Quem | Responde por |
+|---|---|
+| **Identra** | Páginas de login, cadastro, MFA (TOTP), consentimento e conta; sessões SSO; emissão, renovação e revogação de tokens; chaves de assinatura (JWKS); registros de auditoria. |
+| **Administrador do domínio** | Cria o domínio de identidade, os atributos do usuário, as aplicações e suas credenciais no console. |
+| **Seu frontend** | Iniciar o login, gerar PKCE, `state`, `nonce` e a chave DPoP, tratar o callback, guardar tokens e chamar APIs com provas DPoP. |
+| **Sua API (backend)** | Validar o token de acesso e a prova DPoP em cada requisição e decidir o que o usuário pode fazer. |
+| **Seu serviço (conta de serviço)** | Guardar as chaves privadas, obter tokens com `client_credentials` e assinar as chamadas à API de gerenciamento. |
+
+## Termos usados nesta documentação
+
+Os nomes seguem o console. O termo técnico em inglês aparece entre parênteses quando ajuda:
+
+- **Domínio de identidade** (realm): espaço isolado de usuários, aplicações e configurações. Cada
+  um tem seu emissor, por exemplo `https://sso.example.com/realms/acme`.
+- **Aplicação** (client): o que pede tokens ao Identra, como uma SPA, um app ou um serviço.
+- **Atributos do usuário**: o perfil configurável (e-mail, nome...).
+- **Declarações do token** (claims): os campos dentro de um token.
+- **Administrador do domínio** e **Administrador global**: perfis do console.
+
+Siga para o [início rápido](/docs/comecando/inicio-rapido/) para ver tudo isso funcionando.

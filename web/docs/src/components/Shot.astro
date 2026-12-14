@@ -1,0 +1,21 @@
+---
+// Console or sign-in page screenshot, captured from a local Identra with fictitious data
+// (scripts/screenshots.md). Astro converts it to WebP at build time.
+import { Image } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+	name: string;
+	alt: string;
+	caption?: string;
+}
+const { name, alt, caption } = Astro.props;
+const shots = import.meta.glob<{ default: ImageMetadata }>('../assets/screens/*.png', { eager: true });
+const shot = shots[`../assets/screens/${name}.png`];
+if (!shot) throw new Error(`Screenshot not found: ${name}`);
+---
+
+<figure class="idt-shot">
+	<Image src={shot.default} alt={alt} format="webp" quality={82} widths={[640, 1100]} sizes="(min-width: 50rem) 46rem, 100vw" />
+	{caption && <figcaption>{caption}</figcaption>}
+</figure>

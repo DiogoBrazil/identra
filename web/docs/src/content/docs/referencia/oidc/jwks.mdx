@@ -1,0 +1,32 @@
+---
+title: jwks
+description: "GET {emissor}/jwks: chaves públicas que assinam os tokens do domínio."
+---
+
+```http
+GET /realms/acme/jwks
+```
+
+Público, liberado para qualquer origem. Contém as chaves públicas EC P-256 que assinam ID tokens,
+tokens de acesso JWT e logout tokens do domínio:
+
+```json
+{
+  "keys": [
+    {
+      "kty": "EC",
+      "crv": "P-256",
+      "alg": "ES256",
+      "use": "sig",
+      "kid": "…",
+      "x": "…",
+      "y": "…"
+    }
+  ]
+}
+```
+
+- Escolha a chave pelo `kid` do cabeçalho do token.
+- Guarde o JWKS em cache e recarregue quando aparecer um `kid` desconhecido (rotação), com um
+  intervalo mínimo entre recargas.
+- Aceite apenas `alg: ES256`.

@@ -1,0 +1,91 @@
+---
+title: token
+description: "POST {emissor}/token: troca do code, renovação e client_credentials, sempre com prova DPoP e nonce."
+---
+
+```http
+POST /realms/acme/token
+Content-Type: application/x-www-form-urlencoded
+DPoP: <prova com htm=POST, htu={emissor}/token e nonce>
+```
+
+O corpo é um formulário; parâmetros na query string ou repetidos são recusados. Toda chamada leva
+uma prova DPoP, e o Identra exige nela um nonce emitido pelo servidor (veja
+[o desafio](#desafio-de-nonce)).
+
+## `authorization_code`
+
+| Parâmetro | Obrigatório | Valor |
+|---|---|---|
+| `grant_type` | Sim | `authorization_code` |
+| `code` | Sim | Recebido no callback; uso único |
+| `redirect_uri` | Sim | O mesmo usado no `/authorize` |
+| `code_verifier` | Sim | PKCE |
+| `client_id` | Pública | Identificador da aplicação |
+| `client_assertion_type`, `client_assertion` | Confidencial | `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` e a asserção `private_key_jwt` |
+
+A prova precisa ser assinada pela chave cujo thumbprint foi enviado em `dpop_jkt`.
+
+## `refresh_token`
+
+| Parâmetro | Obrigatório | Valor |
+|---|---|---|
+| `grant_type` | Sim | `refresh_token` |
+| `refresh_token` | Sim | O último recebido |
+| `client_id` ou asserção | Sim | Como acima |
+
+Aplicação pública: prova da **mesma** chave do login. A resposta traz um novo `refresh_token`; o
+anterior deixa de valer, e reusá-lo revoga a família.
+
+## `client_credentials`
+
+Somente contas de serviço.
+
+| Parâmetro | Obrigatório | Valor |
+|---|---|---|
+| `grant_type` | Sim | `client_credentials` |
+| `client_assertion_type` | Sim | `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` |
+| `client_assertion` | Sim | Asserção assinada com a chave `client_auth` |
+| `scope` | Não | Permissões `identra:*` desejadas; vazio = todas as concedidas |
+
+## Desafio de nonce
+
+```http
+HTTP/1.1 400 Bad Request
+DPoP-Nonce: <nonce>
+
+{"error":"use_dpop_nonce","error_description":"fresh DPoP nonce is required"}
+```
+
+Repita **uma vez** com uma prova nova contendo `"nonce": "<nonce>"`, e, em aplicações
+confidenciais, também com uma asserção nova (o `jti` dela é de uso único). Guarde o nonce para a
+próxima chamada.
+
+## Resposta
+
+```json
+{
+  "access_token": "…",
+  "token_type": "DPoP",
+  "expires_in": 300,
+  "refresh_token": "…",
+  "id_token": "…",
+  "scope": "openid profile email offline_access"
+}
+```
+
+`id_token` vem em `authorization_code` com `openid`; `refresh_token`, com `offline_access` e o
+token de atualização habilitado na aplicação. `client_credentials` devolve só o token de acesso.
+
+## Erros
+
+| Status e `error` | Causa |
+|---|---|
+| `400 use_dpop_nonce` | Prova sem o nonce atual. Normal na primeira chamada |
+| `400 invalid_dpop_proof` | Sem cabeçalho `DPoP`, prova malformada, expirada, reutilizada, com `htu`/`htm` errados ou chave diferente do `dpop_jkt` |
+| `400 invalid_grant` | `code` inválido, expirado ou já usado; `code_verifier` errado; refresh token revogado, expirado ou reutilizado; sessão encerrada |
+| `401 invalid_client` | Asserção inválida (`invalid client assertion`): `kid` desconhecido ou revogado, `aud` diferente do emissor, assinatura ou `jti` repetido |
+| `400 invalid_scope` | Escopo ou permissão não concedidos |
+| `400 unsupported_grant_type` | Fluxo não suportado (por exemplo `password`) |
+| `400 invalid_request` | Corpo que não é formulário, parâmetros na query ou repetidos |
+| `429 temporarily_unavailable` | Limite de taxa; respeite `Retry-After` (60 s) |

@@ -1,0 +1,9 @@
+flowchart LR
+  U([Usuário]) --> N[Navegador]
+  N -->|página da aplicação| F[Frontend SPA]
+  F -->|redireciona para login| I[(Identra<br/>domínio de identidade)]
+  I -->|code no callback| F
+  F -->|token DPoP + prova| B[Backend / sua API]
+  B -.->|chaves públicas JWKS| I
+  S[Serviço backend<br/>conta de serviço] -->|client_credentials<br/>+ assinatura HTTP| M[API de gerenciamento<br/>do Identra]
+  M --- I

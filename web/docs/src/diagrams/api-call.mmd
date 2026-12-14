@@ -1,0 +1,17 @@
+sequenceDiagram
+  participant F as Frontend
+  participant B as Backend (sua API)
+  participant I as Identra
+  F->>F: nova prova DPoP (htm, htu, ath)
+  F->>B: GET /api/me<br/>Authorization: DPoP token<br/>DPoP: prova
+  B->>I: GET /jwks (só na primeira vez ou kid novo)
+  I-->>B: chaves públicas
+  B->>B: valida token: assinatura, iss, aud, exp, cnf.jkt
+  B->>B: valida prova: chave = cnf.jkt, htm, htu, ath, jti único
+  alt válido
+    B-->>F: 200
+  else inválido ou expirado
+    B-->>F: 401 WWW-Authenticate: DPoP error=...
+    F->>I: renova com refresh token
+    F->>B: repete com token e prova novos
+  end

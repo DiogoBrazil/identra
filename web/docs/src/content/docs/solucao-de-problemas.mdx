@@ -1,0 +1,113 @@
+---
+title: Solução de problemas
+description: "Sintomas comuns na integração com o Identra, suas causas e como resolver."
+---
+
+## "This client's redirect_uri is http and is not allowed"
+
+- **Causa:** URI de redirecionamento HTTP. O Identra só redireciona para HTTPS, também em
+  `localhost`, embora o console aceite cadastrar `http://`.
+- **Resolução:** sirva a aplicação em HTTPS (certificado local, por exemplo com
+  `@vitejs/plugin-basic-ssl` ou mkcert) e cadastre a URI `https://`.
+
+## "The requested redirect_uri is missing in the client configuration"
+
+- **Causa:** o `redirect_uri` enviado não é idêntico a uma URI cadastrada (barra final, porta,
+  maiúsculas, `http` x `https`).
+- **Resolução:** copie a URI exatamente como está em **URIs de redirecionamento**.
+
+## `invalid_request: valid dpop_jkt is required`
+
+- **Causa:** falta `dpop_jkt` no `/authorize`.
+- **Resolução:** envie o thumbprint RFC 7638 da chave DPoP que fará a troca do `code`.
+
+## O primeiro `POST /token` sempre falha com `use_dpop_nonce`
+
+- **É esperado.** Repita uma vez com uma prova nova contendo o `DPoP-Nonce` recebido. Se a segunda
+  tentativa também falhar, confira se a prova nova tem `jti` novo e o campo `nonce`.
+
+## `invalid_dpop_proof` no `/token` ou no `/userinfo`
+
+| Diagnóstico | Resolução |
+|---|---|
+| `htu` com query string, fragmento ou outro host | Use `scheme://host/path` exatamente como chamado |
+| `jwk` com membros extras (por exemplo `ext` do WebCrypto) ou `kid` no cabeçalho | Envie só `kty`, `crv`, `x`, `y` |
+| Mesma prova usada duas vezes | Gere prova nova por requisição |
+| Relógio do cliente adiantado ou atrasado | Sincronize o relógio (tolerância de 5 s; validade de 60 s) |
+| Chave diferente da usada no login (`dpop_jkt`/`cnf.jkt`) | Reutilize a mesma chave na aplicação pública |
+| Falta `ath` no `/userinfo` | Inclua o hash do token de acesso |
+
+## `invalid_grant` ao renovar
+
+- **Causas:** refresh token já usado (a rotação devolve um novo a cada uso), sessão encerrada por
+  logout ou expirada, ou renovações simultâneas que usaram o mesmo token.
+- **Resolução:** guarde sempre o refresh token mais recente, serialize as renovações e, se
+  persistir, faça novo login. Reusar um refresh token antigo revoga a família inteira.
+
+## A API recusa o token (`401 invalid_token`)
+
+| Diagnóstico | Resolução |
+|---|---|
+| `aud` não contém a API | Adicione o identificador da API em **Audiências adicionais** da aplicação |
+| Emissor diferente (`http` x `https`, barra final, outro domínio) | Configure o emissor exatamente como no discovery |
+| `typ` não é `at+jwt` | Envie o token de acesso, não o ID token |
+| Token opaco | Use introspecção, ou mude **Formato do token de acesso** para JWT |
+| `kid` desconhecido | Recarregue o JWKS (rotação de chaves) |
+| Esquema `Bearer` | Use `Authorization: DPoP` |
+
+## `htu` não confere atrás de proxy
+
+- **Causa:** a API monta a URL esperada com o endereço interno (`http://10.0.0.5:8080`) e o
+  cliente assinou a URL pública.
+- **Resolução:** configure a origem pública da API e compare o `htu` com ela; não confie em
+  `Host` ou `X-Forwarded-*` sem validação.
+
+## Erro de CORS no navegador
+
+| Chamada | Resolução |
+|---|---|
+| Ao Identra (`/token`, `/userinfo`, `/revoke`) | Cadastre a origem exata da SPA (sem barra final) em **Origens permitidas (CORS)**; a alteração vale em até 30 s |
+| À sua API | Configure CORS na API aceitando `Authorization` e `DPoP` e expondo `WWW-Authenticate` |
+
+## `/introspect` responde `{"active": false}` para um token válido
+
+- **Causas:** quem pergunta não obteve o token nem está no `aud` dele; ou o token é de conta de
+  serviço (`client_credentials`), que não é introspectável.
+- **Resolução:** introspecte com uma aplicação confidencial listada em **Audiências adicionais**
+  da aplicação que obteve o token.
+
+## Nome e e-mail não aparecem no ID token
+
+- **Causa:** por padrão, as declarações padrão ficam só em `/userinfo`.
+- **Resolução:** chame `/userinfo` ou ative **Incluir declarações padrão no ID token**. Confira
+  também o mapeamento em **Declarações padrão do token** do domínio e os escopos pedidos.
+
+## O link "Criar conta" não aparece
+
+- **Causa:** autocadastro desativado, ou domínio sem um atributo de e-mail publicado.
+- **Resolução:** publique os atributos do usuário com um campo de e-mail e ative **Permitir
+  autocadastro de novos usuários**. O envio de e-mail precisa estar configurado na instância para
+  o link de confirmação chegar.
+
+## API de gerenciamento: `401 unauthorized` com "Valid HTTP message signature required"
+
+| Diagnóstico | Resolução |
+|---|---|
+| Componente faltando | Cubra `@method` `@scheme` `@authority` `@path` `@query` `authorization` `dpop`, e os condicionais |
+| `@query` | Use `?` sozinho quando não há query |
+| `@authority` | Host em minúsculas, com a porta se não for a padrão |
+| `Content-Digest` | SHA-256 dos bytes **exatos** enviados, formato `sha-256=:base64:` |
+| `keyid` | Uma chave registrada com a finalidade **http_signature** (não a `client_auth`) |
+| `expires` | No máximo 60 s depois de `created` |
+| Parâmetros | `alg="ecdsa-p256-sha256"` e `tag="identra-management"`; sem parâmetros extras |
+| `Content-Encoding` | Não comprima o corpo |
+
+## `409 idempotency_conflict`
+
+- **Causa:** `Idempotency-Key` reaproveitada com outro corpo.
+- **Resolução:** gere uma chave por operação e reuse-a só para repetir a **mesma** operação.
+
+## `403 insufficient_scope` na API de gerenciamento
+
+- **Causa:** a permissão não foi concedida à conta de serviço, ou não foi pedida em `scope`.
+- **Resolução:** marque a permissão no console e peça um token novo.

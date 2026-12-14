@@ -24,6 +24,9 @@ node_modules/
 web/admin/dist/*
 !web/admin/dist/.gitkeep
 web/admin/.svelte-kit/
+web/docs/dist/*
+!web/docs/dist/.gitkeep
+web/docs/.astro/
 
 # IDE / OS
 .DS_Store

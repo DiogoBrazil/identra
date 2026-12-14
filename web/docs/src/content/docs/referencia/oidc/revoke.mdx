@@ -1,0 +1,24 @@
+---
+title: revoke
+description: "POST {emissor}/revoke: revogação de tokens (RFC 7009)."
+---
+
+```http
+POST /realms/acme/revoke
+Content-Type: application/x-www-form-urlencoded
+
+token=<refresh token>&token_type_hint=refresh_token&client_id=acme-web
+```
+
+| Parâmetro | Obrigatório | Valor |
+|---|---|---|
+| `token` | Sim | Token a revogar (de preferência o refresh token) |
+| `token_type_hint` | Não | `refresh_token` ou `access_token` |
+| `client_id` | Pública | Identificador da aplicação |
+| `client_assertion_type`, `client_assertion` | Confidencial | `private_key_jwt` |
+
+Não exige prova DPoP. A resposta é `200` com corpo vazio, também para tokens desconhecidos, como
+pede a RFC 7009. Verificado: a SPA de exemplo revoga o refresh token no logout e recebe `200`.
+
+A busca do token é feita no escopo da aplicação autenticada: o token de outra aplicação é tratado
+como desconhecido.
