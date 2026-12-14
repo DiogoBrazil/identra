@@ -28,12 +28,12 @@
   }
 
   const navItems: NavItem[] = [
-    { id: 'realms', label: 'Realms', icon: 'layers', group: 'platform', requiresRealm: false },
-    { id: 'audit', label: 'Registro de auditoria', icon: 'activity', group: 'platform', requiresRealm: false },
+    { id: 'realms', label: 'Domínios de identidade', icon: 'layers', group: 'platform', requiresRealm: false },
+    { id: 'audit', label: 'Registros de auditoria', icon: 'activity', group: 'platform', requiresRealm: false },
     { id: 'security', label: 'Segurança da conta', icon: 'shield', group: 'platform', requiresRealm: false },
-    { id: 'clients', label: 'Clientes OIDC', icon: 'apps', group: 'realm', requiresRealm: true },
+    { id: 'clients', label: 'Aplicações', icon: 'apps', group: 'realm', requiresRealm: true },
     { id: 'users', label: 'Usuários', icon: 'users', group: 'realm', requiresRealm: true },
-    { id: 'schema', label: 'Esquema de usuários', icon: 'braces', group: 'realm', requiresRealm: true },
+    { id: 'schema', label: 'Atributos do usuário', icon: 'braces', group: 'realm', requiresRealm: true },
     { id: 'keys', label: 'Chaves de assinatura', icon: 'key', group: 'realm', requiresRealm: true }
   ];
 
@@ -64,7 +64,7 @@
         selectedRealmID = list[0].id;
       }
     } catch (err) {
-      shellError = err instanceof Error ? err.message : 'Não foi possível carregar os realms.';
+      shellError = err instanceof Error ? err.message : 'Não foi possível carregar os domínios de identidade.';
     }
   }
 
@@ -156,7 +156,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <span class="text-[0.9375rem] font-semibold tracking-tight text-white">Identra</span>
-                <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.2 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]">
+                <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.2 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]" title="Provedor de identidade">
                   IdP
                 </span>
               </div>
@@ -178,7 +178,7 @@
         <div class="rounded-lg border border-[#262a30] bg-[#16191d] p-2.5 space-y-2">
           <div class="flex items-center justify-between gap-2">
             <label for="realm-switcher" class="text-[11px] font-semibold uppercase tracking-wider text-[#8f96a3]">
-              Realm ativo
+              Domínio de identidade
             </label>
             {#if selectedRealm}
               <span class="inline-flex items-center gap-1 text-[11px] text-[#9aa0aa]">
@@ -196,7 +196,7 @@
             class="rail-select"
           >
             {#if realms.length === 0}
-              <option value="">Nenhum realm cadastrado</option>
+              <option value="">Nenhum domínio de identidade cadastrado</option>
             {:else}
               {#each realms as r (r.id)}
                 <option value={r.id}>{r.display_name} ({r.slug})</option>
@@ -245,7 +245,7 @@
                 <button
                   type="button"
                   disabled={item.requiresRealm && !selectedRealmID}
-                  title={item.requiresRealm && !selectedRealmID ? 'Crie ou selecione um realm primeiro' : undefined}
+                  title={item.requiresRealm && !selectedRealmID ? 'Crie ou selecione um domínio de identidade primeiro' : undefined}
                   onclick={() => navigate(item.id)}
                   aria-current={activeSection === item.id ? 'page' : undefined}
                   class="rail-nav-btn"
@@ -268,7 +268,7 @@
           <div class="min-w-0 flex-1">
             <p class="text-xs font-medium text-[#f4f4f1] truncate" title={actor.email}>{actor.email}</p>
             <p class="text-[11px] text-[#8f96a3] truncate">
-              {actor.is_global_admin ? 'Administrador global' : 'Administrador do realm'}
+              {actor.is_global_admin ? 'Administrador global' : 'Administrador do domínio'}
             </p>
           </div>
         </div>
@@ -319,7 +319,7 @@
             <div class="hidden md:flex items-center gap-1.5 rounded-md border border-[#e3e2db] bg-[#f6f6f3] pl-2.5 pr-1 py-0.5">
               <span class="text-[11px] text-[#656b75]">Emissor</span>
               <code class="text-[11px] font-medium text-[#141619]">/realms/{selectedRealm.slug}</code>
-              <CopyButton value={`${window.location.origin}/realms/${selectedRealm.slug}/.well-known/openid-configuration`} label="Copiar URL de descoberta OIDC" />
+              <CopyButton value={`${window.location.origin}/realms/${selectedRealm.slug}/.well-known/openid-configuration`} label="Copiar URL de descoberta OpenID Connect" />
             </div>
             <Badge
               tone={selectedRealm.status === 'active' ? 'success' : 'neutral'}
@@ -372,13 +372,13 @@
           <div class="surface-card">
             <EmptyState
               icon="layers"
-              title="Nenhum realm selecionado"
-              description="Crie ou selecione um realm no menu lateral para configurar clientes OIDC, usuários, esquema dinâmico e chaves de assinatura."
+              title="Nenhum domínio de identidade selecionado"
+              description="Crie ou selecione um domínio de identidade no menu lateral para configurar aplicações, usuários, atributos do usuário e chaves de assinatura."
             >
               {#snippet action()}
                 <button type="button" onclick={() => navigate('realms')} class="btn btn-primary btn-sm">
                   <Icon name="layers" size={14} />
-                  <span>Ir para Realms</span>
+                  <span>Ir para Domínios de identidade</span>
                 </button>
               {/snippet}
             </EmptyState>

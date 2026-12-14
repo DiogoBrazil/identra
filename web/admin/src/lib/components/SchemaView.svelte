@@ -160,7 +160,7 @@
       if (err instanceof ApiError && err.status === 404) {
         loadFrom(null);
       } else {
-        errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar o esquema publicado.';
+        errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os atributos do usuário.';
       }
     } finally {
       loading = false;
@@ -221,10 +221,10 @@
       published = res.schema;
       lastImpact = res.impact;
       loadFrom(published);
-      feedback = `Esquema v${res.schema.version_number} publicado com sucesso.`;
+      feedback = `Atributos do usuário v${res.schema.version_number} publicados com sucesso.`;
       return true;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível publicar o esquema.';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível publicar os atributos do usuário.';
       return false;
     } finally {
       busy = false;
@@ -235,7 +235,7 @@
 <div class="space-y-5">
   <PageHeader
     headingId="schema-heading"
-    title="Esquema de usuários"
+    title="Atributos do usuário"
     description="Defina os atributos do perfil, identifique campos de login e simule em modais os formulários de cadastro, conta e contrato JSON."
   >
     {#snippet meta()}
@@ -295,7 +295,7 @@
   {#if !loading && !published}
     <Alert
       tone="warning"
-      title="Nenhum esquema publicado"
+      title="Nenhum conjunto de atributos publicado"
       message="Revise os atributos sugeridos abaixo e clique em 'Revisar e publicar' para liberar o cadastro de usuários e o autocadastro."
     />
   {/if}
@@ -315,7 +315,7 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">Carregando esquema de usuários…</div>
+    <div class="surface-card p-10 text-center text-sm text-[#656b75]">Carregando atributos do usuário…</div>
   {:else}
     <!-- Toolbar -->
     {#if attrs.length > 0}
@@ -327,7 +327,7 @@
             </span>
             <input
               type="search"
-              aria-label="Filtrar atributos do esquema"
+              aria-label="Filtrar atributos do usuário"
               placeholder="Buscar por rótulo, identificador ou tipo…"
               bind:value={attrSearch}
               oninput={() => { currentPage = 1; }}
@@ -359,7 +359,7 @@
         <EmptyState
           icon="braces"
           title="Nenhum atributo definido"
-          description="Adicione o primeiro atributo (ou comece por um modelo rápido) para estruturar os perfis deste realm."
+          description="Adicione o primeiro atributo (ou comece por um modelo rápido) para estruturar os perfis deste domínio de identidade."
         >
           {#snippet action()}
             <button
@@ -395,7 +395,7 @@
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div tabindex="0" role="region" aria-labelledby="schema-heading" class="table-wrapper">
         <table class="responsive-table">
-          <caption class="visually-hidden">Atributos do esquema de usuários do realm</caption>
+          <caption class="visually-hidden">Atributos do usuário do domínio de identidade</caption>
           <thead>
             <tr>
               <th scope="col">Ordem</th>
@@ -506,7 +506,7 @@
     <section aria-labelledby="schema-tools-heading" class="space-y-3 pt-1">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 id="schema-tools-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
-          Simulações e contrato do esquema
+          Simulações e contrato dos atributos
         </h2>
         {#if published?.published_at}
           <span class="text-xs text-[#656b75] tabular-nums">
@@ -522,7 +522,7 @@
               <span class="flex items-center justify-center size-8 rounded-lg bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
                 <Icon name="eye" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Preview de Cadastro</h3>
+              <h3 class="text-sm font-semibold text-[#141619]">Prévia de cadastro</h3>
             </div>
             <Badge tone="neutral" label={`${registerCount} campo(s)`} />
           </header>
@@ -544,7 +544,7 @@
               <span class="flex items-center justify-center size-8 rounded-lg bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
                 <Icon name="users" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Preview Minha Conta</h3>
+              <h3 class="text-sm font-semibold text-[#141619]">Prévia de Minha conta</h3>
             </div>
             <Badge tone="neutral" label={`${accountFields.length} campo(s)`} />
           </header>

@@ -93,12 +93,12 @@
 
   const stats = $derived([
     {
-      label: 'Realms cadastrados',
+      label: 'Domínios cadastrados',
       value: realms.length,
-      meta: 'Ambientes isolados'
+      meta: 'Domínios de identidade isolados'
     },
     {
-      label: 'Realms ativos',
+      label: 'Domínios ativos',
       value: realms.filter((r) => r.status === 'active').length,
       meta: `${realms.filter((r) => r.status !== 'active').length} desativado(s)`
     },
@@ -201,11 +201,11 @@
         }
       });
       createModal?.close();
-      feedback = `Realm "${created.slug}" criado e selecionado como ambiente ativo.`;
+      feedback = `Domínio de identidade "${created.slug}" criado e selecionado como ambiente ativo.`;
       onSelectRealm(created.id);
       await onChanged();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível criar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível criar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -237,10 +237,10 @@
         }
       });
       editModal?.close();
-      feedback = `Configurações do realm "${editing.slug}" atualizadas.`;
+      feedback = `Configurações do domínio de identidade "${editing.slug}" atualizadas.`;
       await onChanged();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -253,10 +253,10 @@
     try {
       await disableRealm(disabling.id, disabling.version);
       disableModal?.close();
-      feedback = `Realm "${disabling.slug}" desativado.`;
+      feedback = `Domínio de identidade "${disabling.slug}" desativado.`;
       await onChanged();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -267,10 +267,10 @@
     errorMsg = '';
     try {
       await enableRealm(r.id, r.version);
-      feedback = `Realm "${r.slug}" reativado.`;
+      feedback = `Domínio de identidade "${r.slug}" reativado.`;
       await onChanged();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o realm.';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -283,10 +283,10 @@
     try {
       const updated = await disableRealm(deleting.id, deleting.version);
       deleting = updated;
-      feedback = `Realm "${updated.slug}" desativado.`;
+      feedback = `Domínio de identidade "${updated.slug}" desativado.`;
       await onChanged();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -298,7 +298,7 @@
       parts.push(`${usersCount} ${usersCount === 1 ? 'usuário vinculado' : 'usuários vinculados'}`);
     }
     if (clientsCount > 0) {
-      parts.push(`${clientsCount} ${clientsCount === 1 ? 'cliente OIDC vinculado' : 'clientes OIDC vinculados'}`);
+      parts.push(`${clientsCount} ${clientsCount === 1 ? 'aplicação vinculada' : 'aplicações vinculadas'}`);
     }
     return parts.join(' e ');
   }
@@ -314,7 +314,7 @@
       const targetSlug = deleting.slug;
       await deleteRealm(deleting.id, deleting.version);
       deleteModal?.close();
-      feedback = `Realm "${targetSlug}" excluído permanentemente.`;
+      feedback = `Domínio de identidade "${targetSlug}" excluído permanentemente.`;
       await onChanged();
     } catch (err) {
       if (err instanceof ApiError && err.problem?.type?.endsWith('/realm_has_dependencies')) {
@@ -323,9 +323,9 @@
           clientsCount: err.problem.clients_count ?? 0
         };
       } else if (err instanceof ApiError && err.problem?.type?.endsWith('/realm_not_disabled')) {
-        modalError = 'Este realm ainda está ativo. Desative-o antes de prosseguir com a exclusão permanente.';
+        modalError = 'Este domínio de identidade ainda está ativo. Desative-o antes de prosseguir com a exclusão permanente.';
       } else {
-        modalError = err instanceof Error ? err.message : 'Não foi possível excluir o realm.';
+        modalError = err instanceof Error ? err.message : 'Não foi possível excluir o domínio de identidade.';
       }
     } finally {
       busy = false;
@@ -336,14 +336,14 @@
 <div class="space-y-5">
   <PageHeader
     headingId="realms-heading"
-    title="Realms"
-    description="Ambientes isolados de identidade com emissores OIDC, chaves criptográficas, políticas de sessão e esquemas de usuários próprios."
+    title="Domínios de identidade"
+    description="Ambientes isolados de identidade com emissores OpenID Connect, chaves de assinatura, políticas de sessão e atributos do usuário próprios."
   >
     {#snippet actions()}
       {#if actor.is_global_admin}
         <button type="button" onclick={openCreate} class="btn btn-primary">
           <Icon name="plus" size={16} />
-          <span>Novo realm</span>
+          <span>Novo domínio</span>
         </button>
       {/if}
     {/snippet}
@@ -368,15 +368,15 @@
           </span>
           <input
             type="search"
-            aria-label="Filtrar realms"
-            placeholder="Buscar por slug ou nome…"
+            aria-label="Filtrar domínios de identidade"
+            placeholder="Buscar por identificador ou nome…"
             bind:value={searchQuery}
             oninput={() => { currentPage = 1; }}
             class="input-field pl-9"
           />
         </div>
         <select
-          aria-label="Filtrar realms por status"
+          aria-label="Filtrar domínios de identidade por status"
           bind:value={statusFilter}
           onchange={() => { currentPage = 1; }}
           class="select-field w-auto min-w-36"
@@ -397,14 +397,14 @@
     <div class="surface-card">
       <EmptyState
         icon="layers"
-        title="Nenhum realm cadastrado"
-        description="Crie o primeiro realm para inicializar emissores OIDC, chaves ES256 e gerenciamento de identidades."
+        title="Nenhum domínio de identidade cadastrado"
+        description="Crie o primeiro domínio de identidade para inicializar emissores OpenID Connect, chaves ES256 e gerenciamento de identidades."
       >
         {#snippet action()}
           {#if actor.is_global_admin}
             <button type="button" onclick={openCreate} class="btn btn-primary btn-sm">
               <Icon name="plus" size={15} />
-              <span>Criar primeiro realm</span>
+              <span>Criar primeiro domínio</span>
             </button>
           {/if}
         {/snippet}
@@ -414,8 +414,8 @@
     <div class="surface-card">
       <EmptyState
         icon="search"
-        title="Nenhum realm corresponde à busca"
-        description={`Não encontramos realms contendo "${searchQuery}".`}
+        title="Nenhum domínio corresponde à busca"
+        description={`Não encontramos domínios de identidade contendo "${searchQuery}".`}
       >
         {#snippet action()}
           <button type="button" onclick={() => { searchQuery = ''; statusFilter = 'all'; }} class="btn btn-secondary btn-sm">
@@ -428,7 +428,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper">
       <table class="responsive-table">
-        <caption class="visually-hidden">Realms configurados no Identra</caption>
+        <caption class="visually-hidden">Domínios de identidade configurados no Identra</caption>
         <thead>
           <tr>
             <th scope="col">Nome</th>
@@ -457,7 +457,7 @@
                   </div>
                   <div class="flex items-center justify-center gap-1 text-xs text-[#656b75]">
                     <span class="code-pill">{realmItem.slug}</span>
-                    <CopyButton value={realmItem.slug} label="Copiar slug do realm" />
+                    <CopyButton value={realmItem.slug} label="Copiar identificador do domínio" />
                   </div>
                 </div>
               </th>
@@ -501,7 +501,7 @@
                     <IconAction
                       icon="check-circle"
                       variant="brand"
-                      label="Selecionar realm"
+                      label="Selecionar domínio de identidade"
                       onclick={() => onSelectRealm(realmItem.id)}
                     />
                   {/if}
@@ -517,7 +517,7 @@
                         icon="ban"
                         variant="warning"
                         disabled={busy}
-                        label="Desativar realm"
+                        label="Desativar domínio de identidade"
                         onclick={() => openDisable(realmItem)}
                       />
                     {:else}
@@ -525,7 +525,7 @@
                         icon="power"
                         variant="success"
                         disabled={busy}
-                        label="Reativar realm"
+                        label="Reativar domínio de identidade"
                         onclick={() => handleEnable(realmItem)}
                       />
                     {/if}
@@ -533,7 +533,7 @@
                       icon="trash"
                       variant="danger"
                       disabled={busy}
-                      label="Excluir realm"
+                      label="Excluir domínio de identidade"
                       onclick={() => openDelete(realmItem)}
                     />
                   {/if}
@@ -558,8 +558,8 @@
 <!-- Create Realm Modal -->
 <Modal
   bind:this={createModal}
-  title="Criar novo realm"
-  subtitle="O slug define a rota do emissor OIDC e não pode ser alterado após a criação."
+  title="Criar novo domínio de identidade"
+  subtitle="O identificador (slug) define a rota do emissor OpenID Connect e não pode ser alterado após a criação."
   titleId="create-realm-title"
 >
   {#if modalError}
@@ -567,7 +567,7 @@
   {/if}
   <form id="create-realm-form" onsubmit={submitCreate} class="space-y-4">
     <div>
-      <label for="new-realm-slug" class="field-label">Slug do realm</label>
+      <label for="new-realm-slug" class="field-label">Identificador (slug)</label>
       <span class="field-hint">De 3 a 63 caracteres: letras minúsculas, números e hífens. Ex.: acme-corp.</span>
       <!-- svelte-ignore a11y_autofocus -->
       <input
@@ -593,7 +593,7 @@
         bind:value={newDisplayName}
         class="form-control input-field"
       />
-      <div class="error-msg">Informe o nome de exibição do realm.</div>
+      <div class="error-msg">Informe o nome de exibição do domínio de identidade.</div>
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -618,7 +618,7 @@
     </div>
 
     <p class="field-hint">
-      O autocadastro pode ser ativado depois de publicar o esquema de usuários com um atributo de e-mail:
+      O autocadastro pode ser ativado depois de publicar os atributos do usuário com um campo de e-mail:
       o novo usuário define a senha pelo link de confirmação enviado por e-mail.
     </p>
   </form>
@@ -628,7 +628,7 @@
       Cancelar
     </button>
     <button type="submit" form="create-realm-form" disabled={busy} class="btn btn-primary">
-      {busy ? 'Criando…' : 'Criar realm'}
+      {busy ? 'Criando…' : 'Criar domínio'}
     </button>
   {/snippet}
 </Modal>
@@ -637,8 +637,8 @@
 <Modal
   bind:this={editModal}
   wide
-  title={`Editar realm ${editing?.slug ?? ''}`}
-  subtitle="Ajuste políticas de autenticação, idioma padrão e cor da página de login do realm."
+  title={`Editar domínio ${editing?.slug ?? ''}`}
+  subtitle="Ajuste políticas de autenticação, idioma padrão e cor da página de login do domínio de identidade."
   titleId="edit-realm-title"
 >
   {#if modalError}
@@ -716,45 +716,45 @@
     {#if editSelfReg}
       <span class="field-hint -mt-1">O cadastro não pede senha: o usuário a define pelo link de confirmação enviado ao e-mail.</span>
     {:else if editSchemaLoaded && emailAttrs.length === 0}
-      <span class="field-hint -mt-1">Requer um atributo do tipo e-mail no esquema publicado.</span>
+      <span class="field-hint -mt-1">Requer um atributo do tipo e-mail publicado em Atributos do usuário.</span>
     {/if}
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Sessão SSO</legend>
+      <legend class="text-sm font-semibold text-[#141619]">Sessões SSO</legend>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
           <label for="edit-realm-ttl" class="field-label">Duração máxima (horas)</label>
-          <span class="field-hint">Limite absoluto da sessão e dos refresh tokens. 1 a 720.</span>
+          <span class="field-hint">Limite absoluto das sessões e dos tokens de atualização (refresh tokens). 1 a 720.</span>
           <input id="edit-realm-ttl" type="number" min="1" max="720" bind:value={editSessionHours} class="input-field tabular-nums" />
         </div>
         <div>
           <label for="edit-realm-idle" class="field-label">Inatividade (minutos)</label>
-          <span class="field-hint">Renovada a cada login ou uso de refresh token. 1 a 10.080.</span>
+          <span class="field-hint">Renovada a cada login ou uso de token de atualização. 1 a 10.080.</span>
           <input id="edit-realm-idle" type="number" min="1" max="10080" bind:value={editIdleMinutes} class="input-field tabular-nums" />
         </div>
       </div>
     </fieldset>
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Claims padrão OIDC</legend>
+      <legend class="text-sm font-semibold text-[#141619]">Declarações padrão do token (OpenID Connect)</legend>
       <p class="text-xs text-[#656b75]">
-        Define qual atributo alimenta cada claim padrão. Atributos sensíveis nunca são enviados. Cada cliente escolhe se elas também vão no ID token ou no access token.
+        Define qual atributo do usuário alimenta cada declaração padrão do token. Atributos sensíveis nunca são enviados. Cada aplicação escolhe se elas também vão no token de identidade (ID token) ou no token de acesso (access token).
       </p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <label class="choice-card">
           <input type="radio" name="claims-mode" value="legacy" bind:group={editClaimsMode} />
-          <span><strong>Automático</strong><br /><span class="text-xs text-[#656b75]">Atributos com o mesmo nome da claim (ex.: email → email).</span></span>
+          <span><strong>Automático</strong><br /><span class="text-xs text-[#656b75]">Atributos com o mesmo nome da declaração do token (ex.: email → email).</span></span>
         </label>
         <label class="choice-card">
           <input type="radio" name="claims-mode" value="custom" checked={editClaimsMode === 'custom'} onchange={customizeClaims} />
-          <span><strong>Personalizado</strong><br /><span class="text-xs text-[#656b75]">Escolha o atributo de cada claim.</span></span>
+          <span><strong>Personalizado</strong><br /><span class="text-xs text-[#656b75]">Escolha o atributo de cada declaração do token.</span></span>
         </label>
       </div>
       {#if editClaimsMode === 'custom'}
         {#if !editSchemaLoaded}
-          <p class="text-xs text-[#656b75]">Carregando atributos…</p>
+          <p class="text-xs text-[#656b75]">Carregando atributos do usuário…</p>
         {:else if editSchemaAttrs.length === 0}
-          <Alert tone="warning" message="Publique o esquema de usuários antes de mapear claims." />
+          <Alert tone="warning" message="Publique os atributos do usuário antes de mapear declarações do token." />
         {:else}
           {#each claimGroups as [scope, claims]}
             <div class="rounded-lg border border-[#e3e2db] p-3">
@@ -788,7 +788,7 @@
           {#each emailAttrs as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
         </select>
         {#if editSchemaLoaded && emailAttrs.length === 0}
-          <span class="field-hint mt-1">Nenhum atributo do tipo e-mail no esquema publicado: sem ele não há confirmação de e-mail nem recuperação.</span>
+          <span class="field-hint mt-1">Nenhum atributo do tipo e-mail publicado: sem ele não há confirmação de e-mail nem recuperação.</span>
         {/if}
       </div>
       <label class="check-option">
@@ -811,7 +811,7 @@
 <!-- Disable Realm Confirmation Modal -->
 <Modal
   bind:this={disableModal}
-  title={`Desativar realm "${disabling?.slug ?? ''}"?`}
+  title={`Desativar domínio "${disabling?.slug ?? ''}"?`}
   titleId="disable-realm-title"
 >
   {#if modalError}
@@ -820,7 +820,7 @@
   <Alert
     tone="warning"
     title="Impacto imediato no ambiente"
-    message="Desativar este realm bloqueia imediatamente a descoberta OIDC, o login de usuários finais e a emissão de novos tokens."
+    message="Desativar este domínio de identidade bloqueia imediatamente a descoberta OpenID Connect, o login de usuários finais e a emissão de novos tokens."
   />
 
   {#snippet footer()}
@@ -838,8 +838,8 @@
 <!-- Delete Realm Safe Confirmation Modal -->
 <Modal
   bind:this={deleteModal}
-  title={`Excluir realm "${deleting?.display_name ?? ''}"?`}
-  subtitle={deleting ? `Slug: ${deleting.slug}` : undefined}
+  title={`Excluir domínio "${deleting?.display_name ?? ''}"?`}
+  subtitle={deleting ? `Identificador (slug): ${deleting.slug}` : undefined}
   titleId="delete-realm-title"
 >
   {#if modalError}
@@ -851,22 +851,22 @@
       <Alert
         tone="warning"
         title="Exclusão bloqueada por vinculações ativas"
-        message={`Não é possível excluir este realm porque ele ainda possui ${formatDependencySummary(deleteBlocked.usersCount, deleteBlocked.clientsCount)}.`}
+        message={`Não é possível excluir este domínio de identidade porque ele ainda possui ${formatDependencySummary(deleteBlocked.usersCount, deleteBlocked.clientsCount)}.`}
       />
       <p class="text-xs text-[#4a4f57] leading-relaxed">
-        Para proteger a integridade dos acessos e evitar perda acidental de identidades ou aplicações, mantenha o realm
-        <strong>desativado</strong> ou acesse as abas de <strong>Clientes OIDC</strong> e <strong>Usuários</strong> para remover todas as vinculações antes de tentar novamente.
+        Para proteger a integridade dos acessos e evitar perda acidental de identidades ou aplicações, mantenha o domínio
+        <strong>desativado</strong> ou acesse as seções de <strong>Aplicações</strong> e <strong>Usuários</strong> para remover todas as vinculações antes de tentar novamente.
       </p>
     </div>
   {:else if deleting?.status === 'active'}
     <div class="space-y-4">
       <Alert
         tone="warning"
-        title="Desative o realm antes de excluir"
-        message="Por segurança, um realm ativo não pode ser removido diretamente. Desative-o primeiro para interromper emissores OIDC e logins com segurança."
+        title="Desative o domínio de identidade antes de excluir"
+        message="Por segurança, um domínio de identidade ativo não pode ser removido diretamente. Desative-o primeiro para interromper emissores OpenID Connect e logins com segurança."
       />
       <p class="text-xs text-[#4a4f57]">
-        Você pode desativar o realm agora mesmo ou apenas mantê-lo desativado sem excluí-lo.
+        Você pode desativar o domínio agora mesmo ou apenas mantê-lo desativado sem excluí-lo.
       </p>
     </div>
   {:else if deleting}
@@ -874,12 +874,12 @@
       <Alert
         tone="error"
         title="Exclusão permanente e irreversível"
-        message="Chaves criptográficas, versões de esquema de usuários e vínculos de administradores do realm serão removidos em definitivo. O histórico de auditoria será preservado no plano global."
+        message="Chaves de assinatura, versões de atributos do usuário e vínculos de administradores do domínio serão removidos em definitivo. Os registros de auditoria serão preservados no plano global."
       />
 
       <div>
         <label for="delete-realm-confirm-slug" class="field-label">
-          Para confirmar, digite o slug <code class="code-pill">{deleting.slug}</code>
+          Para confirmar, digite o identificador <code class="code-pill">{deleting.slug}</code>
         </label>
         <!-- svelte-ignore a11y_autofocus -->
         <input
@@ -902,7 +902,7 @@
     {#if !deleteBlocked && deleting?.status === 'active'}
       <button type="button" disabled={busy} onclick={disableFromDeleteModal} class="btn btn-danger">
         <Icon name="ban" size={15} />
-        <span>{busy ? 'Desativando…' : 'Desativar realm agora'}</span>
+        <span>{busy ? 'Desativando…' : 'Desativar domínio agora'}</span>
       </button>
     {:else if !deleteBlocked && deleting?.status === 'disabled'}
       <button
@@ -912,7 +912,7 @@
         class="btn btn-danger"
       >
         <Icon name="trash" size={15} />
-        <span>{busy ? 'Excluindo…' : 'Excluir realm permanentemente'}</span>
+        <span>{busy ? 'Excluindo…' : 'Excluir domínio permanentemente'}</span>
       </button>
     {/if}
   {/snippet}

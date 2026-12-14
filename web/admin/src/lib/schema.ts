@@ -331,7 +331,7 @@ export function attributeErrors(a: EditableAttribute, all: EditableAttribute[]):
 export function computeGlobalErrors(attrs: EditableAttribute[]): string[] {
   const errs: string[] = [];
   if (attrs.length === 0) errs.push('Defina ao menos um atributo.');
-  if (attrs.length > MAX_ATTRIBUTES) errs.push(`Máximo de ${MAX_ATTRIBUTES} atributos por realm.`);
+  if (attrs.length > MAX_ATTRIBUTES) errs.push(`Máximo de ${MAX_ATTRIBUTES} atributos por domínio de identidade.`);
   if (!attrs.some((a) => a.def.login_identifier)) {
     errs.push('Marque ao menos um atributo como identificador de login.');
   }

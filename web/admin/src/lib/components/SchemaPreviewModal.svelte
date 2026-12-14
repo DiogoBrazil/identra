@@ -53,11 +53,11 @@
   bind:this={modal}
   wide
   title="Simulação de formulários e contrato JSON"
-  subtitle="Visualize exatamente como os usuários finais enxergarão o esquema atual."
+  subtitle="Visualize exatamente como os usuários finais enxergarão os atributos atuais."
   titleId="schema-preview-modal-title"
 >
   <div class="space-y-4">
-    <div role="tablist" aria-label="Modos de visualização do esquema" class="schema-tabs">
+    <div role="tablist" aria-label="Modos de visualização dos atributos" class="schema-tabs">
       <button
         bind:this={tabEls.register}
         type="button"
@@ -145,7 +145,7 @@
                     <input
                       id={previewID}
                       class="input-field"
-                      placeholder={f.type === 'email' ? 'nome@empresa.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
+                      placeholder={f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
                     />
                   {/if}
                 {/if}
@@ -202,7 +202,7 @@
                         class="input-field"
                         readonly={!f.editable_by_user}
                         disabled={!f.editable_by_user}
-                        placeholder={f.type === 'email' ? 'nome@empresa.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
+                        placeholder={f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
                       />
                     {/if}
                   {/if}

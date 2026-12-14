@@ -26,7 +26,7 @@
     'email', 'email_verified', 'gender', 'birthdate', 'zoneinfo', 'locale', 'phone_number', 'phone_number_verified', 'address', 'updated_at'
   ]);
   const DESTINATIONS: { value: TokenDestination; label: string }[] = [
-    { value: 'access_token', label: 'Access token' },
+    { value: 'access_token', label: 'Token de acesso' },
     { value: 'id_token', label: 'ID token' },
     { value: 'userinfo', label: 'UserInfo' }
   ];
@@ -67,27 +67,27 @@
 
   const errors = $derived.by(() => {
     const errs: string[] = [];
-    if (!name.trim()) errs.push('Informe o nome do cliente.');
+    if (!name.trim()) errs.push('Informe o nome da aplicação.');
     if (lines(redirectURIs).length === 0 && !serviceAccountOn)
       errs.push('Informe ao menos uma URI de redirecionamento (opcional só para conta de serviço).');
-    if (serviceAccountOn && tokenFormat === 'opaque') errs.push('Conta de serviço exige access token JWT.');
+    if (serviceAccountOn && tokenFormat === 'opaque') errs.push('Conta de serviço exige token de acesso JWT.');
     for (const s of [...scopeList, ...words(defaultScopes)])
       if (s.startsWith(RESERVED_SCOPE_PREFIX)) errs.push(`Escopo "${s}" é reservado às permissões da conta de serviço.`);
-    if (!Number.isInteger(accessTTL) || accessTTL < 60 || accessTTL > 900) errs.push('Validade do access token: 60 a 900 segundos.');
+    if (!Number.isInteger(accessTTL) || accessTTL < 60 || accessTTL > 900) errs.push('Validade do token de acesso: 60 a 900 segundos.');
     if (!Number.isInteger(idTTL) || idTTL < 60 || idTTL > 900) errs.push('Validade do ID token: 60 a 900 segundos.');
-    if (!Number.isInteger(refreshTTL) || refreshTTL < 300 || refreshTTL > 2592000) errs.push('Validade do refresh token: 5 minutos a 30 dias.');
+    if (!Number.isInteger(refreshTTL) || refreshTTL < 300 || refreshTTL > 2592000) errs.push('Validade do token de atualização: 5 minutos a 30 dias.');
     for (const s of scopeList) if (!SCOPE_RE.test(s)) errs.push(`Escopo inválido: "${s}".`);
     for (const s of words(defaultScopes)) if (!scopeList.includes(s) && s !== 'openid') errs.push(`Escopo padrão "${s}" não está entre os permitidos.`);
     if (tokenFormat === 'opaque' && (claimsInAccessToken || mappings.some((m) => m.destinations?.includes('access_token'))))
-      errs.push('Access tokens opacos não carregam claims: remova o destino "Access token".');
+      errs.push('Tokens de acesso opacos não carregam declarações: remova o destino "Token de acesso".');
     if (mappings.length > MAX_MAPPINGS) errs.push(`Máximo de ${MAX_MAPPINGS} mapeamentos.`);
     const seen = new Set<string>();
     mappings.forEach((m, i) => {
       const n = `Mapeamento ${i + 1}`;
       if (!m.source_attribute) errs.push(`${n}: escolha o atributo de origem.`);
-      if (!CLAIM_RE.test(m.target_claim)) errs.push(`${n}: claim deve ter letras minúsculas, números ou "_", começando por letra.`);
-      else if (RESERVED_CLAIMS.has(m.target_claim)) errs.push(`${n}: "${m.target_claim}" é reservada; use o mapeamento de claims padrão do realm.`);
-      else if (seen.has(m.target_claim)) errs.push(`${n}: claim "${m.target_claim}" repetida.`);
+      if (!CLAIM_RE.test(m.target_claim)) errs.push(`${n}: declaração do token deve ter letras minúsculas, números ou "_", começando por letra.`);
+      else if (RESERVED_CLAIMS.has(m.target_claim)) errs.push(`${n}: "${m.target_claim}" é reservada; use o mapeamento de declarações padrão do domínio de identidade.`);
+      else if (seen.has(m.target_claim)) errs.push(`${n}: declaração "${m.target_claim}" repetida.`);
       seen.add(m.target_claim);
       if (!m.required_scope || !scopeList.includes(m.required_scope)) errs.push(`${n}: o escopo exigido deve estar entre os permitidos.`);
       if (!m.destinations?.length) errs.push(`${n}: selecione ao menos um destino.`);
@@ -185,7 +185,7 @@
       modal?.close();
       onSaved(updated);
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível salvar o cliente.';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível salvar a aplicação.';
     } finally {
       busy = false;
     }
@@ -196,7 +196,7 @@
   bind:this={modal}
   wide
   lightDismiss={false}
-  title={`Editar cliente ${editing?.client_id ?? ''}`}
+  title={`Editar aplicação ${editing?.client_id ?? ''}`}
   subtitle="Alterações valem para novas autorizações e tokens emitidos a partir de agora."
   titleId="edit-client-title"
 >
@@ -231,7 +231,7 @@
           <textarea id="ec-redirects" rows="3" class="textarea-field font-mono text-xs" bind:value={redirectURIs}></textarea>
         </div>
         <div>
-          <label for="ec-postlogout" class="field-label">Redirecionamento após logout</label>
+          <label for="ec-postlogout" class="field-label">Redirecionamento após sair (logout)</label>
           <span class="field-hint">Uma por linha. Usadas com post_logout_redirect_uri.</span>
           <textarea id="ec-postlogout" rows="3" class="textarea-field font-mono text-xs" bind:value={postLogoutURIs}></textarea>
         </div>
@@ -241,7 +241,7 @@
           <textarea id="ec-origins" rows="2" class="textarea-field font-mono text-xs" bind:value={allowedOrigins}></textarea>
         </div>
         <div>
-          <label for="ec-bcl" class="field-label">Back-channel logout</label>
+          <label for="ec-bcl" class="field-label">Encerramento de sessão em segundo plano (back-channel logout)</label>
           <span class="field-hint">Recebe o logout_token quando a sessão do usuário termina.</span>
           <input id="ec-bcl" type="url" class="input-field font-mono text-xs" placeholder="https://app.example.com/backchannel-logout" bind:value={backchannelURI} />
         </div>
@@ -263,8 +263,8 @@
           <label for="ec-aud" class="field-label">Audiências adicionais</label>
           <input id="ec-aud" class="input-field font-mono text-xs" placeholder="orders-api" bind:value={audiences} />
           <span class="field-hint">
-            APIs que recebem os access tokens deste client. Para a API usar a introspecção, cadastre-a como client
-            confidencial e informe aqui o client_id dela: só o client emissor e os listados aqui podem introspectar o token.
+            APIs que recebem os tokens de acesso desta aplicação. Para a API usar a introspecção, cadastre-a como aplicação
+            confidencial e informe aqui o client_id dela: só a aplicação emissora e as listadas aqui podem introspectar o token.
           </span>
         </div>
       </div>
@@ -274,7 +274,7 @@
       <h2 id="ec-tokens" class="text-sm font-semibold text-[#141619]">Tokens</h2>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <div>
-          <label for="ec-at" class="field-label">Access token (segundos)</label>
+          <label for="ec-at" class="field-label">Token de acesso (segundos)</label>
           <span class="field-hint">60 a 900.</span>
           <input id="ec-at" type="number" min="60" max="900" class="input-field" bind:value={accessTTL} />
         </div>
@@ -284,17 +284,17 @@
           <input id="ec-id" type="number" min="60" max="900" class="input-field" bind:value={idTTL} />
         </div>
         <div>
-          <label for="ec-rt" class="field-label">Refresh token (segundos)</label>
-          <span class="field-hint">300 a 2.592.000, limitado à sessão SSO.</span>
+          <label for="ec-rt" class="field-label">Token de atualização (segundos)</label>
+          <span class="field-hint">300 a 2.592.000, limitado às sessões SSO.</span>
           <input id="ec-rt" type="number" min="300" max="2592000" class="input-field" disabled={!refreshEnabled} bind:value={refreshTTL} />
         </div>
       </div>
       <label class="check-option">
         <input type="checkbox" bind:checked={refreshEnabled} />
-        <span>Emitir refresh token (requer o escopo offline_access)</span>
+        <span>Emitir token de atualização (refresh token; requer o escopo offline_access)</span>
       </label>
       <fieldset>
-        <legend class="field-label">Formato do access token</legend>
+        <legend class="field-label">Formato do token de acesso</legend>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <label class="choice-card">
             <input type="radio" name="ec-format" value="jwt" bind:group={tokenFormat} />
@@ -302,49 +302,49 @@
           </label>
           <label class="choice-card">
             <input type="radio" name="ec-format" value="opaque" bind:group={tokenFormat} />
-            <span><strong>Opaco</strong><br /><span class="text-xs text-[#656b75]">Validado por introspecção. Revogação imediata, sem claims.</span></span>
+            <span><strong>Opaco</strong><br /><span class="text-xs text-[#656b75]">Validado por introspecção. Revogação imediata, sem declarações.</span></span>
           </label>
         </div>
       </fieldset>
     </section>
 
     <section class="space-y-3.5" aria-labelledby="ec-claims">
-      <h2 id="ec-claims" class="text-sm font-semibold text-[#141619]">Claims</h2>
+      <h2 id="ec-claims" class="text-sm font-semibold text-[#141619]">Declarações do token</h2>
       <p class="text-xs text-[#656b75]">
-        As claims padrão (name, email, phone_number…) seguem o mapeamento do realm e sempre aparecem no UserInfo conforme os escopos concedidos.
+        As declarações padrão (name, email, phone_number…) seguem o mapeamento do domínio de identidade e sempre aparecem no UserInfo conforme os escopos concedidos.
       </p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
         <label class="check-option">
           <input type="checkbox" bind:checked={claimsInIDToken} />
-          <span>Incluir claims padrão no ID token</span>
+          <span>Incluir declarações padrão no ID token</span>
         </label>
         <label class="check-option">
           <input type="checkbox" bind:checked={claimsInAccessToken} disabled={tokenFormat === 'opaque'} />
-          <span>Incluir claims padrão no access token</span>
+          <span>Incluir declarações padrão no token de acesso</span>
         </label>
       </div>
 
       <div class="space-y-2">
         <div class="flex items-center justify-between">
-          <h3 class="text-xs font-semibold text-[#141619]">Claims personalizadas</h3>
+          <h3 class="text-xs font-semibold text-[#141619]">Declarações personalizadas</h3>
           <button type="button" class="btn btn-secondary btn-sm" disabled={claimSources.length === 0 || mappings.length >= MAX_MAPPINGS} onclick={addMapping}>
             <Icon name="plus" size={13} />
-            <span>Adicionar claim</span>
+            <span>Adicionar declaração</span>
           </button>
         </div>
         {#if claimSources.length === 0}
-          <p class="text-xs text-[#656b75]">Publique atributos não sensíveis no esquema para mapeá-los em claims.</p>
+          <p class="text-xs text-[#656b75]">Publique atributos do usuário não sensíveis para mapeá-los em declarações do token.</p>
         {/if}
         {#each mappings as m, i}
           <div class="rounded-lg border border-[#e3e2db] p-3 grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-3 items-end">
             <div>
-              <label class="field-label" for={`map-src-${i}`}>Atributo</label>
+              <label class="field-label" for={`map-src-${i}`}>Atributo do usuário</label>
               <select id={`map-src-${i}`} class="select-field" bind:value={m.source_attribute}>
                 {#each claimSources as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
               </select>
             </div>
             <div>
-              <label class="field-label" for={`map-claim-${i}`}>Nome da claim</label>
+              <label class="field-label" for={`map-claim-${i}`}>Nome da declaração</label>
               <input id={`map-claim-${i}`} class="input-field font-mono text-xs" maxlength="64" placeholder="department" bind:value={m.target_claim} />
             </div>
             <div>
@@ -357,7 +357,7 @@
               <Icon name="trash" size={14} />
             </button>
             <fieldset class="sm:col-span-4 flex flex-wrap gap-x-5">
-              <legend class="visually-hidden">Destinos da claim {m.target_claim}</legend>
+              <legend class="visually-hidden">Destinos da declaração {m.target_claim}</legend>
               {#each DESTINATIONS as d}
                 <label class="check-option">
                   <input
@@ -381,8 +381,8 @@
         <p class="text-xs text-[#656b75]">
           Permite que a aplicação obtenha o próprio token com <code>grant_type=client_credentials</code> e
           <code>private_key_jwt</code>, usando DPoP e HTTP Message Signatures na API de gerenciamento em
-          <code>/realms/&lt;realm&gt;/api/v1</code>. As permissões
-          valem só para este realm e são conferidas a cada chamada: retirar uma permissão ou desativar o client tem efeito
+          <code>/realms/&lt;domínio&gt;/api/v1</code>. As permissões
+          valem só para este domínio de identidade e são conferidas a cada chamada: retirar uma permissão ou desativar a aplicação tem efeito
           imediato.
         </p>
         <label class="check-option">
@@ -406,7 +406,7 @@
           {/each}
         </fieldset>
         {#if serviceAccountEnabled && (permissions.includes('identra:users:write') || permissions.includes('identra:clients:write') || permissions.includes('identra:realm:write'))}
-          <Alert tone="warning" message="Permissões de escrita dão poder administrativo sobre o realm a quem controlar as chaves privadas deste client. Proteja as chaves e conceda só o necessário." />
+          <Alert tone="warning" message="Permissões de escrita dão poder administrativo sobre o domínio de identidade a quem controlar as credenciais privadas desta aplicação. Proteja as chaves e conceda só o necessário." />
         {/if}
       </section>
     {/if}

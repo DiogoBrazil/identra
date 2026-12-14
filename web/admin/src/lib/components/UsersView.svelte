@@ -101,7 +101,7 @@
     {
       label: 'Bloqueio temporário',
       value: users.filter((u) => Boolean(u.locked_until)).length,
-      meta: 'Com locked_until ativo'
+      meta: 'Contas temporariamente bloqueadas'
     }
   ]);
 
@@ -285,7 +285,7 @@
     try {
       await revokeUserSessions(realmID, sessionsUser.id);
       sessionsModal?.close();
-      feedback = `Sessões de ${extractUserPrimaryLabel(sessionsUser).primary} encerradas. Tokens e refresh tokens foram revogados.`;
+      feedback = `Sessões de ${extractUserPrimaryLabel(sessionsUser).primary} encerradas. Tokens de acesso e tokens de atualização foram revogados.`;
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível encerrar as sessões.';
     } finally {
@@ -426,19 +426,30 @@
     if (typeof val === 'object') return JSON.stringify(val);
     return String(val);
   }
+
+  function formatSessionMethods(amr: string[]): string {
+    if (!amr || amr.length === 0) return 'Senha';
+    const labels: Record<string, string> = {
+      pwd: 'Senha',
+      otp: '2FA',
+      totp: '2FA',
+      mfa: '2FA'
+    };
+    return amr.map((m) => labels[m.toLowerCase()] ?? m).join(' + ');
+  }
 </script>
 
 <div class="space-y-5">
   <PageHeader
     headingId="users-heading"
-    title="Usuários do realm"
-    description="Identidades gerenciadas e validadas rigorosamente contra a versão publicada do esquema do realm."
+    title="Usuários"
+    description="Identidades gerenciadas e validadas rigorosamente contra a versão publicada dos atributos do usuário do domínio de identidade."
   >
     {#snippet meta()}
       {#if schemaAttrs.length > 0}
         <Badge tone="brand" label={`Formulário ativo (${schemaAttrs.length} campos)`} />
       {:else}
-        <Badge tone="warning" label="Sem esquema publicado" />
+        <Badge tone="warning" label="Sem atributos publicados" />
       {/if}
     {/snippet}
     {#snippet actions()}
@@ -488,14 +499,14 @@
 
   {#if loading}
     <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando usuários do realm…
+      Carregando usuários do domínio de identidade…
     </div>
   {:else if users.length === 0 && offset === 0}
     <div class="surface-card">
       <EmptyState
         icon="users"
-        title="Nenhum usuário cadastrado neste realm"
-        description="Certifique-se de publicar um esquema de usuários na aba Esquema antes de criar a primeira identidade."
+        title="Nenhum usuário cadastrado neste domínio de identidade"
+        description="Certifique-se de publicar os atributos do usuário na seção Atributos do usuário antes de criar a primeira identidade."
       >
         {#snippet action()}
           <button type="button" onclick={openCreate} class="btn btn-primary btn-sm">
@@ -523,7 +534,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div tabindex="0" role="region" aria-labelledby="users-heading" class="table-wrapper">
       <table class="responsive-table">
-        <caption class="visually-hidden">Usuários cadastrados no realm selecionado</caption>
+        <caption class="visually-hidden">Usuários cadastrados no domínio de identidade selecionado</caption>
         <thead>
           <tr>
             <th scope="col">Nome completo</th>
@@ -635,7 +646,7 @@
         {:else}
           <Badge tone="warning" icon="mail" label="E-mail não confirmado" />
         {/if}
-        <Badge tone="neutral" mono label={`Esquema v${viewing.schema_version} · rev. ${viewing.version}`} />
+        <Badge tone="neutral" mono label={`Atributos v${viewing.schema_version} · rev. ${viewing.version}`} />
       </div>
 
       <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-4 text-xs">
@@ -666,7 +677,7 @@
 
       <section aria-labelledby="view-user-attrs-heading" class="space-y-2">
         <h2 id="view-user-attrs-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
-          Atributos do perfil ({attrEntries.length})
+          Atributos do usuário ({attrEntries.length})
         </h2>
         {#if attrEntries.length === 0}
           <p class="text-sm text-[#656b75]">Nenhum atributo registrado para este usuário.</p>
@@ -736,7 +747,7 @@
   bind:this={createModal}
   wide
   title="Criar usuário"
-  subtitle="Preencha os atributos definidos no esquema publicado deste realm."
+  subtitle="Preencha os atributos do usuário definidos para este domínio de identidade."
   titleId="create-user-title"
 >
   {#if modalError}
@@ -848,7 +859,7 @@
     <div class="pt-3 border-t border-[#e3e2db]">
       <label for="user-pw" class="field-label">Senha inicial (opcional)</label>
       <span class="field-hint">
-        Respeita o comprimento mínimo configurado nas políticas do realm.
+        Respeita o comprimento mínimo configurado nas políticas do domínio de identidade.
         {#if !createEmailVerified}Se ficar em branco, o usuário define a senha pelo link de confirmação.{/if}
       </span>
       <div class="relative">
@@ -1014,14 +1025,14 @@
     <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db] text-xs">
       {#each sessions as s (s.id)}
         <li class="px-3 py-2 flex flex-wrap justify-between gap-2">
-          <span>Login em <strong class="tabular-nums">{formatDateTime(s.auth_time)}</strong> · {s.amr.join(', ') || 'pwd'}</span>
+          <span>Entrada em <strong class="tabular-nums">{formatDateTime(s.auth_time)}</strong> · {formatSessionMethods(s.amr)}</span>
           <span class="text-[#656b75] tabular-nums">expira {formatDateTime(s.expires_at)}</span>
         </li>
       {/each}
     </ul>
   {/if}
   <p class="mt-4 text-xs text-[#656b75]">
-    Encerrar revoga as sessões SSO, os refresh tokens e os access tokens do usuário em todas as aplicações, e notifica os clientes com back-channel logout.
+    Encerrar revoga as sessões SSO, os tokens de atualização (refresh tokens) e os tokens de acesso do usuário em todas as aplicações, além de notificar as aplicações com back-channel logout.
   </p>
 
   {#snippet footer()}

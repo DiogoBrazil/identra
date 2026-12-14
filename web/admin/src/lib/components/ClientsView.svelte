@@ -108,17 +108,17 @@
 
   const stats = $derived([
     {
-      label: 'Clientes cadastrados',
+      label: 'Aplicações cadastradas',
       value: items.length,
-      meta: `${items.filter((c) => c.status === 'active').length} ativo(s)`
+      meta: `${items.filter((c) => c.status === 'active').length} ativa(s)`
     },
     {
-      label: 'Clientes públicos',
+      label: 'Aplicações públicas',
       value: items.filter((c) => c.client_type === 'public').length,
       meta: 'SPA / Mobile com PKCE'
     },
     {
-      label: 'Clientes confidenciais',
+      label: 'Aplicações confidenciais',
       value: items.filter((c) => c.client_type === 'confidential').length,
       meta: 'Backend com private_key_jwt'
     },
@@ -143,7 +143,7 @@
       schemaAttributes = schema?.definition.attributes ?? [];
       if (info?.public_base_url) publicBaseURL = info.public_base_url;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os clientes.';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar as aplicações.';
     } finally {
       loading = false;
     }
@@ -210,10 +210,10 @@
         }
       });
       createModal?.close();
-      feedback = `Cliente "${res.client.client_id}" cadastrado com sucesso.`;
+      feedback = `Aplicação "${res.client.client_id}" cadastrada com sucesso.`;
       await refresh();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível criar o cliente.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível criar a aplicação.';
     } finally {
       busy = false;
     }
@@ -226,10 +226,10 @@
     try {
       await disableClient(realmID, disabling.id, disabling.version);
       disableModal?.close();
-      feedback = `Cliente "${disabling.client_id}" desativado.`;
+      feedback = `Aplicação "${disabling.client_id}" desativada.`;
       await refresh();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o cliente.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível desativar a aplicação.';
     } finally {
       busy = false;
     }
@@ -240,10 +240,10 @@
     errorMsg = '';
     try {
       await enableClient(realmID, c.id, c.version);
-      feedback = `Cliente "${c.client_id}" reativado.`;
+      feedback = `Aplicação "${c.client_id}" reativada.`;
       await refresh();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o cliente.';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar a aplicação.';
     } finally {
       busy = false;
     }
@@ -257,10 +257,10 @@
       await deleteClient(realmID, deleting.id, deleting.version);
       const removedID = deleting.client_id;
       deleteModal?.close();
-      feedback = `Cliente "${removedID}" excluído permanentemente.`;
+      feedback = `Aplicação "${removedID}" excluída permanentemente.`;
       await refresh();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível excluir o cliente.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível excluir a aplicação.';
     } finally {
       busy = false;
     }
@@ -270,8 +270,8 @@
 <div class="space-y-5">
   <PageHeader
     headingId="clients-heading"
-    title="Clientes OAuth 2.0 / OIDC"
-    description="Aplicações autorizadas a autenticar usuários neste realm. PKCE S256 é obrigatório e as URIs de redirecionamento exigem correspondência exata."
+    title="Aplicações"
+    description="Aplicações autorizadas a autenticar usuários neste domínio de identidade via OAuth 2.0 / OpenID Connect. PKCE S256 é obrigatório e as URIs de redirecionamento exigem correspondência exata."
   >
     {#snippet meta()}
       {#if realmSlug}
@@ -281,20 +281,30 @@
     {#snippet actions()}
       <button type="button" onclick={openCreate} class="btn btn-primary">
         <Icon name="plus" size={16} />
-        <span>Cadastrar cliente</span>
+        <span>Nova aplicação</span>
       </button>
     {/snippet}
   </PageHeader>
   {#if globalAdmin && delegates.length}
-    <section aria-label="Delegação de credenciais">
-      <h2>Administradores que podem gerenciar chaves de clients</h2>
-      {#each delegates as member (member.administrator_id)}
-        <div>{member.email} · {member.granted ? 'Autorizado' : 'Sem delegação'}
-          <button disabled={changingDelegation} onclick={() => changeDelegation(member)}>
-            {member.granted ? 'Revogar autorização' : 'Conceder autorização'}
-          </button>
-        </div>
-      {/each}
+    <section aria-label="Delegação de credenciais" class="surface-card p-4 space-y-3">
+      <h2 class="text-sm font-semibold text-[#141619]">Delegação de credenciais de aplicações</h2>
+      <div class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+        {#each delegates as member (member.administrator_id)}
+          <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <span class="font-medium text-[#141619] truncate">{member.email}</span>
+              <Badge
+                tone={member.granted ? 'success' : 'neutral'}
+                dot
+                label={member.granted ? 'Autorizado' : 'Sem delegação'}
+              />
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" disabled={changingDelegation} onclick={() => changeDelegation(member)}>
+              {member.granted ? 'Revogar autorização' : 'Conceder autorização'}
+            </button>
+          </div>
+        {/each}
+      </div>
     </section>
   {/if}
 
@@ -316,7 +326,7 @@
           </span>
           <input
             type="search"
-            aria-label="Filtrar clientes OIDC"
+            aria-label="Filtrar aplicações"
             placeholder="Buscar por client_id ou nome…"
             bind:value={searchQuery}
             oninput={() => { currentPage = 1; }}
@@ -324,24 +334,24 @@
           />
         </div>
         <select
-          aria-label="Filtrar por tipo de cliente"
+          aria-label="Filtrar por tipo de aplicação"
           bind:value={typeFilter}
           onchange={() => { currentPage = 1; }}
           class="select-field w-auto min-w-36"
         >
           <option value="all">Todos os tipos</option>
-          <option value="public">Público</option>
+          <option value="public">Pública</option>
           <option value="confidential">Confidencial</option>
         </select>
         <select
-          aria-label="Filtrar por status do cliente"
+          aria-label="Filtrar por status da aplicação"
           bind:value={statusFilter}
           onchange={() => { currentPage = 1; }}
           class="select-field w-auto min-w-36"
         >
           <option value="all">Todos os status</option>
-          <option value="active">Somente ativos</option>
-          <option value="disabled">Desativados</option>
+          <option value="active">Somente ativas</option>
+          <option value="disabled">Desativadas</option>
         </select>
       </div>
       <p class="text-xs text-[#656b75] tabular-nums">
@@ -352,19 +362,19 @@
 
   {#if loading}
     <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando clientes OIDC…
+      Carregando aplicações…
     </div>
   {:else if items.length === 0}
     <div class="surface-card">
       <EmptyState
         icon="apps"
-        title="Nenhum cliente cadastrado neste realm"
-        description="Cadastre uma aplicação pública (SPA/Mobile) ou confidencial (Backend) para iniciar fluxos de autorização OIDC."
+        title="Nenhuma aplicação cadastrada neste domínio de identidade"
+        description="Cadastre uma aplicação pública (SPA/Mobile) ou confidencial (Backend) para iniciar fluxos de autorização OpenID Connect."
       >
         {#snippet action()}
           <button type="button" onclick={openCreate} class="btn btn-primary btn-sm">
             <Icon name="plus" size={15} />
-            <span>Cadastrar primeiro cliente</span>
+            <span>Cadastrar primeira aplicação</span>
           </button>
         {/snippet}
       </EmptyState>
@@ -373,8 +383,8 @@
     <div class="surface-card">
       <EmptyState
         icon="search"
-        title="Nenhum cliente encontrado"
-        description={`Não encontramos clientes correspondentes a "${searchQuery}".`}
+        title="Nenhuma aplicação encontrada"
+        description={`Não encontramos aplicações correspondentes a "${searchQuery}".`}
       >
         {#snippet action()}
           <button type="button" onclick={() => { searchQuery = ''; typeFilter = 'all'; statusFilter = 'all'; }} class="btn btn-secondary btn-sm">
@@ -387,7 +397,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div tabindex="0" role="region" aria-labelledby="clients-heading" class="table-wrapper">
       <table class="responsive-table">
-        <caption class="visually-hidden">Clientes OIDC cadastrados no realm</caption>
+        <caption class="visually-hidden">Aplicações cadastradas no domínio de identidade</caption>
         <thead>
           <tr>
             <th scope="col">Nome</th>
@@ -409,11 +419,11 @@
                 </div>
               </th>
               <td data-label="Tipo">
-                <div class="flex justify-center">
+                <div class="flex flex-wrap items-center justify-center gap-1.5">
                   <Badge
                     tone={c.client_type === 'confidential' ? 'brand' : 'neutral'}
                     icon={c.client_type === 'confidential' ? 'lock' : 'globe'}
-                    label={c.client_type === 'public' ? 'Público' : 'Confidencial'}
+                    label={c.client_type === 'public' ? 'Pública' : 'Confidencial'}
                   />
                   {#if c.settings?.service_account?.enabled}
                     <Badge tone="warning" icon="lock" label="Conta de serviço" />
@@ -425,7 +435,7 @@
                   <Badge
                     tone={c.status === 'active' ? 'success' : 'neutral'}
                     dot
-                    label={c.status === 'active' ? 'Ativo' : 'Desativado'}
+                    label={c.status === 'active' ? 'Ativa' : 'Desativada'}
                   />
                 </div>
               </td>
@@ -439,14 +449,14 @@
                   />
                   <IconAction
                     icon="globe"
-                    label="Integração OIDC"
+                    label="Integração OpenID Connect"
                     onclick={() => integration?.open(c)}
                   />
                   {#if c.status === 'active'}
                     <IconAction
                       icon="edit"
                       disabled={busy}
-                      label="Editar cliente"
+                      label="Editar aplicação"
                       onclick={() => editor?.open(c)}
                     />
                     {#if c.client_type === 'confidential'}
@@ -454,7 +464,7 @@
                         icon="key"
                         variant="brand"
                         disabled={busy || !mayManageKeys}
-                        label="Gerenciar chaves públicas"
+                        label="Gerenciar credenciais"
                         onclick={() => keysModal?.open(c)}
                       />
                     {/if}
@@ -462,7 +472,7 @@
                       icon="ban"
                       variant="warning"
                       disabled={busy}
-                      label="Desativar cliente"
+                      label="Desativar aplicação"
                       onclick={() => openDisable(c)}
                     />
                   {:else}
@@ -470,7 +480,7 @@
                       icon="power"
                       variant="success"
                       disabled={busy}
-                      label="Reativar cliente"
+                      label="Reativar aplicação"
                       onclick={() => handleEnable(c)}
                     />
                   {/if}
@@ -478,7 +488,7 @@
                     icon="trash"
                     variant="danger"
                     disabled={busy}
-                    label="Excluir cliente"
+                    label="Excluir aplicação"
                     onclick={() => openDelete(c)}
                   />
                 </div>
@@ -504,7 +514,7 @@
   {realmID}
   attributes={schemaAttributes}
   onSaved={(c) => {
-    feedback = `Cliente "${c.client_id}" atualizado.`;
+    feedback = `Aplicação "${c.client_id}" atualizada.`;
     void refresh();
   }}
 />
@@ -516,7 +526,7 @@
 <!-- Create Client Modal -->
 <Modal
   bind:this={createModal}
-  title="Cadastrar cliente OIDC"
+  title="Cadastrar aplicação"
   subtitle="Configure o identificador, tipo de autenticação e URIs exatas de retorno."
   titleId="create-client-title"
 >
@@ -525,7 +535,7 @@
   {/if}
   <form id="create-client-form" onsubmit={submitCreate} class="space-y-4">
     <div>
-      <label for="client-id" class="field-label">ID do cliente (client_id)</label>
+      <label for="client-id" class="field-label">Identificador da aplicação (client_id)</label>
       <span class="field-hint">De 3 a 128 caracteres: letras, números, ponto, sublinhado e hífen.</span>
       <!-- svelte-ignore a11y_autofocus -->
       <input
@@ -554,9 +564,9 @@
         />
       </div>
       <div>
-        <label for="client-type" class="field-label">Tipo de cliente</label>
+        <label for="client-type" class="field-label">Tipo de aplicação</label>
         <select id="client-type" bind:value={clientType} class="select-field">
-          <option value="public">Público (SPA ou aplicativo móvel)</option>
+          <option value="public">Pública (SPA ou aplicativo móvel)</option>
           <option value="confidential">Confidencial (backend)</option>
         </select>
       </div>
@@ -598,7 +608,7 @@
       <div class="space-y-2">
         <label class="check-option">
           <input type="checkbox" bind:checked={serviceAccount} />
-          <span>Conta de serviço: permitir <code>client_credentials</code> e a API de gerenciamento deste realm</span>
+          <span>Conta de serviço: permitir <code>client_credentials</code> e a API de gerenciamento deste domínio de identidade</span>
         </label>
         {#if serviceAccount}
           <fieldset class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -620,7 +630,7 @@
       Cancelar
     </button>
     <button type="submit" form="create-client-form" disabled={busy} class="btn btn-primary">
-      {busy ? 'Cadastrando…' : 'Cadastrar cliente'}
+      {busy ? 'Cadastrando…' : 'Cadastrar aplicação'}
     </button>
   {/snippet}
 </Modal>
@@ -628,7 +638,7 @@
 <!-- Disable Client Confirmation Modal -->
 <Modal
   bind:this={disableModal}
-  title={`Desativar cliente "${disabling?.client_id ?? ''}"?`}
+  title={`Desativar aplicação "${disabling?.client_id ?? ''}"?`}
   titleId="disable-client-title"
 >
   {#if modalError}
@@ -637,7 +647,7 @@
   <Alert
     tone="warning"
     title="Revogação de acesso da aplicação"
-    message="Ao desativar este cliente, novas solicitações de autorização OIDC e trocas de código serão imediatamente rejeitadas."
+    message="Ao desativar esta aplicação, novas solicitações de autorização OpenID Connect e trocas de código serão imediatamente rejeitadas."
   />
 
   {#snippet footer()}
@@ -647,7 +657,7 @@
     </button>
     <button type="button" disabled={busy} onclick={confirmDisable} class="btn btn-danger">
       <Icon name="ban" size={15} />
-      <span>{busy ? 'Desativando…' : 'Desativar cliente'}</span>
+      <span>{busy ? 'Desativando…' : 'Desativar aplicação'}</span>
     </button>
   {/snippet}
 </Modal>
@@ -682,16 +692,16 @@
 
       <section class="space-y-2">
         <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
-          URIs após logout ({viewingURIs.post_logout_redirect_uris.length})
+          URIs após encerramento de sessão ({viewingURIs.post_logout_redirect_uris.length})
         </h2>
         {#if viewingURIs.post_logout_redirect_uris.length === 0}
-          <p class="text-xs text-[#656b75]">Nenhuma URI pós-logout configurada.</p>
+          <p class="text-xs text-[#656b75]">Nenhuma URI pós-encerramento configurada.</p>
         {:else}
           <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
             {#each viewingURIs.post_logout_redirect_uris as uri (uri)}
               <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                 <span class="font-mono text-[#141619] break-all">{uri}</span>
-                <CopyButton value={uri} label="Copiar URI pós-logout" />
+                <CopyButton value={uri} label="Copiar URI pós-encerramento" />
               </li>
             {/each}
           </ul>
@@ -717,11 +727,11 @@
       {#if viewingURIs.backchannel_logout_uri}
         <section class="space-y-2">
           <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
-            Back-channel logout URI
+            URI de encerramento de sessão em segundo plano (back-channel logout)
           </h2>
           <div class="flex items-center justify-between gap-2 rounded-lg border border-[#e3e2db] px-3 py-2 text-xs">
             <span class="font-mono text-[#141619] break-all">{viewingURIs.backchannel_logout_uri}</span>
-            <CopyButton value={viewingURIs.backchannel_logout_uri} label="Copiar back-channel logout URI" />
+            <CopyButton value={viewingURIs.backchannel_logout_uri} label="Copiar URI de back-channel logout" />
           </div>
         </section>
       {/if}
@@ -736,7 +746,7 @@
 <!-- Delete Client Confirmation Modal -->
 <Modal
   bind:this={deleteModal}
-  title={`Excluir cliente "${deleting?.client_id ?? ''}" permanentemente?`}
+  title={`Excluir aplicação "${deleting?.client_id ?? ''}" permanentemente?`}
   titleId="delete-client-title"
 >
   {#if modalError}
@@ -745,7 +755,7 @@
   <Alert
     tone="error"
     title="Ação irreversível"
-    message="Excluir este cliente remove permanentemente suas chaves públicas e revoga de imediato consentimentos, sessões e tokens emitidos para esta aplicação."
+    message="Excluir esta aplicação remove permanentemente suas credenciais e chaves públicas e revoga de imediato consentimentos, sessões e tokens emitidos para ela."
   />
 
   {#snippet footer()}
@@ -755,7 +765,7 @@
     </button>
     <button type="button" disabled={busy} onclick={confirmDelete} class="btn btn-danger">
       <Icon name="trash" size={15} />
-      <span>{busy ? 'Excluindo…' : 'Excluir cliente'}</span>
+      <span>{busy ? 'Excluindo…' : 'Excluir aplicação'}</span>
     </button>
   {/snippet}
 </Modal>

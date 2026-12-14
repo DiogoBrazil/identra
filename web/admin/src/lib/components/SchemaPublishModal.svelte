@@ -56,10 +56,10 @@
 <Modal
   bind:this={modal}
   wide
-  title="Revisar e publicar esquema"
+  title="Revisar e publicar atributos do usuário"
   subtitle={published
     ? `Versão atual v${published.version_number} (${formatDateTime(published.published_at)}) → Nova versão v${nextVersion}`
-    : 'Primeira publicação do esquema de usuários (v1)'}
+    : 'Primeira publicação dos atributos do usuário (v1)'}
   titleId="schema-publish-modal-title"
 >
   <div class="space-y-4">

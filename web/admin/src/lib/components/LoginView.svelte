@@ -50,7 +50,7 @@
       <div>
         <div class="flex items-center gap-2">
           <span class="text-base font-semibold tracking-tight text-white">Identra</span>
-          <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]">
+          <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]" title="Provedor de identidade">
             IdP
           </span>
         </div>
@@ -67,7 +67,7 @@
           Controle criptográfico de acesso em um único plano operacional.
         </h2>
         <p class="text-sm text-[#a6acb6] leading-relaxed">
-          Gerencie realms isolados, clientes OAuth 2.0 / OIDC, esquemas dinâmicos de usuários, rotação de chaves JWKS e trilhas imutáveis de auditoria.
+          Gerencie domínios de identidade isolados, aplicações OAuth 2.0 / OpenID Connect, atributos do usuário, rotação de chaves de assinatura (JWKS) e registros de auditoria imutáveis.
         </p>
       </div>
 
@@ -77,8 +77,8 @@
             <Icon name="layers" size={14} />
           </span>
           <div>
-            <dt class="text-xs font-semibold text-white">Isolamento multi-realm com RLS</dt>
-            <dd class="text-xs text-[#9aa0aa] mt-0.5">Emissores OIDC, políticas de MFA e sessões estritamente segregados por ambiente.</dd>
+            <dt class="text-xs font-semibold text-white">Isolamento por domínio de identidade com RLS</dt>
+            <dd class="text-xs text-[#9aa0aa] mt-0.5">Emissores OpenID Connect, políticas de MFA e sessões estritamente segregados por domínio de identidade.</dd>
           </div>
         </div>
         <div class="flex items-start gap-3">
@@ -86,7 +86,7 @@
             <Icon name="key" size={14} />
           </span>
           <div>
-            <dt class="text-xs font-semibold text-white">Assinatura assimétrica ES256 &amp; Envelope</dt>
+            <dt class="text-xs font-semibold text-white">Chaves de assinatura ES256 e criptografia de envelope</dt>
             <dd class="text-xs text-[#9aa0aa] mt-0.5">Rotação periódica com transição segura ou revogação emergencial imediata.</dd>
           </div>
         </div>
@@ -95,7 +95,7 @@
             <Icon name="shield" size={14} />
           </span>
           <div>
-            <dt class="text-xs font-semibold text-white">Sessão protegida com CSRF &amp; MFA</dt>
+            <dt class="text-xs font-semibold text-white">Sessão protegida com CSRF e MFA</dt>
             <dd class="text-xs text-[#9aa0aa] mt-0.5">Cookies seguros, cabeçalhos CSP restritivos e verificação em dois fatores TOTP.</dd>
           </div>
         </div>
@@ -143,7 +143,7 @@
         <form onsubmit={handleSubmit} class="space-y-4">
           <div>
             <label for="admin-email" class="field-label">E-mail do administrador</label>
-            <span id="admin-email-hint" class="field-hint">Ex.: admin@example.com</span>
+            <span id="admin-email-hint" class="field-hint">Ex.: admin@organizacao.com</span>
             <input
               id="admin-email"
               type="email"
