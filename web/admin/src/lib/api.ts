@@ -175,6 +175,7 @@ export async function updateRealm(
   expectedVersion: number,
   patch: {
     display_name?: string;
+    subtitle?: string;
     status?: 'active' | 'disabled';
     settings?: RealmSettings;
     theme?: RealmTheme;
@@ -185,6 +186,26 @@ export async function updateRealm(
     expectedVersion,
     body: JSON.stringify({ ...patch, version: expectedVersion })
   });
+}
+
+/** URL of the realm logo for the console preview; the digest busts the browser cache. */
+export function realmLogoURL(realmID: string, sha256: string): string {
+  return `${BASE}/realms/${realmID}/logo?v=${encodeURIComponent(sha256)}`;
+}
+
+/** Uploads (or replaces) the realm logo. The server detects the format from the content. */
+export async function uploadRealmLogo(realmID: string, expectedVersion: number, file: Blob): Promise<Realm> {
+  return request<Realm>(`/realms/${realmID}/logo`, {
+    method: 'PUT',
+    expectedVersion,
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file
+  });
+}
+
+/** Removes the realm logo; sign-in pages fall back to the default Identra mark. */
+export async function removeRealmLogo(realmID: string, expectedVersion: number): Promise<Realm> {
+  return request<Realm>(`/realms/${realmID}/logo`, { method: 'DELETE', expectedVersion });
 }
 
 export async function disableRealm(realmID: string, expectedVersion: number): Promise<Realm> {

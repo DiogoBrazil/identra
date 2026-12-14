@@ -59,17 +59,24 @@ export interface RealmTheme {
   primary_color?: string;
   background_color?: string;
   default_locale?: 'pt-BR' | 'en' | '';
-  logo_mime?: 'image/png' | 'image/webp' | '';
-  logo_base64?: string;
+}
+
+/** Identifies the realm's custom logo; the bytes are served by the logo endpoints. */
+export interface RealmLogo {
+  sha256: string;
 }
 
 export interface Realm {
   id: string;
   slug: string;
   display_name: string;
+  /** Optional plain text shown under the name on the sign-in pages ('' = none). */
+  subtitle: string;
   status: 'active' | 'disabled';
   settings: RealmSettings;
   theme: RealmTheme;
+  /** null = default Identra mark. */
+  logo: RealmLogo | null;
   version: number;
   created_at: string;
   updated_at: string;

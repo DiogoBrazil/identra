@@ -1,5 +1,20 @@
 <script lang="ts">
-  import { ApiError, createRealm, deleteRealm, disableRealm, enableRealm, getPublishedSchema, getServerInfo, updateRealm } from '../api';
+  import {
+    ApiError,
+    createRealm,
+    deleteRealm,
+    disableRealm,
+    enableRealm,
+    getPublishedSchema,
+    getServerInfo,
+    realmLogoURL,
+    removeRealmLogo,
+    updateRealm,
+    uploadRealmLogo
+  } from '../api';
+  import { SUBTITLE_MAX, logoErrorMessage, normalizeSubtitle, subtitleError, subtitleLength } from '../branding';
+  import LogoUploader, { type LogoChange } from './LogoUploader.svelte';
+  import RealmBrandingPreview from './RealmBrandingPreview.svelte';
   import type { AttributeDefinition, Realm, ServerInfo, SessionActor } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
@@ -48,6 +63,8 @@
   // Edit form state
   let editing: Realm | null = $state(null);
   let editDisplayName = $state('');
+  let editSubtitle = $state('');
+  let editLogo = $state<LogoChange>({ kind: 'keep' });
   let editSelfReg = $state(false);
   let editMfaPolicy = $state<'optional' | 'required'>('optional');
   let editMinPwLen = $state(15);
@@ -71,6 +88,14 @@
   });
   const compatibleAttrs = (types: string[]) => editSchemaAttrs.filter((a) => !a.sensitive && (types.length === 0 || types.includes(a.type)));
   const emailAttrs = $derived(editSchemaAttrs.filter((a) => a.type === 'email'));
+  const editSubtitleError = $derived(subtitleError(editSubtitle));
+  const editSavedLogoURL = $derived.by(() => {
+    const r = editing as Realm | null;
+    return r?.logo ? realmLogoURL(r.id, r.logo.sha256) : null;
+  });
+  const editPreviewLogoURL = $derived(
+    editLogo.kind === 'replace' ? editLogo.url : editLogo.kind === 'remove' ? null : editSavedLogoURL
+  );
 
   // Disable & Delete targets
   let disabling: Realm | null = $state(null);
@@ -127,6 +152,9 @@
     modalError = '';
     editing = r;
     editDisplayName = r.display_name;
+    editSubtitle = r.subtitle ?? '';
+    if (editLogo.kind === 'replace') URL.revokeObjectURL(editLogo.url);
+    editLogo = { kind: 'keep' };
     editSelfReg = r.settings.self_registration_enabled;
     editMfaPolicy = r.settings.mfa_policy || 'optional';
     editMinPwLen = r.settings.password_min_length || 15;
@@ -214,11 +242,17 @@
   async function submitEdit(e: SubmitEvent) {
     e.preventDefault();
     if (!editing) return;
+    if (editSubtitleError) {
+      modalError = editSubtitleError;
+      return;
+    }
     busy = true;
     modalError = '';
+    let saved: Realm;
     try {
-      await updateRealm(editing.id, editing.version, {
+      saved = await updateRealm(editing.id, editing.version, {
         display_name: editDisplayName.trim(),
+        subtitle: normalizeSubtitle(editSubtitle),
         settings: {
           ...editing.settings,
           self_registration_enabled: editSelfReg,
@@ -236,15 +270,40 @@
           default_locale: editDefaultLocale
         }
       });
-      editModal?.close();
-      feedback = `Configurações do domínio de identidade "${editing.slug}" atualizadas.`;
-      await onChanged();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o domínio de identidade.';
-    } finally {
       busy = false;
+      return;
     }
+
+    // The logo has its own endpoint and bumps the version again.
+    try {
+      if (editLogo.kind === 'replace') {
+        saved = await uploadRealmLogo(saved.id, saved.version, editLogo.file);
+        URL.revokeObjectURL(editLogo.url);
+      } else if (editLogo.kind === 'remove') {
+        saved = await removeRealmLogo(saved.id, saved.version);
+      }
+      editLogo = { kind: 'keep' };
+    } catch (err) {
+      // The other settings were saved: keep the dialog open on the new version so the logo can be retried.
+      editing = saved;
+      const fallback = err instanceof Error ? err.message : 'Não foi possível salvar o logotipo.';
+      modalError = `As demais configurações foram salvas, mas o logotipo não: ${logoErrorMessage(
+        err instanceof ApiError ? err.problem?.type : undefined,
+        fallback
+      )}`;
+      busy = false;
+      await onChanged();
+      return;
+    }
+
+    editModal?.close();
+    feedback = `Configurações do domínio de identidade "${saved.slug}" atualizadas.`;
+    busy = false;
+    await onChanged();
   }
+
 
   async function confirmDisable() {
     if (!disabling) return;
@@ -638,76 +697,120 @@
   bind:this={editModal}
   wide
   title={`Editar domínio ${editing?.slug ?? ''}`}
-  subtitle="Ajuste políticas de autenticação, idioma padrão e cor da página de login do domínio de identidade."
+  subtitle="Personalize a página de login e ajuste as políticas de autenticação do domínio de identidade."
   titleId="edit-realm-title"
 >
   {#if modalError}
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
   <form id="edit-realm-form" onsubmit={submitEdit} class="space-y-4">
-    <div>
-      <label for="edit-realm-name" class="field-label">Nome de exibição</label>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input
-        id="edit-realm-name"
-        type="text"
-        required
-        autofocus
-        bind:value={editDisplayName}
-        class="form-control input-field"
-      />
-    </div>
+    <fieldset class="space-y-3">
+      <legend class="text-sm font-semibold text-[#141619]">Personalização da página de login</legend>
+      <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,18rem)] gap-4 items-start">
+        <div class="space-y-3.5 min-w-0">
+          <div>
+            <label for="edit-realm-name" class="field-label">Nome de exibição</label>
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              id="edit-realm-name"
+              type="text"
+              required
+              maxlength="120"
+              autofocus
+              bind:value={editDisplayName}
+              class="form-control input-field"
+            />
+          </div>
 
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-      <div>
-        <label for="edit-realm-mfa" class="field-label">Política de MFA</label>
-        <select id="edit-realm-mfa" bind:value={editMfaPolicy} class="select-field">
-          <option value="optional">Opcional</option>
-          <option value="required">Obrigatória</option>
-        </select>
-      </div>
-      <div>
-        <label for="edit-realm-pwlen" class="field-label">Tamanho mínimo da senha</label>
-        <input
-          id="edit-realm-pwlen"
-          type="number"
-          min="8"
-          max="128"
-          bind:value={editMinPwLen}
-          class="input-field tabular-nums"
+          <div>
+            <div class="flex items-baseline justify-between gap-2">
+              <label for="edit-realm-subtitle" class="field-label">Subtítulo <span class="font-normal text-[#656b75]">(opcional)</span></label>
+              <span
+                class="text-xs tabular-nums {editSubtitleError ? 'text-[#b42318]' : 'text-[#656b75]'}"
+                aria-hidden="true">{subtitleLength(editSubtitle)}/{SUBTITLE_MAX}</span
+              >
+            </div>
+            <input
+              id="edit-realm-subtitle"
+              type="text"
+              maxlength={SUBTITLE_MAX + 20}
+              placeholder="Ex.: Portal do cliente"
+              autocomplete="off"
+              aria-describedby="edit-realm-subtitle-hint"
+              aria-invalid={editSubtitleError ? 'true' : undefined}
+              bind:value={editSubtitle}
+              onblur={() => (editSubtitle = normalizeSubtitle(editSubtitle))}
+              class="input-field"
+            />
+            <span id="edit-realm-subtitle-hint" class="field-hint mt-1 {editSubtitleError ? 'text-[#b42318]' : ''}">
+              {editSubtitleError || 'Texto simples exibido abaixo do nome. Deixe em branco para não exibir nada.'}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label for="edit-realm-color" class="field-label">Cor principal</label>
+              <div class="flex items-center gap-2">
+                <input
+                  type="color"
+                  aria-label="Selecionar cor principal"
+                  bind:value={editPrimaryColor}
+                  class="color-swatch-input"
+                />
+                <input
+                  id="edit-realm-color"
+                  type="text"
+                  pattern="^#[0-9a-fA-F]{'{6}'}$"
+                  bind:value={editPrimaryColor}
+                  class="form-control input-field font-mono"
+                />
+              </div>
+              <div class="error-msg">Informe uma cor hexadecimal válida (ex.: #0d5c63).</div>
+            </div>
+            <div>
+              <label for="edit-realm-locale" class="field-label">Idioma padrão</label>
+              <select id="edit-realm-locale" bind:value={editDefaultLocale} class="select-field">
+                <option value="pt-BR">Português (Brasil)</option>
+                <option value="en">Inglês (EN)</option>
+              </select>
+            </div>
+          </div>
+
+          <LogoUploader currentURL={editSavedLogoURL} bind:change={editLogo} disabled={busy} />
+        </div>
+
+        <RealmBrandingPreview
+          name={editDisplayName}
+          subtitle={editSubtitle}
+          color={editPrimaryColor}
+          logoURL={editPreviewLogoURL}
+          locale={editDefaultLocale}
         />
       </div>
-    </div>
+    </fieldset>
 
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-      <div>
-        <label for="edit-realm-color" class="field-label">Cor principal da marca</label>
-        <div class="flex items-center gap-2">
+    <fieldset class="space-y-3.5 pt-3 border-t border-[#e3e2db]">
+      <legend class="text-sm font-semibold text-[#141619]">Autenticação</legend>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div>
+          <label for="edit-realm-mfa" class="field-label">Política de MFA</label>
+          <select id="edit-realm-mfa" bind:value={editMfaPolicy} class="select-field">
+            <option value="optional">Opcional</option>
+            <option value="required">Obrigatória</option>
+          </select>
+        </div>
+        <div>
+          <label for="edit-realm-pwlen" class="field-label">Tamanho mínimo da senha</label>
           <input
-            type="color"
-            aria-label="Selecionar cor principal"
-            bind:value={editPrimaryColor}
-            class="color-swatch-input"
-          />
-          <input
-            id="edit-realm-color"
-            type="text"
-            pattern="^#[0-9a-fA-F]{'{6}'}$"
-            bind:value={editPrimaryColor}
-            class="form-control input-field font-mono"
+            id="edit-realm-pwlen"
+            type="number"
+            min="8"
+            max="128"
+            bind:value={editMinPwLen}
+            class="input-field tabular-nums"
           />
         </div>
-        <div class="error-msg">Informe uma cor hexadecimal válida (ex.: #0d5c63).</div>
       </div>
-
-      <div>
-        <label for="edit-realm-locale" class="field-label">Idioma padrão</label>
-        <select id="edit-realm-locale" bind:value={editDefaultLocale} class="select-field">
-          <option value="pt-BR">Português (Brasil)</option>
-          <option value="en">Inglês (EN)</option>
-        </select>
-      </div>
-    </div>
 
     <label class="check-option">
       <input type="checkbox" bind:checked={editSelfReg} disabled={editSchemaLoaded && emailAttrs.length === 0} />
@@ -718,6 +821,7 @@
     {:else if editSchemaLoaded && emailAttrs.length === 0}
       <span class="field-hint -mt-1">Requer um atributo do tipo e-mail publicado em Atributos do usuário.</span>
     {/if}
+    </fieldset>
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
       <legend class="text-sm font-semibold text-[#141619]">Sessões SSO</legend>
