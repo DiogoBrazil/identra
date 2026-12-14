@@ -340,7 +340,7 @@ paths:
           $ref: "#/components/responses/ProblemError"
     patch:
       tags: [Realms]
-      summary: Update realm settings, display name, status, or theme with optimistic locking
+      summary: Update realm settings, display name, subtitle, status, or theme with optimistic locking
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -386,6 +386,110 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "409":
           $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+
+  /realms/{id}/logo:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Realms]
+      summary: Download the realm's custom logo (console preview)
+      description: |
+        Returns the sanitized PNG stored for the realm. Sign-in pages serve the same image publicly at
+        `/realms/{slug}/static/logo?v={sha256}`; that URL is immutable for a given digest.
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: The logo image
+          headers:
+            ETag:
+              description: The quoted SHA-256 digest of the image.
+              schema:
+                type: string
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: Not modified (If-None-Match matched the digest)
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          description: The realm has no custom logo (problem type logo_not_found) or does not exist.
+    put:
+      tags: [Realms]
+      summary: Upload or replace the realm logo
+      description: |
+        The body is the raw image file. Accepted formats are PNG, JPEG and WebP, identified from the
+        content (the Content-Type header and any file name are ignored); SVG, GIF and anything else are
+        refused. The file may have at most 512 KiB and each side between 32 and 1024 pixels. The image
+        is fully decoded and re-encoded as PNG, which removes metadata and any embedded payload; the
+        stored PNG may have at most 1 MiB. Recommended: transparent PNG, height of 96 px or more,
+        aspect ratio up to 4:1. Bumps the realm version and records `realm.logo.updated`.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema: { type: string, format: binary }
+          image/jpeg:
+            schema: { type: string, format: binary }
+          image/webp:
+            schema: { type: string, format: binary }
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Realm updated with its new logo digest
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Realm"
+        "400":
+          description: Damaged image or dimensions out of range (problem type invalid_logo).
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "413":
+          description: File over 512 KiB or converted image over 1 MiB (problem type logo_too_large).
+        "415":
+          description: Not a PNG, JPEG or WebP image (problem type unsupported_logo_format).
+        "428":
+          $ref: "#/components/responses/ProblemError"
+    delete:
+      tags: [Realms]
+      summary: Remove the realm logo
+      description: Sign-in pages return to the default Identra mark. Bumps the realm version and records `realm.logo.removed`.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "200":
+          description: Realm updated without a logo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Realm"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          description: The realm has no custom logo (problem type logo_not_found).
         "412":
           $ref: "#/components/responses/ProblemError"
         "428":
@@ -1335,15 +1439,31 @@ components:
         default_locale:
           type: string
           enum: [pt-BR, en]
-        logo_mime:
+      description: |
+        Declarative colors and locale. The logo is not part of the theme: use /realms/{id}/logo.
+        The former logo_mime and logo_base64 fields are refused.
+
+    RealmSubtitle:
+      type: string
+      maxLength: 60
+      description: |
+        Optional plain text shown under the realm name on the sign-in pages. Leading, trailing and
+        repeated whitespace is removed; control and bidirectional override characters are refused;
+        at most 60 characters. An empty string shows nothing (the slug is never shown there).
+
+    RealmLogo:
+      type: [object, "null"]
+      required: [sha256]
+      description: The realm's custom logo; null means the default Identra mark.
+      properties:
+        sha256:
           type: string
-          enum: [image/png, image/webp]
-        logo_base64:
-          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Digest of the stored PNG; changes with every new image.
 
     Realm:
       type: object
-      required: [id, slug, display_name, status, settings, theme, version, created_at, updated_at]
+      required: [id, slug, display_name, subtitle, status, settings, theme, logo, version, created_at, updated_at]
       properties:
         id:
           type: string
@@ -1352,6 +1472,10 @@ components:
           type: string
         display_name:
           type: string
+        subtitle:
+          $ref: "#/components/schemas/RealmSubtitle"
+        logo:
+          $ref: "#/components/schemas/RealmLogo"
         status:
           type: string
           enum: [active, disabled]
@@ -1376,6 +1500,8 @@ components:
           type: string
         display_name:
           type: string
+        subtitle:
+          $ref: "#/components/schemas/RealmSubtitle"
         settings:
           $ref: "#/components/schemas/RealmSettings"
         theme:
@@ -1388,6 +1514,8 @@ components:
           type: integer
         display_name:
           type: string
+        subtitle:
+          $ref: "#/components/schemas/RealmSubtitle"
         status:
           type: string
           enum: [active, disabled]

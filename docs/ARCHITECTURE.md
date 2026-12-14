@@ -40,6 +40,7 @@ internal/
   - `oidc/`: Provedor OAuth 2.0 / OpenID Connect multi-realm (`zitadel/oidc/v3`), usando `outbound.TxManager` e `TransactionalGrantStore` para trocas atômicas em `/token`. Também emite os tokens `client_credentials` das contas de serviço, fornece o verificador desses tokens (`ServiceAccountVerifier`) e encaminha `/realms/{slug}/api/v1/*` ao handler de gerenciamento com o realm já resolvido.
 - **`internal/adapters/outbound/*`**:
   - `postgres/`: `TxManager` (propaga transações com `set_config` RLS via `context.Context`) e todos os repositórios PostgreSQL 19.
+  - `imaging/`: `LogoSanitizer`. Identifica PNG, JPEG ou WebP pelo conteúdo, confere dimensões antes de decodificar e regrava o logotipo do realm como PNG ([ADR-0012](adr/0012-personalizacao-e-logotipo-do-realm.md)).
   - `crypto/`: `EnvelopeCipher` (HKDF-SHA256 + AES-256-GCM), `PasswordHasher` (Argon2id), `ES256KeyGenerator`, `OTPProvider` (`pquerna/otp`) e `HKDFIndexHasher`.
   - `mail/`: `SMTPSender` com proteção anti-SSRF e TLS obrigatório/configurável.
   - `httpclient/`: `BackChannelLogoutDispatcher` com dialer anti-SSRF e assinatura JWT ES256 (`go-jose/v4`).
@@ -88,6 +89,7 @@ Os casos de uso coordenam atomicidade (por exemplo, criação de usuário + regi
   - A aceitação de credenciais de client usa `ClientKeyLookup.AcceptWithActiveKey`, que bloqueia a chave, verifica e consome o replay numa única transação (ADR-0010).
   - `WithinIndependentRealmTx` abre sempre uma transação nova. Ela só deve ser usada quando nenhuma outra conexão está presa na mesma goroutine.
   - `TestPostgreSQL19ConcurrencyAbovePoolCapacity` (pool de 2 conexões, 16 requisições concorrentes) protege essa regra.
+- **Logotipo do realm.** Os bytes ficam em `realm_logos` (RLS por realm, `ON DELETE CASCADE`). A tabela `realms`, sem RLS, guarda só `logo_sha256`, para que as páginas de login saibam se há logo e versionem a URL sem ler a imagem. Os bytes só são lidos por `RealmRepository.GetLogo`, dentro de `WithinRealmTx` ([ADR-0012](adr/0012-personalizacao-e-logotipo-do-realm.md)).
 
 ---
 

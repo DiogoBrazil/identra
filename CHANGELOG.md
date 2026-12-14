@@ -19,8 +19,19 @@ All notable changes to this project will be documented in this file.
   - **Proxy routing.** Admin/public host routing honours `X-Forwarded-Host` only from `TRUSTED_PROXIES`, as signature verification already did. Previously a proxy that rewrites `Host` (Caddy ≥ 2.11 with HTTPS upstreams) broke the split.
   - **Non-canonical paths.** Paths such as `//`, `/./` or `/../` are refused with `400` instead of being redirected.
 - `TRUSTED_PROXIES` is required in `compose.prod.yml`.
+- Realm logos (ADR-0012):
+  - The format is detected from the content (PNG, JPEG or WebP; never SVG).
+  - Dimensions are checked before decoding.
+  - Every image is re-encoded as PNG, which drops metadata and embedded payloads.
+  - The public logo is served with `nosniff`, a `sandbox` CSP and `Cross-Origin-Resource-Policy: same-origin`.
+  - Logos are kept in `realm_logos` under row-level security.
 
 ### Added
+- Sign-in page branding (ADR-0012):
+  - Custom realm logo: `GET|PUT|DELETE /api/v1/admin/realms/{id}/logo`, audited as `realm.logo.updated` and `realm.logo.removed`. It falls back to the default Identra mark.
+  - Optional realm `subtitle` (plain text, at most 60 characters) in the Admin and management APIs.
+  - Admin Console: a "Personalização da página de login" section with logo upload, replace and remove, and a live preview.
+  - Migration `00017` adds `realms.subtitle`, `realms.logo_sha256` and `realm_logos`, and moves existing theme logos into the new table.
 - Optional native TLS for the proxy → Identra hop (`TLS_CERT_FILE`, `TLS_KEY_FILE`; TLS ≥ 1.2; validated at start-up). With TLS on, the container healthcheck uses HTTPS and trusts only the configured certificate (ADR-0011).
 - `deploy/caddy/`: tested production-like topology with Caddy 2.11.4 (local CA), two Identra instances on verified HTTPS, shared PostgreSQL and private networks. Make targets `topology-up`, `topology-test`, `topology-browser`, `topology-app` and `topology-down`.
 - Permanent tests:
@@ -66,6 +77,9 @@ All notable changes to this project will be documented in this file.
 - Retention janitor removing expired grants, sessions, action tokens, admin sessions and finished e-mail jobs every 15 minutes (migration `00013`).
 
 ### Changed
+- **Breaking:** `theme.logo_mime` and `theme.logo_base64` were removed from the realm API and are now refused; use the logo endpoints. The realm JSON exposes `logo: {sha256} | null` instead.
+- Sign-in pages no longer show the realm slug under its name; they show the optional subtitle, or nothing. The slug itself is unchanged.
+- The `realm.updated` audit event lists the changed fields in `changed`.
 - The Admin API refuses a request body with content after the JSON object, like the management API.
 - Business rules moved from the HTTP handlers into the use cases, with the same responses: password minimum length on user creation, claim sources checked against the published schema, grace period limits for client secrets and signing keys, re-verification when an e-mail changes, and the current-factor proof to change or disable TOTP. The `detail` of an invalid rotation now starts with `invalid client configuration:` or `invalid key rotation request:`.
 - Changing the e-mail on the account page sends a verification link whenever the new address is unverified, as the Admin API does, not only when the previous one was verified.

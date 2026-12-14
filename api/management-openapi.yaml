@@ -302,8 +302,11 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
     patch:
       tags: [Realm]
-      summary: Update the realm's display name, settings or theme
-      description: Requires identra:realm:write and the current version. The status cannot be changed here.
+      summary: Update the realm's display name, subtitle, settings or theme
+      description: |
+        Requires identra:realm:write and the current version. The status cannot be changed here. The
+        realm logo is not managed through this API: it belongs to the realm and only administrators
+        change it, in the Admin API (theme.logo_* fields are refused).
       parameters:
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
@@ -316,6 +319,10 @@ paths:
               properties:
                 version: { type: integer }
                 display_name: { type: string }
+                subtitle:
+                  type: string
+                  maxLength: 60
+                  description: Optional plain text under the realm name on the sign-in pages; "" removes it. Whitespace is normalized; control characters are refused.
                 settings: { type: object }
                 theme: { type: object }
       responses:
@@ -338,7 +345,7 @@ components:
             identra:clients:read: List and read clients.
             identra:clients:write: Create, update, disable and delete regular clients; credential custody remains with administrators.
             identra:realm:read: Read the realm.
-            identra:realm:write: Update the realm's display name, settings and theme.
+            identra:realm:write: Update the realm's display name, subtitle, settings and theme.
   parameters:
     Limit:
       name: limit
