@@ -41,6 +41,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/infrastructure/httpserver"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/telemetry"
 	adminweb "github.com/DiogoBrazil/identra/web/admin"
+	docsweb "github.com/DiogoBrazil/identra/web/docs"
 )
 
 // RunServe loads configuration, wires all dependencies, seeds the initial global admin if configured,
@@ -311,6 +312,7 @@ func RunServe() error {
 		},
 		OIDCHandler:    realmDispatcher,
 		AdminUIHandler: adminweb.Handler(),
+		DocsHandler:    docsweb.Handler(),
 		RegisterAPI:    adminHandler.RegisterRoutes,
 		PublicHost:     cfg.PublicBaseParsedURL.Host,
 		AdminHost:      adminHost,

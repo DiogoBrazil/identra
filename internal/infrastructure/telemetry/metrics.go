@@ -44,6 +44,8 @@ func ClassifyRoute(path string) string {
 		return "/readyz"
 	case path == "/metrics":
 		return "/metrics"
+	case path == "/docs" || strings.HasPrefix(path, "/docs/"):
+		return "/docs/*"
 	case path == "/" || path == "/admin" || strings.HasPrefix(path, "/admin/"):
 		return "/admin/*"
 	case strings.HasPrefix(path, "/api/v1/admin/auth/"):

@@ -35,9 +35,11 @@ type Dependencies struct {
 	ReadyCheck     func(ctx context.Context) error
 	OIDCHandler    http.Handler
 	AdminUIHandler http.Handler
-	RegisterAPI    func(mux *http.ServeMux)
-	PublicHost     string
-	AdminHost      string
+	// DocsHandler serves the public developer portal at /docs on every host (it sets its own CSP).
+	DocsHandler http.Handler
+	RegisterAPI func(mux *http.ServeMux)
+	PublicHost  string
+	AdminHost   string
 	// TrustedProxies are the peers whose X-Forwarded-Host selects the public or admin host.
 	TrustedProxies []netip.Prefix
 }
@@ -86,6 +88,14 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 	if deps.RegisterAPI != nil {
 		deps.RegisterAPI(adminMux)
+	}
+	if deps.DocsHandler != nil {
+		mux.Handle("/docs", deps.DocsHandler)
+		mux.Handle("/docs/", deps.DocsHandler)
+		if adminMux != mux {
+			adminMux.Handle("/docs", deps.DocsHandler)
+			adminMux.Handle("/docs/", deps.DocsHandler)
+		}
 	}
 
 	var handler http.Handler = mux

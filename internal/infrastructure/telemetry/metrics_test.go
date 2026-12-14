@@ -21,6 +21,8 @@ func TestClassifyRouteNeverLeaksTenantOrUserIDs(t *testing.T) {
 		{"/realms/acme-secret-slug/oauth/token", "/realms/*/oauth/token"},
 		{"/realms/acme-secret-slug/.well-known/openid-configuration", "/realms/*/.well-known/*"},
 		{"/realms/acme-secret-slug/login", "/realms/*/login"},
+		{"/docs/integracao/frontend/", "/docs/*"},
+		{"/docs", "/docs/*"},
 		{"/unknown/foo/bar", "other"},
 	}
 	for _, tc := range cases {

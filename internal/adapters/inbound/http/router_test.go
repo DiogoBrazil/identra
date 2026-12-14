@@ -206,3 +206,56 @@ func TestNonCanonicalPathsAreRejectedNotRedirected(t *testing.T) {
 		}
 	}
 }
+
+func TestDocsPortalIsPublicOnBothHostsAndKeepsItsOwnCSP(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	docs := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Security-Policy", "docs-policy")
+		w.WriteHeader(http.StatusOK)
+	})
+	for _, split := range []bool{false, true} {
+		deps := Dependencies{
+			CookieSecure:   true,
+			OIDCHandler:    ok,
+			AdminUIHandler: ok,
+			DocsHandler:    docs,
+			RegisterAPI: func(mux *http.ServeMux) {
+				mux.Handle("/api/v1/admin/auth/me", ok)
+			},
+		}
+		if split {
+			deps.PublicHost, deps.AdminHost = "sso.example.test", "admin.example.test"
+		}
+		router := NewRouter(deps)
+		for _, tc := range []struct {
+			host, target string
+			status       int
+		}{
+			{"sso.example.test", "/docs/", http.StatusOK},
+			{"sso.example.test", "/docs", http.StatusOK},
+			{"sso.example.test", "/docs/integracao/frontend/", http.StatusOK},
+			{"admin.example.test", "/docs/", http.StatusOK},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "https://"+tc.host+tc.target, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Errorf("split=%v %s%s returned %d, want %d", split, tc.host, tc.target, rec.Code, tc.status)
+			}
+			if got := rec.Header().Get("Content-Security-Policy"); got != "docs-policy" {
+				t.Errorf("split=%v %s%s CSP %q, want the docs handler's policy", split, tc.host, tc.target, got)
+			}
+			if rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Errorf("split=%v %s%s lost the global security headers", split, tc.host, tc.target)
+			}
+		}
+		if split {
+			req := httptest.NewRequest(http.MethodGet, "https://sso.example.test/api/v1/admin/auth/me", nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("admin API reachable on the public host: %d", rec.Code)
+			}
+		}
+	}
+}
