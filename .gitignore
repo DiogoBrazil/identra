@@ -35,3 +35,8 @@ web/admin/.svelte-kit/
 /deploy/caddy/certs/
 /deploy/caddy/out/
 /deploy/caddy/.env
+
+# Executable examples (each has its own README)
+examples/spa-typescript/dist/
+examples/spa-typescript/test-results/
+examples/spa-typescript/playwright-report/

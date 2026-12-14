@@ -18,6 +18,7 @@ TEST_APP_DSN ?= postgres://identra_app:identra_app_dev_password@127.0.0.1:$(POST
 .PHONY: help up down down-v restart ps logs logs-app docker-build \
 	db-up migrate bootstrap-admin psql health \
 	web-install web-check web-build web-dev build fmt vet \
+	examples-test examples-live \
 	test test-web test-e2e test-integration test-all \
 	topology-up topology-app topology-test topology-browser topology-down
 
@@ -89,6 +90,15 @@ web-build: ## Build Admin SPA assets for Go go:embed
 
 web-dev: ## Run Vite dev server with hot reload (proxies /api to :8080)
 	cd web/admin && npm run dev
+
+examples-test: ## Offline tests of the executable examples (examples/*)
+	cd examples/go-resource-server && go vet ./... && go test ./...
+	cd examples/go-service-account && go vet ./... && go test ./...
+	cd examples/spa-typescript && npm ci && npm run check && npm test
+
+examples-live: ## Examples against a local Identra (needs each example's .env, E2E_EMAIL and E2E_PASSWORD)
+	cd examples/go-service-account && IDENTRA_LIVE=1 go test -count=1 -run TestLive -v .
+	cd examples/spa-typescript && npm run e2e
 
 build: web-build ## Build single Go binary with embedded Admin SPA into bin/identra
 	go build -trimpath -o bin/identra ./cmd/identra

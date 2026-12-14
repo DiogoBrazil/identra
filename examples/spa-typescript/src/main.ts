@@ -1,0 +1,65 @@
+import { apiFetch, ApiError } from './api';
+import { currentSession, handleCallback, login, logout, OAuthError, userinfo } from './oidc/client';
+
+const app = document.getElementById('app')!;
+
+function render(html: string) {
+	app.innerHTML = html;
+}
+
+function escapeHtml(value: unknown): string {
+	return String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+async function home() {
+	const session = currentSession();
+	if (!session) {
+		render(`<section>
+			<h1>Acme Web</h1>
+			<p>Exemplo de SPA integrada ao Identra (Authorization Code + PKCE + DPoP).</p>
+			<button id="login">Entrar</button>
+		</section>`);
+		document.getElementById('login')!.onclick = () => void login('/');
+		return;
+	}
+	const profile = await userinfo().catch(() => ({}) as Record<string, unknown>);
+	render(`<section>
+		<h1>Olá, ${escapeHtml(profile.name ?? session.claims.sub)}</h1>
+		<p>Dados do perfil (/userinfo):</p>
+		<pre id="userinfo">${escapeHtml(JSON.stringify(profile, null, 2))}</pre>
+		<p>Declarações do ID token (verificado):</p>
+		<pre id="claims">${escapeHtml(JSON.stringify(session.claims, null, 2))}</pre>
+		<button id="call">Chamar a API (/api/me)</button>
+		<button id="logout" class="secondary">Sair</button>
+	</section>
+	<section><h2>Resposta da API</h2><pre id="api">—</pre></section>`);
+	document.getElementById('logout')!.onclick = () => void logout();
+	document.getElementById('call')!.onclick = async () => {
+		const out = document.getElementById('api')!;
+		try {
+			const res = await apiFetch('/api/me');
+			out.textContent = JSON.stringify(await res.json(), null, 2);
+		} catch (err) {
+			out.textContent = err instanceof ApiError ? `${err.status} ${err.challenge ?? ''}\n${err.message}` : String(err);
+		}
+	};
+}
+
+async function route() {
+	if (location.pathname === '/callback') {
+		try {
+			const next = await handleCallback();
+			history.replaceState(null, '', next); // drop code and state from the address bar
+		} catch (err) {
+			const message = err instanceof OAuthError ? `${err.code}: ${err.description}` : String(err);
+			history.replaceState(null, '', '/');
+			render(`<section><h1>Não foi possível entrar</h1><p class="error" id="error">${escapeHtml(message)}</p>
+				<button id="retry">Tentar novamente</button></section>`);
+			document.getElementById('retry')!.onclick = () => void login('/');
+			return;
+		}
+	}
+	await home();
+}
+
+void route();
