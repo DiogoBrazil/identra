@@ -248,10 +248,14 @@ type fakeRealmUseCase struct {
 	bySlug       map[string]uuid.UUID
 	usersCount   map[uuid.UUID]int
 	clientsCount map[uuid.UUID]int
+	logos        map[uuid.UUID]realmentity.Logo
+	// sanitize stands in for the image sanitizer; uploads go through the real domain errors.
+	sanitize func([]byte) (realmentity.Logo, error)
 }
 
 func newFakeRealmUseCase() *fakeRealmUseCase {
 	return &fakeRealmUseCase{
+		logos:        make(map[uuid.UUID]realmentity.Logo),
 		realms:       make(map[uuid.UUID]realmentity.Realm),
 		bySlug:       make(map[string]uuid.UUID),
 		usersCount:   make(map[uuid.UUID]int),
@@ -277,6 +281,7 @@ func (f *fakeRealmUseCase) Create(_ context.Context, _ *uuid.UUID, params inboun
 		ID:          uuid.NewV7(),
 		Slug:        params.Slug,
 		DisplayName: params.DisplayName,
+		Subtitle:    params.Subtitle,
 		Status:      realmentity.StatusActive,
 		Settings:    settings,
 		Theme:       params.Theme,
@@ -335,6 +340,13 @@ func (f *fakeRealmUseCase) Update(_ context.Context, _ string, _ *uuid.UUID, par
 	if params.DisplayName != nil {
 		rl.DisplayName = *params.DisplayName
 	}
+	if params.Subtitle != nil {
+		normalized, err := realmentity.NormalizeSubtitle(*params.Subtitle)
+		if err != nil {
+			return realmentity.Realm{}, err
+		}
+		rl.Subtitle = normalized
+	}
 	if params.Status != nil {
 		rl.Status = *params.Status
 	}
@@ -388,6 +400,57 @@ func (f *fakeRealmUseCase) Delete(_ context.Context, _ *uuid.UUID, id uuid.UUID,
 	delete(f.bySlug, rl.Slug)
 	delete(f.realms, id)
 	return nil
+}
+
+func (f *fakeRealmUseCase) GetLogo(_ context.Context, realmID uuid.UUID) (realmentity.Logo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	logo, ok := f.logos[realmID]
+	if !ok {
+		return realmentity.Logo{}, realmentity.ErrLogoNotFound
+	}
+	return logo, nil
+}
+
+func (f *fakeRealmUseCase) SetLogo(_ context.Context, _ string, _ *uuid.UUID, realmID uuid.UUID, expectedVersion int, raw []byte) (realmentity.Realm, error) {
+	logo, err := f.sanitize(raw)
+	if err != nil {
+		return realmentity.Realm{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rl, ok := f.realms[realmID]
+	if !ok {
+		return realmentity.Realm{}, realmentity.ErrRealmNotFound
+	}
+	if rl.Version != expectedVersion {
+		return realmentity.Realm{}, realmentity.ErrRealmConflict
+	}
+	f.logos[realmID] = logo
+	rl.Logo = &realmentity.LogoRef{SHA256: logo.SHA256}
+	rl.Version++
+	f.realms[realmID] = rl
+	return rl, nil
+}
+
+func (f *fakeRealmUseCase) RemoveLogo(_ context.Context, _ string, _ *uuid.UUID, realmID uuid.UUID, expectedVersion int) (realmentity.Realm, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rl, ok := f.realms[realmID]
+	if !ok {
+		return realmentity.Realm{}, realmentity.ErrRealmNotFound
+	}
+	if rl.Version != expectedVersion {
+		return realmentity.Realm{}, realmentity.ErrRealmConflict
+	}
+	if _, ok := f.logos[realmID]; !ok {
+		return realmentity.Realm{}, realmentity.ErrLogoNotFound
+	}
+	delete(f.logos, realmID)
+	rl.Logo = nil
+	rl.Version++
+	f.realms[realmID] = rl
+	return rl, nil
 }
 
 // --- fakeAuditUseCase ---

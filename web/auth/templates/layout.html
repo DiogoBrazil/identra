@@ -18,7 +18,9 @@
       <div class="portal-topbar-inner">
         <a class="brand-identity brand-link" href="/realms/{{.RealmSlug}}/account">
           {{if .HasLogo}}
-          <img src="/realms/{{.RealmSlug}}/static/logo" alt="">
+          <span class="brand-logo">
+            <img src="/realms/{{.RealmSlug}}/static/logo?v={{.LogoVersion}}" alt="">
+          </span>
           {{else}}
           <span class="brand-mark" aria-hidden="true">
             <img src="/realms/{{.RealmSlug}}/static/logo-mark.png" alt="" width="24" height="24">
@@ -26,7 +28,7 @@
           {{end}}
           <div class="brand-meta">
             <div class="brand-name">{{.RealmName}}</div>
-            <span class="brand-realm">{{.RealmSlug}}</span>
+            {{if .RealmSubtitle}}<p class="brand-subtitle">{{.RealmSubtitle}}</p>{{end}}
           </div>
         </a>
 
@@ -68,7 +70,9 @@
       <header class="brand">
         <div class="brand-identity">
           {{if .HasLogo}}
-          <img src="/realms/{{.RealmSlug}}/static/logo" alt="">
+          <span class="brand-logo">
+            <img src="/realms/{{.RealmSlug}}/static/logo?v={{.LogoVersion}}" alt="">
+          </span>
           {{else}}
           <span class="brand-mark" aria-hidden="true">
             <img src="/realms/{{.RealmSlug}}/static/logo-mark.png" alt="" width="24" height="24">
@@ -76,7 +80,7 @@
           {{end}}
           <div class="brand-meta">
             <div class="brand-name">{{.RealmName}}</div>
-            <span class="brand-realm">{{.RealmSlug}}</span>
+            {{if .RealmSubtitle}}<p class="brand-subtitle">{{.RealmSubtitle}}</p>{{end}}
           </div>
         </div>
         <span class="brand-secure-pill" aria-hidden="true">

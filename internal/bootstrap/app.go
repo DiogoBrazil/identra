@@ -22,6 +22,7 @@ import (
 	inboundoidc "github.com/DiogoBrazil/identra/internal/adapters/inbound/oidc"
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/httpclient"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/imaging"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/mail"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
@@ -99,7 +100,8 @@ func RunServe() error {
 
 	// Core application use cases
 	auditUC := auditusecase.NewService(auditRepo)
-	realmUC := realmusecase.NewService(realmRepo, keyGen, txManager, auditUC, identityRepo)
+	realmUC := realmusecase.NewService(realmRepo, keyGen, txManager, auditUC, identityRepo,
+		realmusecase.WithLogoSanitizer(imaging.NewLogoSanitizer()))
 	adminUC := adminusecase.NewService(adminRepo, hasher, cipher, totpProvider, txManager, auditUC, adminLimiter)
 	if err := EnsureBootstrapAdmin(ctx, adminUC, logger); err != nil {
 		return err
@@ -210,6 +212,7 @@ func RunServe() error {
 		Auth:           authUC,
 		Identity:       identityUC,
 		Realms:         realmUC,
+		Logos:          realmUC,
 		FlowStore:      oidcRepo,
 		Recovery:       recoveryUC,
 		Verification:   verificationUC,

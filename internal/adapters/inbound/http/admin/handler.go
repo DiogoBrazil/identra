@@ -3,10 +3,12 @@ package adminhttp
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
@@ -93,6 +95,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/realms", h.requireAuth(false, h.handleListRealms))
 	mux.Handle("GET /api/v1/admin/realms/{id}", h.requireAuth(false, h.handleGetRealm))
 	mux.Handle("PATCH /api/v1/admin/realms/{id}", h.requireAuth(true, h.handleUpdateRealm))
+	mux.Handle("GET /api/v1/admin/realms/{id}/logo", h.requireAuth(false, h.handleGetRealmLogo))
+	mux.Handle("PUT /api/v1/admin/realms/{id}/logo", h.requireAuth(true, h.handlePutRealmLogo))
+	mux.Handle("DELETE /api/v1/admin/realms/{id}/logo", h.requireAuth(true, h.handleDeleteRealmLogo))
 	mux.Handle("POST /api/v1/admin/realms/{id}/disable", h.requireAuth(true, h.handleDisableRealm))
 	mux.Handle("DELETE /api/v1/admin/realms/{id}", h.requireAuth(true, h.handleDeleteRealm))
 
@@ -212,6 +217,7 @@ func (h *Handler) handleMe(w http.ResponseWriter, _ *http.Request, actor adminen
 type createRealmRequest struct {
 	Slug        string               `json:"slug"`
 	DisplayName string               `json:"display_name"`
+	Subtitle    string               `json:"subtitle"`
 	Settings    realmentity.Settings `json:"settings"`
 	Theme       realmentity.Theme    `json:"theme"`
 }
@@ -232,6 +238,7 @@ func (h *Handler) handleCreateRealm(w http.ResponseWriter, r *http.Request, acto
 	created, err := h.realmSvc.Create(r.Context(), &actor.AdminID, inbound.CreateRealmParams{
 		Slug:        req.Slug,
 		DisplayName: req.DisplayName,
+		Subtitle:    req.Subtitle,
 		Settings:    req.Settings,
 		Theme:       req.Theme,
 	})
@@ -290,6 +297,7 @@ func (h *Handler) handleGetRealm(w http.ResponseWriter, r *http.Request, actor a
 type updateRealmRequest struct {
 	Version     *int                  `json:"version"`
 	DisplayName *string               `json:"display_name"`
+	Subtitle    *string               `json:"subtitle"`
 	Status      *realmentity.Status   `json:"status"`
 	Settings    *realmentity.Settings `json:"settings"`
 	Theme       *realmentity.Theme    `json:"theme"`
@@ -325,6 +333,7 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 		ID:              realmID,
 		ExpectedVersion: expectedVersion,
 		DisplayName:     req.DisplayName,
+		Subtitle:        req.Subtitle,
 		Status:          req.Status,
 		Settings:        req.Settings,
 		Theme:           req.Theme,
@@ -334,6 +343,83 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, updated)
+}
+
+// handleGetRealmLogo serves the realm logo to the console's preview.
+func (h *Handler) handleGetRealmLogo(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizedRealmID(w, r, actor, "get_realm_logo")
+	if !ok {
+		return
+	}
+	logo, err := h.realmSvc.GetLogo(r.Context(), realmID)
+	if err != nil {
+		httpapi.WriteRealmUpdateError(w, r, err)
+		return
+	}
+	etag := `"` + logo.SHA256 + `"`
+	hdr := w.Header()
+	hdr.Set("ETag", etag)
+	hdr.Set("Cache-Control", "private, no-cache")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Content-Disposition", `inline; filename="logo.png"`)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	hdr.Set("Content-Type", logo.ContentType)
+	hdr.Set("Content-Length", strconv.Itoa(len(logo.Data)))
+	_, _ = w.Write(logo.Data)
+}
+
+// handlePutRealmLogo uploads or replaces the realm logo. The body is the raw image; its format is
+// detected from the content, never from Content-Type. If-Match carries the realm version.
+func (h *Handler) handlePutRealmLogo(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizedRealmID(w, r, actor, "update_realm_logo")
+	if !ok {
+		return
+	}
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
+	if !ok {
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required for optimistic concurrency")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, realmentity.MaxLogoUploadBytes+1))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) || len(raw) > realmentity.MaxLogoUploadBytes {
+		httpapi.WriteRealmUpdateError(w, r, realmentity.ErrLogoTooLarge)
+		return
+	}
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Unable to read the uploaded image")
+		return
+	}
+	updated, err := h.realmSvc.SetLogo(r.Context(), auditentity.ActorAdministrator, &actor.AdminID, realmID, expectedVersion, raw)
+	if err != nil {
+		httpapi.WriteRealmUpdateError(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, updated)
+}
+
+// handleDeleteRealmLogo removes the realm logo; sign-in pages go back to the default mark.
+func (h *Handler) handleDeleteRealmLogo(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizedRealmID(w, r, actor, "delete_realm_logo")
+	if !ok {
+		return
+	}
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
+	if !ok {
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required for optimistic concurrency")
+		return
+	}
+	updated, err := h.realmSvc.RemoveLogo(r.Context(), auditentity.ActorAdministrator, &actor.AdminID, realmID, expectedVersion)
+	if err != nil {
+		httpapi.WriteRealmUpdateError(w, r, err)
+		return
+	}
 	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
 	httpapi.WriteJSON(w, http.StatusOK, updated)
 }

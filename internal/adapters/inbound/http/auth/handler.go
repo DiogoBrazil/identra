@@ -42,9 +42,11 @@ var (
 
 // Deps groups explicit dependencies for the SSR auth HTTP Handler.
 type Deps struct {
-	Auth           inbound.AuthUseCase
-	Identity       inbound.IdentityUseCase
-	Realms         inbound.RealmReader
+	Auth     inbound.AuthUseCase
+	Identity inbound.IdentityUseCase
+	Realms   inbound.RealmReader
+	// Logos serves custom realm logos; nil serves none (pages show the default mark).
+	Logos          inbound.RealmLogoReader
 	FlowStore      outbound.AuthFlowStore
 	Recovery       inbound.RecoveryUseCase
 	Verification   inbound.VerificationUseCase
@@ -62,6 +64,7 @@ type Handler struct {
 	authSvc        inbound.AuthUseCase
 	identitySvc    inbound.IdentityUseCase
 	realms         inbound.RealmReader
+	logos          inbound.RealmLogoReader
 	flowStore      outbound.AuthFlowStore
 	recovery       inbound.RecoveryUseCase
 	verify         inbound.VerificationUseCase
@@ -91,6 +94,7 @@ func NewHandler(deps Deps) (*Handler, error) {
 		authSvc:        deps.Auth,
 		identitySvc:    deps.Identity,
 		realms:         deps.Realms,
+		logos:          deps.Logos,
 		flowStore:      deps.FlowStore,
 		recovery:       deps.Recovery,
 		verify:         deps.Verification,
@@ -238,22 +242,54 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(":root {\n  " + strings.Join(vars, "\n  ") + "\n}\n"))
 		}
 	case "logo":
-		rl, ok := h.resolveActiveRealm(w, r)
-		if !ok {
-			return
-		}
-		raw, err := rl.Theme.LogoBytes()
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", rl.Theme.LogoMIME)
-		w.Header().Set("Cache-Control", "public, max-age=300")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(raw)
+		h.serveRealmLogo(w, r)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// serveRealmLogo serves the realm's sanitized logo. The image is public, like the sign-in page;
+// it never reveals anything else about the realm. A ?v= matching the current digest marks the URL
+// as immutable, since a new logo gets a new digest and pages link to it.
+func (h *Handler) serveRealmLogo(w http.ResponseWriter, r *http.Request) {
+	rl, ok := h.resolveActiveRealm(w, r)
+	if !ok {
+		return
+	}
+	if rl.Logo == nil || h.logos == nil {
+		http.NotFound(w, r)
+		return
+	}
+	etag := `"` + rl.Logo.SHA256 + `"`
+	h.setLogoHeaders(w, r, rl.Logo.SHA256, etag)
+	if match := r.Header.Get("If-None-Match"); match != "" && (match == etag || match == "*") {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	logo, err := h.logos.GetLogo(r.Context(), rl.ID)
+	if err != nil {
+		w.Header().Del("ETag")
+		w.Header().Del("Cache-Control")
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", logo.ContentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(logo.Data)))
+	_, _ = w.Write(logo.Data)
+}
+
+func (h *Handler) setLogoHeaders(w http.ResponseWriter, r *http.Request, sha, etag string) {
+	hdr := w.Header()
+	hdr.Set("ETag", etag)
+	if r.URL.Query().Get("v") == sha {
+		hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		hdr.Set("Cache-Control", "public, max-age=300")
+	}
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Content-Disposition", `inline; filename="logo.png"`)
+	hdr.Set("Cross-Origin-Resource-Policy", "same-origin")
 }
 
 func (h *Handler) resolveActiveRealm(w http.ResponseWriter, r *http.Request) (realmentity.Realm, bool) {
@@ -790,8 +826,10 @@ type pageData struct {
 	PageTitle                string
 	RealmSlug                string
 	RealmName                string
+	RealmSubtitle            string
 	HasCustomTheme           bool
 	HasLogo                  bool
+	LogoVersion              string
 	Wide                     bool
 	IsAccountPortal          bool
 	ActiveTab                string
@@ -865,16 +903,20 @@ type sessionView struct {
 
 func (h *Handler) basePageData(rl realmentity.Realm, msg authweb.Messages, title string, wide bool, csrfToken string) pageData {
 	hasTheme := safeHexCSS(rl.Theme.PrimaryColor) != "" || safeHexCSS(rl.Theme.BackgroundColor) != ""
-	// Themes are validated when saved; the logo endpoint checks the image again when serving it.
-	hasLogo := rl.Theme.HasLogo()
+	var logoVersion string
+	if rl.Logo != nil && h.logos != nil {
+		logoVersion = rl.Logo.SHA256
+	}
 	return pageData{
 		realmID:        rl.ID,
 		Msg:            msg,
 		PageTitle:      title,
 		RealmSlug:      rl.Slug,
 		RealmName:      rl.DisplayName,
+		RealmSubtitle:  rl.Subtitle,
 		HasCustomTheme: hasTheme,
-		HasLogo:        hasLogo,
+		HasLogo:        logoVersion != "",
+		LogoVersion:    logoVersion,
 		Wide:           wide,
 		CSRFToken:      csrfToken,
 	}

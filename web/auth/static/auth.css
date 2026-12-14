@@ -128,11 +128,24 @@ body:has(.portal-shell) {
   display: block;
 }
 
-.brand img {
-  max-height: 2.375rem;
-  max-width: 9rem;
-  object-fit: contain;
+/* Custom realm logo: the same 2.375rem-high slot as the default mark, any aspect ratio up to
+   9rem wide, never cropped or stretched. */
+.brand-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  block-size: 2.375rem;
+  max-inline-size: 9rem;
+  flex-shrink: 0;
+}
+
+.brand-logo img {
   display: block;
+  inline-size: auto;
+  block-size: auto;
+  max-inline-size: 100%;
+  max-block-size: 100%;
+  object-fit: contain;
 }
 
 .brand-meta {
@@ -145,14 +158,21 @@ body:has(.portal-shell) {
   color: var(--text);
   line-height: 1.25;
   letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
 }
 
-.brand-realm {
-  display: inline-block;
-  margin-top: 0.125rem;
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.725rem;
+/* Optional realm subtitle; absent from the markup when not set, so it leaves no gap. */
+.brand-subtitle {
+  margin: 0.125rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1.35;
   color: var(--muted);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .brand-secure-pill {

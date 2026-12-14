@@ -356,6 +356,22 @@ func TestRealmUpdateCannotChangeStatus(t *testing.T) {
 	}
 }
 
+func TestRealmUpdateSubtitleButNoLogoRoutes(t *testing.T) {
+	h := newHarness([]string{cliententity.PermissionRealmWrite}, cliententity.PermissionRealmWrite)
+	rec := h.do(http.MethodPatch, "/api/v1/realm", "token-svc", `{"version":3,"subtitle":"Portal do cliente"}`)
+	if rec.Code != http.StatusOK || h.realms.updated == nil || h.realms.updated.Subtitle == nil || *h.realms.updated.Subtitle != "Portal do cliente" {
+		t.Fatalf("update subtitle: code=%d params=%+v", rec.Code, h.realms.updated)
+	}
+	if rec := h.do(http.MethodPatch, "/api/v1/realm", "token-svc", `{"version":3,"theme":{"logo_base64":"iVBORw0KGgo="}}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("theme.logo_* is no longer accepted: got %d", rec.Code)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		if rec := h.do(method, "/api/v1/realm/logo", "token-svc", ""); rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /realm/logo: the logo is managed only by administrators, got %d", method, rec.Code)
+		}
+	}
+}
+
 func TestUnknownRouteAndRateLimit(t *testing.T) {
 	h := newHarness(nil)
 	if rec := h.do(http.MethodGet, "/api/v1/realms", "token-svc", ""); rec.Code != http.StatusNotFound {

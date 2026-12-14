@@ -148,9 +148,24 @@ func WriteRealmUpdateError(w http.ResponseWriter, r *http.Request, err error) {
 		WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 	case errors.Is(err, realmentity.ErrRealmConflict):
 		WriteProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
+	case errors.Is(err, realmentity.ErrLogoNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "logo_not_found", "Realm has no custom logo")
+	case errors.Is(err, realmentity.ErrLogoTooLarge):
+		WriteProblem(w, r, http.StatusRequestEntityTooLarge, "logo_too_large", oneLine(err))
+	case errors.Is(err, realmentity.ErrUnsupportedLogoFormat):
+		WriteProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_logo_format", oneLine(err))
+	case errors.Is(err, realmentity.ErrInvalidLogo):
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_logo", oneLine(err))
+	case errors.Is(err, realmentity.ErrInvalidSubtitle):
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_subtitle", oneLine(err))
 	default:
 		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 	}
+}
+
+// oneLine renders an errors.Join chain ("sentinel\ndetail") as "sentinel: detail".
+func oneLine(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", ": ")
 }
 
 // CreateClientRequest is the body of the create-client endpoints.
