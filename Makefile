@@ -9,11 +9,8 @@ IDENTRA_PORT ?= $(or $(shell sed -n 's/^IDENTRA_PORT=\([0-9]*\).*/\1/p' .env 2>/
 ADMIN_EMAIL ?= admin@example.com
 ADMIN_PASSWORD ?= identra-dev-admin-password-15+
 
-TEST_MIGRATOR_DSN ?= postgres://identra_migrator:identra_migrator_dev_password@127.0.0.1:$(POSTGRES_PORT)/identra?sslmode=disable
 # Runs go test and ends with a colored count of tests and subtests.
 GO_TEST := bash ./scripts/go-test.sh
-
-TEST_APP_DSN ?= postgres://identra_app:identra_app_dev_password@127.0.0.1:$(POSTGRES_PORT)/identra?sslmode=disable
 
 .PHONY: help up down down-v restart ps logs logs-app docker-build \
 	db-up migrate bootstrap-admin psql health \
@@ -131,10 +128,8 @@ test-web: web-check web-build docs-build ## Run Svelte 5 typecheck and admin/por
 test-e2e: ## Run full-stack HTTP/security E2E tests, with the count at the end
 	$(GO_TEST) -count=1 -race ./tests/e2e/...
 
-test-integration: db-up ## Run PostgreSQL 19 RLS integration tests against Docker Postgres, with the count at the end
-	IDENTRA_TEST_MIGRATOR_DATABASE_URL="$(TEST_MIGRATOR_DSN)" \
-	IDENTRA_TEST_DATABASE_URL="$(TEST_APP_DSN)" \
-	$(GO_TEST) -count=1 -race ./tests/integration/...
+test-integration: ## Run Go integration tests in a disposable PostgreSQL 19 container
+	@bash ./scripts/test-integration.sh
 
 test-all: test-web vet test test-integration ## Run frontend checks, go vet, race tests, and PG19 integration tests
 
