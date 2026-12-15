@@ -575,6 +575,10 @@ paths:
     post:
       tags: [UserSchemas]
       summary: Publish a draft user schema and report compatibility impact
+      description: >
+        A stored value blocks removal of its attribute. The 409 schema_conflict response
+        lists blocking_attributes by name. Clear those attributes explicitly and retry.
+        Only successful publications return an impact report.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -602,6 +606,7 @@ paths:
     get:
       tags: [Users]
       summary: List users in a realm
+      description: Omit limit for 25 items. A repeated, empty, noninteger or out-of-range limit returns 400.
       security:
         - adminSessionCookie: []
       parameters:
@@ -620,6 +625,10 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "500":
+          $ref: "#/components/responses/ProblemError"
     post:
       tags: [Users]
       summary: Create a user validated against the realm published schema
@@ -760,6 +769,7 @@ paths:
     get:
       tags: [Clients]
       summary: List OAuth 2.0 / OIDC clients in a realm
+      description: Omit limit for 25 items. A repeated, empty, noninteger or out-of-range limit returns 400.
       security:
         - adminSessionCookie: []
       parameters:
@@ -778,6 +788,8 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Client"
+        "400":
+          $ref: "#/components/responses/ProblemError"
     post:
       tags: [Clients]
       summary: Register a new OAuth 2.0 / OIDC client
@@ -1365,6 +1377,10 @@ components:
           type: string
         instance:
           type: string
+        blocking_attributes:
+          description: Names of attributes that must be cleared before removal.
+          type: array
+          items: { type: string }
         users_count:
           type: integer
         clients_count:
@@ -1584,7 +1600,7 @@ components:
           description: Whether the self-registration page asks for this attribute (default true; required attributes are always shown).
         sensitive:
           type: boolean
-          description: Masked in listings and never released as a token claim.
+          description: Masked in user listings and all Management API responses. Authorized administrators receive original values in detail, create and update responses. Never released as a token claim.
         verification_required:
           type: boolean
         validation:
@@ -1807,10 +1823,12 @@ components:
           items:
             type: string
         allowed_origins:
+          description: Exact HTTPS origins without paths, trailing slashes, credentials, queries, fragments or wildcards. HTTP is allowed for loopback only.
           type: array
           items:
             type: string
         audiences:
+          description: Nonempty identifiers without surrounding whitespace or control characters.
           type: array
           items:
             type: string
@@ -1819,10 +1837,12 @@ components:
           items:
             type: string
         default_scopes:
+          description: Suggested scopes for integration examples. Must be allowed by this client. The server never grants them automatically. The openid scope is implicit in the configuration.
           type: array
           items:
             type: string
         backchannel_logout_uri:
+          description: Absolute URL without user information or fragment, subject to the logout transport policy. HTTPS is required in production. An empty string disables delivery.
           type: string
         settings:
           $ref: "#/components/schemas/ClientSettings"
@@ -1858,10 +1878,12 @@ components:
           items:
             type: string
         allowed_origins:
+          description: Exact HTTPS origins without paths, trailing slashes, credentials, queries, fragments or wildcards. HTTP is allowed for loopback only.
           type: array
           items:
             type: string
         audiences:
+          description: Nonempty identifiers without surrounding whitespace or control characters.
           type: array
           items:
             type: string
@@ -1871,10 +1893,12 @@ components:
           items:
             type: string
         default_scopes:
+          description: Suggested scopes for integration examples. Must be allowed by this client. The server never grants them automatically. The openid scope is implicit in the configuration.
           type: array
           items:
             type: string
         backchannel_logout_uri:
+          description: Absolute URL without user information or fragment, subject to the logout transport policy. HTTPS is required in production. An empty string disables delivery.
           type: string
         settings:
           $ref: "#/components/schemas/ClientSettings"
@@ -1900,10 +1924,12 @@ components:
           items:
             type: string
         allowed_origins:
+          description: Exact HTTPS origins without paths, trailing slashes, credentials, queries, fragments or wildcards. HTTP is allowed for loopback only.
           type: array
           items:
             type: string
         audiences:
+          description: Nonempty identifiers without surrounding whitespace or control characters.
           type: array
           items:
             type: string
@@ -1913,10 +1939,12 @@ components:
           items:
             type: string
         default_scopes:
+          description: Suggested scopes for integration examples. Must be allowed by this client. The server never grants them automatically. The openid scope is implicit in the configuration.
           type: array
           items:
             type: string
         backchannel_logout_uri:
+          description: Absolute URL without user information or fragment, subject to the logout transport policy. HTTPS is required in production. An empty string disables delivery.
           type: string
         settings:
           $ref: "#/components/schemas/ClientSettings"

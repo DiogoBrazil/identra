@@ -73,7 +73,7 @@ paths:
         - $ref: "#/components/parameters/Offset"
       responses:
         "200":
-          description: Users, sensitive attributes masked.
+          description: Users with sensitive attributes masked. Schema lookup failures abort the response.
           content:
             application/json:
               schema:
@@ -82,6 +82,7 @@ paths:
                   items:
                     type: array
                     items: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
@@ -206,6 +207,7 @@ paths:
                 type: object
                 properties:
                   items: { type: array, items: { type: object } }
+        "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
@@ -216,6 +218,8 @@ paths:
         (CreateClientRequest), except that settings.service_account is refused (403). No client
         secret is generated or returned; register public keys through the Admin API instead.
         A client_id already in use answers 412 client_conflict.
+        The Admin API validates origins, audiences and the logout URI on both APIs.
+        default_scopes suggests allowed scopes for examples and never adds grants.
       parameters:
         - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/SignatureInput"
@@ -252,6 +256,8 @@ paths:
       description: >
         Requires identra:clients:write and the current version. Refused (403) for the caller itself,
         for clients with a service account and when settings.service_account is sent.
+        The resulting configuration must satisfy the same rules as creation.
+        When removing allowed scopes, update default_scopes in the same request if needed.
       parameters:
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
@@ -297,7 +303,7 @@ paths:
       summary: Get the realm
       description: Requires identra:realm:read.
       responses:
-        "200": { description: The realm, in the Admin API format. }
+        "200": { description: "The realm, in the Admin API format." }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
     patch:
@@ -349,6 +355,7 @@ components:
   parameters:
     Limit:
       name: limit
+      description: Omit for 25 items. Empty, repeated, noninteger or out-of-range values return HTTP 400.
       in: query
       schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
     Offset:
