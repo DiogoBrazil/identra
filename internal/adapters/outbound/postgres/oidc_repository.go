@@ -211,6 +211,9 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 	}
 	expiresAt := time.Now().UTC().Add(10 * time.Minute)
 	dpopJKT, _ := oidcentity.DPoPJKTFromContext(ctx)
+	// Standard OpenID scopes reach here unchecked (op.ValidateAuthReqScopes keeps them), so the
+	// client's allowed scopes are enforced before the request is stored.
+	scopes := c.FilterRequestedScopes(req.Scopes)
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
@@ -220,7 +223,7 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 				prompt, max_age, expires_at, dpop_jkt
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16, ''))
 		`, reqID, realmID, c.ID, c.ClientID, req.RedirectURI, req.State, req.Nonce,
-			req.CodeChallenge, string(req.CodeChallengeMethod), nonNilSlice(req.Scopes),
+			req.CodeChallenge, string(req.CodeChallengeMethod), scopes,
 			string(req.ResponseType), string(req.ResponseMode), nonNilSlice(req.Prompt),
 			maxAge, expiresAt, dpopJKT)
 		return err
@@ -237,7 +240,7 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 		redirectURI:  req.RedirectURI,
 		state:        req.State,
 		nonce:        req.Nonce,
-		scopes:       slices.Clone(req.Scopes),
+		scopes:       scopes,
 		responseType: req.ResponseType,
 		responseMode: req.ResponseMode,
 		dpopJKT:      dpopJKT,
@@ -968,14 +971,15 @@ func (r *OIDCRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.
 	var c cliententity.Client
 	var grantedScopes []string
 	var rawAttrs, rawSchema, rawRealm, rawClientSettings []byte
+	var emailVerified bool
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		// The query also loads the (active) client, so token and client come from one snapshot.
-		dest := append([]any{&grantedScopes, &rawAttrs, &rawSchema, &rawRealm}, clientScanTargets(&c, &rawClientSettings)...)
+		dest := append([]any{&grantedScopes, &rawAttrs, &rawSchema, &rawRealm, &emailVerified}, clientScanTargets(&c, &rawClientSettings)...)
 		return tx.QueryRow(ctx, `
 			SELECT t.scopes, u.attributes,
 			       (SELECT s.definition FROM user_schema_versions s WHERE s.realm_id = u.realm_id AND s.status = 'published'),
-			       rl.settings, `+clientColumnsC+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(dest...)
+			       rl.settings, u.email_verified_at IS NOT NULL, `+clientColumnsC+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(dest...)
 	})
 	if err != nil {
 		return errors.New("access token inactive or user disabled")
@@ -987,6 +991,7 @@ func (r *OIDCRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.
 	if err != nil {
 		return err
 	}
+	sub.EmailVerified = emailVerified
 	populateUserInfo(userinfo, sub, c, grantedScopes, cliententity.DestinationUserInfo)
 	return nil
 }
@@ -1284,10 +1289,7 @@ func (a *ClientAdapter) RestrictAdditionalAccessTokenScopes() func([]string) []s
 	return func(s []string) []string { return s }
 }
 func (a *ClientAdapter) IsScopeAllowed(scope string) bool {
-	if scope == zoidc.ScopeOfflineAccess && !a.c.Settings.RefreshTokensAllowed() {
-		return false
-	}
-	return slices.Contains(a.c.AllowedScopes, scope)
+	return a.c.ScopeAllowed(scope)
 }
 
 // IDTokenUserinfoClaimsAssertion passes every granted scope to SetUserinfoFromRequest;

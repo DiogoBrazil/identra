@@ -318,6 +318,27 @@ type Client struct {
 	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
+// ScopeAllowed reports whether the client may be granted scope: it must be one of the
+// allowed scopes, and offline_access also needs refresh tokens enabled.
+func (c Client) ScopeAllowed(scope string) bool {
+	if scope == "offline_access" && !c.Settings.RefreshTokensAllowed() {
+		return false
+	}
+	return slices.Contains(c.AllowedScopes, scope)
+}
+
+// FilterRequestedScopes keeps the requested scopes the client may be granted, dropping the
+// others silently. openid is always kept: it marks the request as OpenID Connect.
+func (c Client) FilterRequestedScopes(scopes []string) []string {
+	out := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if (s == "openid" || c.ScopeAllowed(s)) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // IsServiceAccount reports whether the client may act through the management API: active,
 // confidential and with its service account enabled. An enabled account may hold no permission.
 func (c Client) IsServiceAccount() bool {

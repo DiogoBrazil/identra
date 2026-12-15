@@ -123,6 +123,8 @@ All notable changes to this project will be documented in this file.
 - Publishing a user schema is refused when it would rename an attribute, remove its last login identifier, or remove, make sensitive or retype an attribute referenced by claims or recovery settings.
 
 ### Fixed
+- `/userinfo` always returned `email_verified: false`: the claim now reflects whether the user verified the realm e-mail attribute, as the ID token already did.
+- Standard OpenID scopes (`profile`, `email`, `phone`, `address`, `offline_access`) outside a client's allowed scopes were kept at `/authorize`, shown on the consent screen and granted. They are now dropped silently, like unknown scopes; `openid` is always kept and `offline_access` also needs refresh tokens enabled.
 - The account page crashed when the display name started with a non-ASCII letter alone, such as `É`.
 - Security: a database error while checking claim sources answered `400` with the internal error message; it now answers `500` without details.
 - Signing in from a browser now returns to the client: the login, MFA, consent, registration and recovery pages of an authorization add the origin of its validated `redirect_uri` to CSP `form-action`. Browsers apply `form-action` to the redirect chain after the form POST, and with `'self'` alone they blocked the final hop to the client.
