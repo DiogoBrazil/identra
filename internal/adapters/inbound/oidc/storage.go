@@ -125,7 +125,12 @@ func (s *Storage) SaveAuthCode(ctx context.Context, requestID, code string) erro
 	if err != nil {
 		return err
 	}
-	return s.repo.SaveAuthCode(ctx, rc.ID, requestID, code)
+	err = s.repo.SaveAuthCode(ctx, rc.ID, requestID, code)
+	if errors.Is(err, oidcentity.ErrAuthorizationComplete) || errors.Is(err, oidcentity.ErrInvalidAuthorization) {
+		// Do not redirect an already completed callback back to the RP.
+		return zoidc.ErrInvalidRequestRedirectURI().WithDescription("Authorization already used or expired. Restart sign-in.")
+	}
+	return err
 }
 
 func (s *Storage) DeleteAuthRequest(ctx context.Context, id string) error {

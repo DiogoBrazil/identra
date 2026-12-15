@@ -1166,9 +1166,12 @@ func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]an
 }
 
 func parseSchemaFormAttributes(def identityentity.SchemaDefinition, r *http.Request, onlyEditable bool) (map[string]any, error) {
+	if err := r.ParseForm(); err != nil {
+		return nil, err
+	}
 	attrs := make(map[string]any)
 	for _, attr := range def.Attributes {
-		if onlyEditable && !attr.EditableByUser {
+		if onlyEditable && (!attr.EditableByUser || !attr.VisibleToUser) {
 			continue
 		}
 		if !onlyEditable && !attr.OnRegistration() {
@@ -1179,11 +1182,20 @@ func parseSchemaFormAttributes(def identityentity.SchemaDefinition, r *http.Requ
 		}
 		key := "attr_" + attr.Name
 		if attr.Type == identityentity.TypeBoolean {
-			attrs[attr.Name] = r.FormValue(key) == "true"
+			attrs[attr.Name] = r.PostForm.Get(key) == "true"
 			continue
 		}
-		raw := strings.TrimSpace(r.FormValue(key))
+		if !r.PostForm.Has(key) {
+			continue
+		}
+		raw := strings.TrimSpace(r.PostForm.Get(key))
 		if raw == "" {
+			if onlyEditable {
+				if attr.Required {
+					return nil, fmt.Errorf("%s is required", attr.Name)
+				}
+				attrs[attr.Name] = nil
+			}
 			continue
 		}
 		switch attr.Type {

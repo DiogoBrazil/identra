@@ -92,7 +92,12 @@ func (h *Handler) handlePublishSchema(w http.ResponseWriter, r *http.Request, ac
 
 	published, impact, err := h.identitySvc.PublishSchema(r.Context(), realmID, &actor.AdminID, ver)
 	if err != nil {
+		var blocked *identityentity.BlockingAttributesError
 		switch {
+		case errors.As(err, &blocked):
+			doc := httpapi.NewProblem(r, http.StatusConflict, "schema_conflict", blocked.Error())
+			doc.BlockingAttributes = blocked.Names
+			httpapi.WriteProblemDocument(w, http.StatusConflict, doc)
 		case errors.Is(err, identityentity.ErrSchemaNotFound):
 			httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Schema draft not found")
 		case errors.Is(err, identityentity.ErrSchemaVersionConflict), errors.Is(err, identityentity.ErrIncompatibleSchemaChange), errors.Is(err, identityentity.ErrDuplicateAttribute):
@@ -215,7 +220,11 @@ func (h *Handler) handleListUsers(w http.ResponseWriter, r *http.Request, actor 
 	if !ok {
 		return
 	}
-	limit := httpapi.IntQuery(r, "limit", 25)
+	limit, ok := httpapi.PageLimit(w, r)
+	if !ok {
+		return
+	}
+
 	offset := httpapi.IntQuery(r, "offset", 0)
 	users, err := h.identitySvc.ListUsers(r.Context(), realmID, limit, offset, true)
 	if err != nil {
@@ -272,7 +281,15 @@ func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 
-	rl := h.realmOrBare(r, realmID)
+	if h.realmSvc == nil {
+		httpapi.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "Realm service unavailable")
+		return
+	}
+	rl, err := h.realmSvc.GetByID(r.Context(), realmID)
+	if err != nil {
+		httpapi.WriteIdentityError(w, r, err)
+		return
+	}
 	res, err := h.identitySvc.UpdateUser(r.Context(), rl, auditentity.ActorAdministrator, &actor.AdminID, userID, expectedVersion,
 		inbound.UserUpdate{Attributes: req.Attributes, EmailVerified: req.EmailVerified})
 	if err != nil {

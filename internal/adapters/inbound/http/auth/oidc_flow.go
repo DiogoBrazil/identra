@@ -1,13 +1,17 @@
 package authhttp
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"time"
+	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	oidc "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
+	realm "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	authweb "github.com/DiogoBrazil/identra/web/auth"
 )
 
@@ -30,7 +34,7 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 
 	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), rl.ID, authReqID)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidAuthRequest)
+		h.authorizationError(w, r, rl, msg, err)
 		return
 	}
 
@@ -43,6 +47,10 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if req.Authenticated || req.Consented {
+		h.resumeAuthorization(w, r, rl, msg, req, sess)
+		return
+	}
 	needReauth := !sessValid
 	if sessValid {
 		if slices.Contains(req.Prompt, "login") && sess.AuthTime.Before(req.CreatedAt) {
@@ -78,15 +86,11 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess, false); err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.AuthRequestFailed)
-		return
-	}
-	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/authorize/callback?id="+url.QueryEscape(req.ID), http.StatusSeeOther)
+	h.finishAuthorization(w, r, rl, msg, req, sess, false)
 }
 
 func (h *Handler) handleConsentPage(w http.ResponseWriter, r *http.Request) {
-	rl, _, _, ok := h.requireUserSession(w, r)
+	rl, sess, _, ok := h.requireUserSession(w, r)
 	if !ok {
 		return
 	}
@@ -99,10 +103,14 @@ func (h *Handler) handleConsentPage(w http.ResponseWriter, r *http.Request) {
 	authReqID := sanitizeAuthRequestID(r.URL.Query().Get("authRequestID"))
 	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), rl.ID, authReqID)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidAuthRequest)
+		h.authorizationError(w, r, rl, msg, err)
 		return
 	}
 
+	if req.Authenticated || req.Consented {
+		h.resumeAuthorization(w, r, rl, msg, req, sess)
+		return
+	}
 	csrfCookie, _ := r.Cookie(sessioncookie.AuthCSRFCookieName)
 	csrfToken := ""
 	if csrfCookie != nil {
@@ -141,21 +149,24 @@ func (h *Handler) handleConsentSubmit(w http.ResponseWriter, r *http.Request) {
 	authReqID := sanitizeAuthRequestID(r.FormValue("auth_request_id"))
 	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), rl.ID, authReqID)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidAuthRequest)
+		h.authorizationError(w, r, rl, msg, err)
 		return
 	}
 
 	if r.FormValue("decision") != "allow" {
-		_ = h.flowStore.CancelAuthRequest(r.Context(), rl.ID, req.ID)
+		if req.Authenticated || req.Consented {
+			h.authorizationError(w, r, rl, msg, oidc.ErrAuthorizationComplete)
+			return
+		}
+		if err := h.flowStore.CancelAuthRequest(r.Context(), rl.ID, req.ID); err != nil {
+			h.authorizationError(w, r, rl, msg, err)
+			return
+		}
 		redirectOIDCError(w, r, req.RedirectURI, "access_denied", req.State)
 		return
 	}
 
-	if err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess, true); err != nil {
-		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.AuthRequestFailed)
-		return
-	}
-	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/authorize/callback?id="+url.QueryEscape(req.ID), http.StatusSeeOther)
+	h.finishAuthorization(w, r, rl, msg, req, sess, true)
 }
 
 func redirectOIDCError(w http.ResponseWriter, r *http.Request, redirectURI, code, state string) {
@@ -171,4 +182,46 @@ func redirectOIDCError(w http.ResponseWriter, r *http.Request, redirectURI, code
 	}
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+func (h *Handler) authorizationError(w http.ResponseWriter, r *http.Request, rl realm.Realm, msg authweb.Messages, err error) {
+	if errors.Is(err, oidc.ErrInvalidAuthorization) || errors.Is(err, oidc.ErrAuthorizationComplete) {
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidAuthRequest)
+		return
+	}
+	h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.AuthRequestFailed)
+}
+
+func (h *Handler) finishAuthorization(w http.ResponseWriter, r *http.Request, rl realm.Realm, msg authweb.Messages, req oidc.PendingAuthRequest, sess authentity.Session, save bool) {
+	if req.Authenticated || req.Consented {
+		h.resumeAuthorization(w, r, rl, msg, req, sess)
+		return
+	}
+	err := h.flowStore.CompleteAuthRequest(r.Context(), rl.ID, req.ID, sess, save)
+	if errors.Is(err, oidc.ErrAuthorizationComplete) {
+		current, e := h.flowStore.GetPendingAuthRequest(r.Context(), rl.ID, req.ID)
+		if e != nil {
+			h.authorizationError(w, r, rl, msg, e)
+			return
+		}
+		h.resumeAuthorization(w, r, rl, msg, current, sess)
+		return
+	}
+	if err != nil {
+		h.authorizationError(w, r, rl, msg, err)
+		return
+	}
+	redirectCallback(w, r, rl.Slug, req.ID)
+}
+
+func (h *Handler) resumeAuthorization(w http.ResponseWriter, r *http.Request, rl realm.Realm, msg authweb.Messages, req oidc.PendingAuthRequest, sess authentity.Session) {
+	if !req.Authenticated || !req.Consented || req.CodeIssued || sess.ID == uuid.Nil() || sess.UserID != req.UserID || sess.ID != req.UserSessionID {
+		h.authorizationError(w, r, rl, msg, oidc.ErrInvalidAuthorization)
+		return
+	}
+	redirectCallback(w, r, rl.Slug, req.ID)
+}
+
+func redirectCallback(w http.ResponseWriter, r *http.Request, slug, id string) {
+	http.Redirect(w, r, "/realms/"+url.PathEscape(slug)+"/authorize/callback?id="+url.QueryEscape(id), http.StatusSeeOther)
 }

@@ -229,11 +229,11 @@ func (m *memAuthRepo) GetPasswordCredential(_ context.Context, realmID, userID u
 	return h, nil
 }
 
-func (m *memAuthRepo) UpdatePasswordCredential(_ context.Context, realmID, userID uuid.UUID, newHash string) error {
+func (m *memAuthRepo) UpdatePasswordCredential(_ context.Context, realmID, userID uuid.UUID, verifiedHash, newHash string) error {
 	m.idRepo.mu.Lock()
 	defer m.idRepo.mu.Unlock()
-	if m.idRepo.creds[realmID] == nil {
-		m.idRepo.creds[realmID] = make(map[uuid.UUID]string)
+	if verifiedHash == "" || m.idRepo.creds[realmID][userID] != verifiedHash {
+		return authentity.ErrInvalidCredentials
 	}
 	m.idRepo.creds[realmID][userID] = newHash
 	return nil
@@ -631,5 +631,48 @@ func TestDeleteOwnAccountSecurityReauthBackChannelAndAudit(t *testing.T) {
 	}
 	if !audited {
 		t.Fatalf("expected user.self_deleted audit event, got %+v", auditRepo.Events)
+	}
+}
+
+type beforeMFAStatus struct {
+	*stubAccountMFA
+	before func()
+}
+
+func (m beforeMFAStatus) Status(ctx context.Context, r, u uuid.UUID) (authentity.TOTPStatus, error) {
+	m.before()
+	return m.stubAccountMFA.Status(ctx, r, u)
+}
+
+func TestPendingMFARehashChecksVerifiedHash(t *testing.T) {
+	for _, scenario := range []string{"reset", "deleted", "unchanged"} {
+		t.Run(scenario, func(t *testing.T) {
+			svc, _, repo, ids, rl := setupAuthTestService(t, false)
+			const email = "rehash@example.test"
+			const password = "Synthetic-password-15"
+			user := seedUserSession(t, svc, rl, map[string]any{"name": "Test", "email": email}, password).User
+			rl.Settings.MFAPolicy = "required"
+			svc.hasher = cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 16384, Time: 2, Threads: 1, KeyLen: 32}, 2)
+			svc.mfa = beforeMFAStatus{&stubAccountMFA{}, func() {
+				switch scenario {
+				case "deleted":
+					delete(ids.creds[rl.ID], user.ID)
+				case "reset":
+					ids.creds[rl.ID][user.ID] = "replacement"
+				}
+			}}
+			_, err := svc.AuthenticatePassword(context.Background(), rl, email, password, "", "")
+			got := ids.creds[rl.ID][user.ID]
+			if scenario == "unchanged" {
+				if !errors.Is(err, authentity.ErrMFASetupRequired) || svc.hasher.NeedsRehash(got) {
+					t.Fatalf("expected successful rehash before enrollment: %v", err)
+				}
+			} else if !errors.Is(err, authentity.ErrInvalidCredentials) || scenario == "deleted" && got != "" || scenario == "reset" && got != "replacement" {
+				t.Fatalf("stale rehash accepted: %v", err)
+			}
+			if len(repo.sessions[rl.ID]) != 1 {
+				t.Fatal("session issued before MFA")
+			}
+		})
 	}
 }

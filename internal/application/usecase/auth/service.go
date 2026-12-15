@@ -112,7 +112,10 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm
 
 	var newHash string
 	if s.hasher.NeedsRehash(storedHash) {
-		newHash, _ = s.hasher.Hash(ctx, password)
+		newHash, err = s.hasher.Hash(ctx, password)
+		if err != nil {
+			return authentity.AuthResult{}, err
+		}
 	}
 
 	if s.mfa != nil {
@@ -130,7 +133,9 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm
 		if mfaErr != nil {
 			// The session is issued after the second factor; persist the upgraded hash now.
 			if newHash != "" {
-				_ = s.repo.UpdatePasswordCredential(ctx, rl.ID, user.ID, newHash)
+				if err := s.repo.UpdatePasswordCredential(ctx, rl.ID, user.ID, storedHash, newHash); err != nil {
+					return authentity.AuthResult{}, err
+				}
 			}
 			return authentity.AuthResult{User: user}, mfaErr
 		}

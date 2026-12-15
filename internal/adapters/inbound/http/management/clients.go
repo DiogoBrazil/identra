@@ -25,7 +25,12 @@ func (h *Handler) registerClientRoutes() {
 }
 
 func (h *Handler) listClients(w http.ResponseWriter, r *http.Request, p Principal) {
-	items, err := h.deps.Clients.List(r.Context(), p.RealmID, httpapi.IntQuery(r, "limit", 25), httpapi.IntQuery(r, "offset", 0))
+	limit, ok := httpapi.PageLimit(w, r)
+	if !ok {
+		return
+	}
+
+	items, err := h.deps.Clients.List(r.Context(), p.RealmID, limit, httpapi.IntQuery(r, "offset", 0))
 	if err != nil {
 		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to list clients")
 		return

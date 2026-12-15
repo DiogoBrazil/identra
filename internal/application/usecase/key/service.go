@@ -92,9 +92,9 @@ func (s *Service) RotateRealmKey(
 	return created, err
 }
 
-func (s *Service) RotateMasterKey(ctx context.Context, oldCipher, newCipher outbound.EnvelopeCipher) error {
+func (s *Service) RotateMasterKey(ctx context.Context, oldCipher, newCipher outbound.EnvelopeCipher, hasher outbound.SensitiveIndexHasher) error {
 	if s.rotator == nil {
 		return errors.New("master key rotator is not configured")
 	}
-	return s.rotator.RotateMasterKey(ctx, oldCipher, newCipher)
+	return s.rotator.RotateMasterKey(ctx, oldCipher, newCipher, hasher)
 }

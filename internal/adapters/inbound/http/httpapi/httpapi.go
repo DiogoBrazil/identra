@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -18,11 +19,12 @@ import (
 
 // ProblemDetail implements RFC 9457 Problem Details for HTTP APIs.
 type ProblemDetail struct {
-	Type     string `json:"type"`
-	Title    string `json:"title"`
-	Status   int    `json:"status"`
-	Detail   string `json:"detail,omitempty"`
-	Instance string `json:"instance,omitempty"`
+	BlockingAttributes []string `json:"blocking_attributes,omitempty"`
+	Type               string   `json:"type"`
+	Title              string   `json:"title"`
+	Status             int      `json:"status"`
+	Detail             string   `json:"detail,omitempty"`
+	Instance           string   `json:"instance,omitempty"`
 }
 
 // NewProblem builds the problem document for status and code on request r.
@@ -95,6 +97,25 @@ func IntQuery(r *http.Request, name string, fallback int) int {
 		return fallback
 	}
 	return v
+}
+
+// PageLimit distinguishes an omitted limit from invalid or duplicated input.
+func PageLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Malformed query parameters")
+		return 0, false
+	}
+	values, ok := query["limit"]
+	if !ok {
+		return 25, true
+	}
+	n, err := strconv.Atoi(values[0])
+	if len(values) != 1 || err != nil || n < 1 || n > 100 {
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "limit must be a single integer between 1 and 100")
+		return 0, false
+	}
+	return n, true
 }
 
 // WriteIdentityError maps identity domain errors to problem responses.

@@ -45,15 +45,9 @@ func (r *AuthRepository) GetPasswordCredential(ctx context.Context, realmID, use
 	return secretData, err
 }
 
-func (r *AuthRepository) UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, newHash string) error {
+func (r *AuthRepository) UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, verifiedHash, newHash string) error {
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO user_credentials (realm_id, user_id, type, secret_data)
-			VALUES ($1, $2, 'password', $3)
-			ON CONFLICT (realm_id, user_id, type)
-			DO UPDATE SET secret_data = EXCLUDED.secret_data, updated_at = NOW()
-		`, realmID, userID, newHash)
-		return err
+		return lockVerifiedPassword(ctx, tx, realmID, userID, verifiedHash, newHash)
 	})
 }
 

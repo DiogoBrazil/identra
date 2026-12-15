@@ -214,3 +214,53 @@ func TestServiceAccountRules(t *testing.T) {
 		t.Fatalf("management scope in allowed_scopes: got %v", err)
 	}
 }
+
+func TestClientConfigurationValidation(t *testing.T) {
+	ctx := context.Background()
+	rl := uuid.NewV7()
+	svc := NewService(newMemClientRepo(), nil, nil, &fakes.TxManager{}, nil, nil)
+	base := inbound.CreateClientParams{ClientID: "example-web", Name: "Example", ClientType: cliententity.TypePublic, RedirectURIs: []string{"https://app.example.test/cb"}, AllowedOrigins: []string{"https://app.example.test", "http://localhost:8080"}, AllowedScopes: []string{"openid", "email"}, DefaultScopes: []string{"email"}, Audiences: []string{"resource"}, BackChannelLogoutURI: "https://app.example.test/logout"}
+	badCallback := "ftp://internal/%zz"
+	for _, patch := range []outbound.ClientUpdateParams{
+		{AllowedOrigins: []string{"https://app.example.test/"}}, {AllowedOrigins: []string{"not an origin"}}, {AllowedOrigins: []string{"https://user@host"}}, {AllowedOrigins: []string{"http://remote.example"}}, {AllowedOrigins: []string{"https://app.example:70000"}},
+		{Audiences: []string{""}}, {Audiences: []string{" "}}, {Audiences: []string{"a\nb"}},
+		{BackChannelLogoutURI: &badCallback}, {DefaultScopes: []string{"other"}}, {AllowedScopes: []string{"openid"}}, {AllowedScopes: []string{"email", "bad scope"}},
+	} {
+		p := base
+		if patch.AllowedOrigins != nil {
+			p.AllowedOrigins = patch.AllowedOrigins
+		}
+		if patch.Audiences != nil {
+			p.Audiences = patch.Audiences
+		}
+		if patch.BackChannelLogoutURI != nil {
+			p.BackChannelLogoutURI = *patch.BackChannelLogoutURI
+		}
+		if patch.DefaultScopes != nil {
+			p.DefaultScopes = patch.DefaultScopes
+		}
+		if patch.AllowedScopes != nil {
+			p.AllowedScopes = patch.AllowedScopes
+		}
+		if _, err := svc.Create(ctx, rl, "administrator", nil, p); !errors.Is(err, cliententity.ErrInvalidClientConfig) {
+			t.Fatalf("create %+v got %v", patch, err)
+		}
+		res, err := svc.Create(ctx, rl, "administrator", nil, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Client.FilterRequestedScopes([]string{"openid"}); len(got) != 1 || got[0] != "openid" {
+			t.Fatal("defaults granted")
+		}
+		patch.ID = res.Client.ID
+		patch.ExpectedVersion = res.Client.Version
+		if _, err = svc.Update(ctx, rl, "administrator", nil, patch); !errors.Is(err, cliententity.ErrInvalidClientConfig) {
+			t.Fatalf("update %+v got %v", patch, err)
+		}
+		clear := ""
+		if _, err = svc.Update(ctx, rl, "administrator", nil, outbound.ClientUpdateParams{ID: patch.ID, ExpectedVersion: patch.ExpectedVersion, AllowedScopes: []string{"openid"}, DefaultScopes: []string{}, BackChannelLogoutURI: &clear, AllowedOrigins: []string{}, Audiences: []string{}}); err != nil {
+			t.Fatal(err)
+		}
+		rl = uuid.NewV7()
+	}
+}

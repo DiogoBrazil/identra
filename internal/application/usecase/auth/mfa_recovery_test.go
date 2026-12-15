@@ -294,7 +294,8 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	tokRepo := newMemActionTokenRepo()
 	memRepo := authSvc.repo.(*memAuthRepo)
 	tokRepo.onReset = func(realmID, userID uuid.UUID, newHash string) {
-		_ = memRepo.UpdatePasswordCredential(ctx, realmID, userID, newHash)
+		old, _ := memRepo.GetPasswordCredential(ctx, realmID, userID)
+		_ = memRepo.UpdatePasswordCredential(ctx, realmID, userID, old, newHash)
 		_, _ = memRepo.RevokeAllUserSessions(ctx, realmID, userID)
 	}
 	notifier := &captureNotifier{}

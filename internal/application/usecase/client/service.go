@@ -32,7 +32,8 @@ type Service struct {
 	tx           outbound.TxManager
 	audit        inbound.AuditUseCase
 	// schemas validates claim mappings against the published user schema; nil skips that check.
-	schemas SchemaLookup
+	schemas        SchemaLookup
+	callbackPolicy func(string) error
 }
 
 // NewService creates a client Service.
@@ -43,8 +44,9 @@ func NewService(
 	tx outbound.TxManager,
 	audit inbound.AuditUseCase,
 	schemas SchemaLookup,
+	options ...Option,
 ) *Service {
-	return &Service{
+	svc := &Service{
 		repo:         repo,
 		keyRepo:      keyRepo,
 		keyValidator: keyValidator,
@@ -52,6 +54,17 @@ func NewService(
 		audit:        audit,
 		schemas:      schemas,
 	}
+	for _, opt := range options {
+		opt(svc)
+	}
+	return svc
+}
+
+// Option configures the validation policy used by the deployment.
+type Option func(*Service)
+
+func WithCallbackPolicy(validate func(string) error) Option {
+	return func(s *Service) { s.callbackPolicy = validate }
 }
 
 func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params inbound.CreateClientParams) (inbound.CreateClientResult, error) {
@@ -100,9 +113,12 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 		return inbound.CreateClientResult{}, err
 	}
 
+	if err := validateRegularScopes(params.AllowedScopes, params.DefaultScopes); err != nil {
+		return inbound.CreateClientResult{}, err
+	}
 	allowedScopes := normalizeScopes(params.AllowedScopes, []string{"openid", "profile", "email", "phone", "offline_access"})
 	defaultScopes := normalizeScopes(params.DefaultScopes, []string{"openid"})
-	if err := validateRegularScopes(allowedScopes, defaultScopes); err != nil {
+	if err := s.validateConfiguration(params.AllowedOrigins, params.Audiences, params.BackChannelLogoutURI, allowedScopes, defaultScopes); err != nil {
 		return inbound.CreateClientResult{}, err
 	}
 	if err := validateMappingScopes(settings, allowedScopes); err != nil {
@@ -168,7 +184,7 @@ func (s *Service) GetByClientID(ctx context.Context, realmID uuid.UUID, clientID
 
 func (s *Service) List(ctx context.Context, realmID uuid.UUID, limit, offset int) ([]cliententity.Client, error) {
 	if limit <= 0 || limit > 100 {
-		limit = 25
+		return nil, errors.New("limit must be between 1 and 100")
 	}
 	if offset < 0 {
 		offset = 0
@@ -208,41 +224,55 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorType strin
 			return cliententity.Client{}, err
 		}
 	}
+	if err := validateRegularScopes(params.AllowedScopes, params.DefaultScopes); err != nil {
+		return cliententity.Client{}, err
+	}
+
 	if params.AllowedScopes != nil {
 		params.AllowedScopes = normalizeScopes(params.AllowedScopes, []string{"openid"})
 	}
 	if params.DefaultScopes != nil {
 		params.DefaultScopes = normalizeScopes(params.DefaultScopes, []string{"openid"})
 	}
-	if err := validateRegularScopes(params.AllowedScopes, params.DefaultScopes); err != nil {
-		return cliententity.Client{}, err
-	}
-
 	var updated cliententity.Client
 	run := func(txCtx context.Context) error {
-		if params.Settings != nil || params.AllowedScopes != nil || params.RedirectURIs != nil {
-			cur, err := s.repo.GetByID(txCtx, realmID, params.ID)
-			if err != nil {
-				return err
-			}
-			settings, scopes, redirects := cur.Settings, cur.AllowedScopes, cur.RedirectURIs
-			if params.Settings != nil {
-				settings = *params.Settings
-			}
-			if params.AllowedScopes != nil {
-				scopes = params.AllowedScopes
-			}
-			if params.RedirectURIs != nil {
-				redirects = params.RedirectURIs
-			}
-			if err := validateClientShape(cur.ClientType, settings, redirects); err != nil {
-				return err
-			}
-			if err := validateMappingScopes(settings, scopes); err != nil {
-				return err
-			}
+		cur, err := s.repo.GetByID(txCtx, realmID, params.ID)
+		if err != nil {
+			return err
 		}
-		var err error
+		settings, scopes, redirects := cur.Settings, cur.AllowedScopes, cur.RedirectURIs
+		defaults, origins, audiences, callback := cur.DefaultScopes, cur.AllowedOrigins, cur.Audiences, cur.BackChannelLogoutURI
+		if params.DefaultScopes != nil {
+			defaults = params.DefaultScopes
+		}
+		if params.AllowedOrigins != nil {
+			origins = params.AllowedOrigins
+		}
+		if params.Audiences != nil {
+			audiences = params.Audiences
+		}
+		if params.BackChannelLogoutURI != nil {
+			callback = *params.BackChannelLogoutURI
+		}
+
+		if params.Settings != nil {
+			settings = *params.Settings
+		}
+		if params.AllowedScopes != nil {
+			scopes = params.AllowedScopes
+		}
+		if params.RedirectURIs != nil {
+			redirects = params.RedirectURIs
+		}
+		if err := validateClientShape(cur.ClientType, settings, redirects); err != nil {
+			return err
+		}
+		if err := validateMappingScopes(settings, scopes); err != nil {
+			return err
+		}
+		if err := s.validateConfiguration(origins, audiences, callback, scopes, defaults); err != nil {
+			return err
+		}
 		updated, err = s.repo.Update(txCtx, realmID, params)
 		if err != nil {
 			return err
@@ -562,6 +592,9 @@ func validateClientShape(clientType cliententity.ClientType, settings cliententi
 func validateRegularScopes(lists ...[]string) error {
 	for _, list := range lists {
 		for _, scope := range list {
+			if scope == "" || strings.IndexFunc(scope, func(r rune) bool { return r < 0x21 || r > 0x7e || r == '"' || r == '\\' }) >= 0 {
+				return fmt.Errorf("%w: invalid scope", cliententity.ErrInvalidClientConfig)
+			}
 			if cliententity.IsReservedScope(scope) {
 				return fmt.Errorf("%w: scope %q is reserved for service account permissions", cliententity.ErrInvalidClientConfig, scope)
 			}
@@ -585,4 +618,21 @@ func normalizeScopes(in, fallback []string) []string {
 		}
 	}
 	return out
+}
+
+func (s *Service) validateConfiguration(origins, audiences []string, callback string, allowed, defaults []string) error {
+	if err := cliententity.ValidateEndpoints(origins, audiences, callback, s.callbackPolicy != nil); err != nil {
+		return err
+	}
+	if callback != "" && s.callbackPolicy != nil {
+		if err := s.callbackPolicy(callback); err != nil {
+			return fmt.Errorf("%w: backchannel_logout_uri rejected by callback policy", cliententity.ErrInvalidClientConfig)
+		}
+	}
+	for _, scope := range defaults {
+		if scope != "openid" && !slices.Contains(allowed, scope) {
+			return fmt.Errorf("%w: default scope %q is not allowed", cliententity.ErrInvalidClientConfig, scope)
+		}
+	}
+	return nil
 }

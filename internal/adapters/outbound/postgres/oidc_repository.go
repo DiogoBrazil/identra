@@ -255,7 +255,7 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 func (r *OIDCRepository) AuthRequestByID(ctx context.Context, realmID uuid.UUID, id string) (op.AuthRequest, error) {
 	reqUUID, err := uuid.Parse(id)
 	if err != nil {
-		return nil, errors.New("invalid auth_request id")
+		return nil, oidcentity.ErrInvalidAuthorization
 	}
 	var out *pgAuthRequest
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
@@ -266,8 +266,11 @@ func (r *OIDCRepository) AuthRequestByID(ctx context.Context, realmID uuid.UUID,
 			       COALESCE(ar.dpop_jkt, '')
 			FROM auth_requests ar
 			JOIN clients c ON c.realm_id = ar.realm_id AND c.id = ar.client_ref_id
-			WHERE ar.realm_id = $1 AND ar.id = $2 AND ar.expires_at > NOW()
+			WHERE ar.realm_id = $1 AND ar.id = $2 AND ar.expires_at > NOW() AND NOT EXISTS(SELECT 1 FROM authorization_codes ac WHERE ac.realm_id=ar.realm_id AND ac.auth_request_id=ar.id)
 		`, realmID, reqUUID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return oidcentity.ErrInvalidAuthorization
+		}
 		out = ar
 		return err
 	})
@@ -283,10 +286,22 @@ func (r *OIDCRepository) SaveAuthCode(ctx context.Context, realmID uuid.UUID, re
 	codeHash := sha256Bytes(code)
 	expiresAt := time.Now().UTC().Add(60 * time.Second)
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+		// Serialize competing callbacks, then read the winner in a fresh READ COMMITTED snapshot.
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, "SELECT id FROM auth_requests WHERE realm_id=$1 AND id=$2 AND authenticated AND consented AND expires_at>clock_timestamp() FOR UPDATE", realmID, reqUUID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return oidcentity.ErrInvalidAuthorization
+		}
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
 			INSERT INTO authorization_codes (code_hash, realm_id, auth_request_id, expires_at)
-			VALUES ($1, $2, $3, $4)
+			SELECT $1, $2, $3, $4 WHERE NOT EXISTS(SELECT 1 FROM authorization_codes WHERE realm_id=$2 AND auth_request_id=$3)
 		`, codeHash, realmID, reqUUID, expiresAt)
+		if err == nil && tag.RowsAffected() == 0 {
+			return oidcentity.ErrAuthorizationComplete
+		}
 		return err
 	})
 }
@@ -1083,7 +1098,7 @@ func populateUserInfo(userinfo *zoidc.UserInfo, sub oidcentity.ClaimSubject, c c
 func (r *OIDCRepository) GetPendingAuthRequest(ctx context.Context, realmID uuid.UUID, requestID string) (oidcentity.PendingAuthRequest, error) {
 	reqUUID, err := uuid.Parse(requestID)
 	if err != nil {
-		return oidcentity.PendingAuthRequest{}, errors.New("invalid auth_request id")
+		return oidcentity.PendingAuthRequest{}, oidcentity.ErrInvalidAuthorization
 	}
 	var out oidcentity.PendingAuthRequest
 	var rawSettings []byte
@@ -1092,16 +1107,19 @@ func (r *OIDCRepository) GetPendingAuthRequest(ctx context.Context, realmID uuid
 		return tx.QueryRow(ctx, `
 			SELECT ar.id, ar.client_ref_id, ar.client_id, c.name, ar.redirect_uri, ar.state,
 			       ar.scopes, ar.prompt, ar.max_age, c.settings, ar.user_id, ar.user_session_id,
-			       ar.authenticated, ar.consented, ar.created_at
+			       ar.authenticated, ar.consented, ar.created_at, EXISTS(SELECT 1 FROM authorization_codes ac WHERE ac.realm_id=ar.realm_id AND ac.auth_request_id=ar.id)
 			FROM auth_requests ar
 			JOIN clients c ON c.realm_id = ar.realm_id AND c.id = ar.client_ref_id
 			WHERE ar.realm_id = $1 AND ar.id = $2 AND ar.expires_at > NOW() AND c.status = 'active'
 		`, realmID, reqUUID).Scan(
 			&reqUUID, &out.ClientRefID, &out.ClientID, &out.ClientName, &out.RedirectURI, &out.State,
 			&out.Scopes, &out.Prompt, &out.MaxAge, &rawSettings, &userID, &sessID,
-			&out.Authenticated, &out.Consented, &out.CreatedAt,
+			&out.Authenticated, &out.Consented, &out.CreatedAt, &out.CodeIssued,
 		)
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return oidcentity.PendingAuthRequest{}, oidcentity.ErrInvalidAuthorization
+	}
 	if err != nil {
 		return oidcentity.PendingAuthRequest{}, err
 	}
@@ -1164,6 +1182,17 @@ func (r *OIDCRepository) CompleteAuthRequest(ctx context.Context, realmID uuid.U
 			  AND `+activeSessionSQL+`
 			RETURNING ar.client_ref_id, ar.scopes
 		`, realmID, reqUUID, session.ID, session.UserID).Scan(&clientRefID, &grantedScopes)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var done bool
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM auth_requests WHERE realm_id=$1 AND id=$2 AND authenticated AND consented AND expires_at>clock_timestamp())", realmID, reqUUID).Scan(&done)
+			if err != nil {
+				return err
+			}
+			if done {
+				return oidcentity.ErrAuthorizationComplete
+			}
+			return oidcentity.ErrInvalidAuthorization
+		}
 		if err != nil {
 			return err
 		}
@@ -1186,7 +1215,17 @@ func (r *OIDCRepository) CompleteAuthRequest(ctx context.Context, realmID uuid.U
 }
 
 func (r *OIDCRepository) CancelAuthRequest(ctx context.Context, realmID uuid.UUID, requestID string) error {
-	return r.DeleteAuthRequest(ctx, realmID, requestID)
+	id, err := uuid.Parse(requestID)
+	if err != nil {
+		return oidcentity.ErrInvalidAuthorization
+	}
+	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "DELETE FROM auth_requests WHERE realm_id=$1 AND id=$2 AND NOT authenticated AND NOT consented AND expires_at>clock_timestamp()", realmID, id)
+		if err == nil && tag.RowsAffected() == 0 {
+			return oidcentity.ErrInvalidAuthorization
+		}
+		return err
+	})
 }
 
 func (r *OIDCRepository) scanAuthRequest(ctx context.Context, tx pgx.Tx, query string, args ...any) (*pgAuthRequest, error) {

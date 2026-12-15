@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
@@ -50,6 +51,8 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 	}
 	ids := identityusecase.NewService(postgres.NewIdentityRepository(pool), nil, indexHasher, txManager, auditor, nil, nil)
 	draft, err := ids.CreateSchemaDraft(ctx, r.ID, nil, identityentity.SchemaDefinition{Attributes: []identityentity.AttributeDefinition{
+		{Name: "nickname", Label: "Nickname", Type: identityentity.TypeString, Unique: true, EditableByUser: true},
+		{Name: "extra", Label: "Extra", Type: identityentity.TypeBoolean, EditableByUser: true},
 		{Name: "username", Label: "Username", Type: identityentity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
 		{Name: "registration", Label: "Registration", Type: identityentity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
 	}})
@@ -59,7 +62,7 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 	if _, _, err := ids.PublishSchema(ctx, r.ID, nil, draft.VersionNumber); err != nil {
 		t.Fatal(err)
 	}
-	u, err := ids.CreateUser(ctx, r.ID, "test", nil, map[string]any{"username": "alice", "registration": "reg-1"}, "")
+	u, err := ids.CreateUser(ctx, r.ID, "test", nil, map[string]any{"nickname": "ali", "extra": false, "username": "alice", "registration": "reg-1"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,5 +88,25 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 	resolved, err := ids.LookupByLoginIdentifier(ctx, r.ID, "reg-1")
 	if err != nil || resolved.ID != u.ID || resolved.SchemaVersion != draft.VersionNumber {
 		t.Fatalf("incompatible publication changed the existing user or identifier: %v", err)
+	}
+
+	trimmed := draft.Definition
+	trimmed.Attributes = trimmed.Attributes[2:]
+	removal, err := ids.CreateSchemaDraft(ctx, r.ID, nil, trimmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = ids.PublishSchema(ctx, r.ID, nil, removal.VersionNumber)
+	var blocked *identityentity.BlockingAttributesError
+	if !errors.As(err, &blocked) || !slices.Equal(blocked.Names, []string{"nickname", "extra"}) {
+		t.Fatalf("missing removal details: %v", err)
+	}
+	_, err = ids.UpdateUser(ctx, r, "user", &u.ID, u.ID, u.Version, inbound.UserUpdate{SelfEdit: true, Attributes: map[string]any{"nickname": nil, "extra": nil}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, impact, err := ids.PublishSchema(ctx, r.ID, nil, removal.VersionNumber)
+	if err != nil || len(impact.RemovedAttributeIDs) != 2 {
+		t.Fatalf("unused removal: %+v %v", impact, err)
 	}
 }

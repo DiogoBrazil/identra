@@ -681,11 +681,12 @@ func (f *fakeClientUseCase) RevokePublicKey(_ context.Context, realmID uuid.UUID
 var _ inbound.IdentityUseCase = (*fakeIdentityUseCase)(nil)
 
 type fakeIdentityUseCase struct {
-	mu        sync.Mutex
-	masterKey []byte
-	schemas   map[uuid.UUID][]identityentity.SchemaVersion
-	users     map[uuid.UUID]map[uuid.UUID]identityentity.User
-	uniques   map[uuid.UUID]map[uuid.UUID][]identityentity.UniqueAttributeEntry
+	publishErr error
+	mu         sync.Mutex
+	masterKey  []byte
+	schemas    map[uuid.UUID][]identityentity.SchemaVersion
+	users      map[uuid.UUID]map[uuid.UUID]identityentity.User
+	uniques    map[uuid.UUID]map[uuid.UUID][]identityentity.UniqueAttributeEntry
 }
 
 func newFakeIdentityUseCase() *fakeIdentityUseCase {
@@ -720,6 +721,9 @@ func (f *fakeIdentityUseCase) CreateSchemaDraft(_ context.Context, realmID uuid.
 func (f *fakeIdentityUseCase) PublishSchema(_ context.Context, realmID uuid.UUID, _ *uuid.UUID, versionNumber int) (identityentity.SchemaVersion, identityentity.SchemaImpactReport, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.publishErr != nil {
+		return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, f.publishErr
+	}
 	list := f.schemas[realmID]
 	for i := range list {
 		if list[i].VersionNumber == versionNumber {
@@ -1010,6 +1014,6 @@ func (f *fakeKeyUseCase) RotateRealmKey(_ context.Context, realmID uuid.UUID, _ 
 	return created, nil
 }
 
-func (f *fakeKeyUseCase) RotateMasterKey(_ context.Context, _, _ outbound.EnvelopeCipher) error {
+func (f *fakeKeyUseCase) RotateMasterKey(_ context.Context, _, _ outbound.EnvelopeCipher, _ outbound.SensitiveIndexHasher) error {
 	return nil
 }

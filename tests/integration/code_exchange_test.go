@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -115,15 +116,37 @@ func newOAuthGrantFixture(t *testing.T) (context.Context, *pgx.Conn, uuid.UUID, 
 	if err := repo.CompleteAuthRequest(ctx, rl.ID, requestID.String(), session, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.CompleteAuthRequest(ctx, rl.ID, requestID.String(), session, true); err == nil {
-		t.Fatal("authorization request was completed twice")
+	if err := repo.CompleteAuthRequest(ctx, rl.ID, requestID.String(), session, true); !errors.Is(err, oidcentity.ErrAuthorizationComplete) {
+		t.Fatalf("second completion: %v", err)
 	}
 	if ok, err := repo.HasConsentedScopes(ctx, rl.ID, userID, registered.Client.ID, []string{"openid", "offline_access"}); err != nil || !ok {
 		t.Fatalf("completed request did not persist authorized consent: %v", err)
 	}
-	code := uuid.NewV7().String()
-	if err := repo.SaveAuthCode(ctx, rl.ID, requestID.String(), code); err != nil {
-		t.Fatal(err)
+	if err := repo.CancelAuthRequest(ctx, rl.ID, requestID.String()); !errors.Is(err, oidcentity.ErrInvalidAuthorization) {
+		t.Fatalf("late cancel: %v", err)
+	}
+	type result struct {
+		code string
+		err  error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			c := uuid.NewV7().String()
+			results <- result{c, repo.SaveAuthCode(ctx, rl.ID, requestID.String(), c)}
+		}()
+	}
+	winner, loser := <-results, <-results
+	if winner.err != nil {
+		winner, loser = loser, winner
+	}
+	if winner.err != nil || !errors.Is(loser.err, oidcentity.ErrAuthorizationComplete) {
+		t.Fatalf("callback race: %v %v", winner.err, loser.err)
+	}
+	code := winner.code
+	pending, err := repo.GetPendingAuthRequest(ctx, rl.ID, requestID.String())
+	if err != nil || !pending.CodeIssued {
+		t.Fatalf("missing issued flag %v", err)
 	}
 	secStore := postgres.NewSecurityStoreRepository(pool)
 	server, err := inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{

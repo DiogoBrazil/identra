@@ -68,6 +68,7 @@ func (f *fakeClients) Update(_ context.Context, _ uuid.UUID, actorType string, _
 }
 
 type fakeIdentity struct {
+	schemaErr error
 	inbound.IdentityUseCase
 	user    identityentity.User
 	schema  identityentity.SchemaVersion
@@ -87,7 +88,7 @@ func (f *fakeIdentity) ListUsers(context.Context, uuid.UUID, int, int, bool) ([]
 }
 
 func (f *fakeIdentity) GetPublishedSchema(context.Context, uuid.UUID) (identityentity.SchemaVersion, error) {
-	return f.schema, nil
+	return f.schema, f.schemaErr
 }
 
 func (f *fakeIdentity) DeleteUser(_ context.Context, _ uuid.UUID, actorType string, _ *uuid.UUID, _ uuid.UUID, _ int) error {
@@ -96,12 +97,13 @@ func (f *fakeIdentity) DeleteUser(_ context.Context, _ uuid.UUID, actorType stri
 }
 
 type fakeRealms struct {
+	lookupErr error
 	inbound.RealmUseCase
 	updated *outbound.RealmUpdateParams
 }
 
 func (f *fakeRealms) GetByID(_ context.Context, id uuid.UUID) (realmentity.Realm, error) {
-	return realmentity.Realm{ID: id, Slug: "acme", Version: 3}, nil
+	return realmentity.Realm{ID: id, Slug: "acme", Version: 3}, f.lookupErr
 }
 
 func (f *fakeRealms) Update(_ context.Context, _ string, _ *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error) {
@@ -289,7 +291,7 @@ func TestUserReadsMaskSensitiveAttributes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &u); err != nil {
 		t.Fatal(err)
 	}
-	if u.Attributes["name"] != "Alice" || u.Attributes["email"] != "alice@example.com" || u.Attributes["cpf"] != sensitivePlaceholder {
+	if u.Attributes["name"] != "Alice" || u.Attributes["email"] != "alice@example.com" || u.Attributes["cpf"] != "[SENSITIVE]" {
 		t.Fatalf("attributes = %v", u.Attributes)
 	}
 	if h.identity.user.Attributes["cpf"] != "123" {
@@ -386,3 +388,19 @@ func TestUnknownRouteAndRateLimit(t *testing.T) {
 type denyAll struct{}
 
 func (denyAll) AllowAttempt(uuid.UUID, string, string) bool { return false }
+
+func TestProfileDependencyFailures(t *testing.T) {
+	perms := []string{cliententity.PermissionUsersRead, cliententity.PermissionUsersWrite}
+	h := newHarness(perms, perms...)
+	path := "/api/v1/users/" + h.identity.user.ID.String()
+	h.identity.schemaErr = errors.New("schema unavailable")
+	rec := h.do("GET", path, "token-svc", "")
+	if rec.Code != 500 || strings.Contains(rec.Body.String(), "cpf") {
+		t.Fatalf("unsafe response %d %s", rec.Code, rec.Body.String())
+	}
+	h.realms.lookupErr = errors.New("realm unavailable")
+	rec = h.do("PATCH", path, "token-svc", `{"version":2,"attributes":{"email":"new@example.test"}}`)
+	if rec.Code != 500 {
+		t.Fatalf("realm lookup status %d %s", rec.Code, rec.Body.String())
+	}
+}

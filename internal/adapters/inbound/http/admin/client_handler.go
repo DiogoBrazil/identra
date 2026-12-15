@@ -77,7 +77,11 @@ func (h *Handler) handleListClients(w http.ResponseWriter, r *http.Request, acto
 	if !ok {
 		return
 	}
-	limit := httpapi.IntQuery(r, "limit", 25)
+	limit, ok := httpapi.PageLimit(w, r)
+	if !ok {
+		return
+	}
+
 	offset := httpapi.IntQuery(r, "offset", 0)
 	items, err := h.clientSvc.List(r.Context(), realmID, limit, offset)
 	if err != nil {

@@ -130,23 +130,31 @@ func (s *Service) ProcessBatch(ctx context.Context, limit int) (int, error) {
 	if limit <= 0 {
 		limit = 25
 	}
-	now := s.now()
-	items, err := s.repo.ClaimPendingBatch(ctx, now, limit)
-	if err != nil {
-		return 0, err
-	}
-
 	sentCount := 0
-	for _, it := range items {
+	for range limit {
+		if err := ctx.Err(); err != nil {
+			return sentCount, err
+		}
+		it, err := s.repo.ClaimPending(ctx, s.now())
+		if err != nil {
+			return sentCount, err
+		}
+		if it == nil {
+			break
+		}
 		aad := notifyentity.OutboxAAD(it.RealmID, it.ID)
 		recBytes, err := s.cipher.Decrypt(notifyentity.OutboxPurpose, aad, it.RecipientEnc)
 		if err != nil {
-			_ = s.repo.MarkRetryOrFailed(ctx, it.ID, notifyentity.MaxAttempts, now, "failed", "decrypt recipient failed")
+			if err := s.repo.MarkRetryOrFailed(ctx, it.ID, it.ClaimToken, notifyentity.MaxAttempts, s.now(), "failed", "decrypt recipient failed"); err != nil {
+				return sentCount, err
+			}
 			continue
 		}
 		payBytes, err := s.cipher.Decrypt(notifyentity.OutboxPurpose, aad, it.PayloadEnc)
 		if err != nil {
-			_ = s.repo.MarkRetryOrFailed(ctx, it.ID, notifyentity.MaxAttempts, now, "failed", "decrypt payload failed")
+			if err := s.repo.MarkRetryOrFailed(ctx, it.ID, it.ClaimToken, notifyentity.MaxAttempts, s.now(), "failed", "decrypt payload failed"); err != nil {
+				return sentCount, err
+			}
 			continue
 		}
 
@@ -160,17 +168,20 @@ func (s *Service) ProcessBatch(ctx context.Context, limit int) (int, error) {
 		if err != nil {
 			attempts := it.Attempts + 1
 			status := "pending"
-			next := now.Add(notifyentity.BackoffDuration(attempts))
+			next := s.now().Add(notifyentity.BackoffDuration(attempts))
 			if attempts >= notifyentity.MaxAttempts {
 				status = "failed"
 			}
-			_ = s.repo.MarkRetryOrFailed(ctx, it.ID, attempts, next, status, notifyentity.TruncateErr(err.Error()))
+			if err := s.repo.MarkRetryOrFailed(ctx, it.ID, it.ClaimToken, attempts, next, status, notifyentity.TruncateErr(err.Error())); err != nil {
+				return sentCount, err
+			}
 			continue
 		}
 
-		if err := s.repo.MarkSent(ctx, it.ID, now); err == nil {
-			sentCount++
+		if err := s.repo.MarkSent(ctx, it.ID, it.ClaimToken, s.now()); err != nil {
+			return sentCount, err
 		}
+		sentCount++
 	}
 	return sentCount, nil
 }

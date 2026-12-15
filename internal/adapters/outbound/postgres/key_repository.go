@@ -13,7 +13,9 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	identity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	keyentity "github.com/DiogoBrazil/identra/internal/domain/entities/key"
+	notify "github.com/DiogoBrazil/identra/internal/domain/entities/notify"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
@@ -116,128 +118,223 @@ func (r *KeyStoreRepository) RotateRealmKey(
 	return created, err
 }
 
-// RotateMasterKey re-encrypts all envelope-encrypted secrets across realms and administrators.
-func (r *KeyStoreRepository) RotateMasterKey(ctx context.Context, oldCipher, newCipher outbound.EnvelopeCipher) error {
-	if oldCipher == nil || newCipher == nil {
-		return errors.New("both oldCipher and newCipher are required")
+// RotateMasterKey runs offline. All RLS scopes must commit together, including global jobs.
+func (r *KeyStoreRepository) RotateMasterKey(ctx context.Context, oldCipher, newCipher outbound.EnvelopeCipher, hasher outbound.SensitiveIndexHasher) error {
+	if oldCipher == nil || newCipher == nil || hasher == nil {
+		return errors.New("both ciphers and the new index hasher are required")
 	}
-
-	rows, err := r.pool.Query(ctx, `SELECT id FROM realms`)
-	if err != nil {
-		return fmt.Errorf("list realms for master key rotation: %w", err)
-	}
-	var realmIDs []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+	rot := keyRotation{oldCipher, newCipher, hasher}
+	return database.WithinTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var locked bool
+		if err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended('identra.master_rotation',0))").Scan(&locked); err != nil {
 			return err
 		}
-		realmIDs = append(realmIDs, id)
+		if !locked {
+			return errors.New("master key rotation already running")
+		}
+		rows, err := tx.Query(ctx, "SELECT id FROM realms ORDER BY id")
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := tx.Exec(ctx, "SELECT set_config('identra.realm_id',$1,true)", id.String()); err != nil {
+				return err
+			}
+			if err := rot.realm(ctx, tx, id); err != nil {
+				return fmt.Errorf("rotate realm %s: %w", id, err)
+			}
+		}
+		if _, err := tx.Exec(ctx, "SELECT set_config('identra.realm_id','',true), set_config('identra.global_notify','true',true)"); err != nil {
+			return err
+		}
+		return rot.global(ctx, tx)
+	})
+}
+
+type keyRotation struct {
+	old, next outbound.EnvelopeCipher
+	hasher    outbound.SensitiveIndexHasher
+}
+
+type rotationRow struct{ ID uuid.UUID }
+
+func (r rotationRow) cursor() uuid.UUID { return r.ID }
+
+// Each query selects a stable UUID key first, with $1 as the exclusive lower bound.
+func rotatePages[T interface{ cursor() uuid.UUID }](ctx context.Context, tx pgx.Tx, query string, apply func(T) error, args ...any) error {
+	var last *uuid.UUID
+	for {
+		rows, err := tx.Query(ctx, query, append([]any{last}, args...)...)
+		if err != nil {
+			return err
+		}
+		batch, err := pgx.CollectRows(rows, pgx.RowToStructByPos[T])
+		if err != nil {
+			return err
+		}
+		for _, item := range batch {
+			if err := apply(item); err != nil {
+				return err
+			}
+		}
+		if len(batch) < 256 {
+			return nil
+		}
+		id := batch[len(batch)-1].cursor()
+		last = &id
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+}
+
+func (k keyRotation) realm(ctx context.Context, tx pgx.Tx, rid uuid.UUID) error {
+	type signing struct {
+		rotationRow
+		Enc []byte
+	}
+	err := rotatePages(ctx, tx, `SELECT id,private_key_enc FROM signing_keys WHERE realm_id=$2 AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 256 FOR UPDATE`, func(row signing) error {
+		enc, err := k.old.Reencrypt(signingKeyPurpose, []byte("realm:"+rid.String()), row.Enc, k.next)
+		if err != nil {
+			return fmt.Errorf("signing key %s: %w", row.ID, err)
+		}
+		_, err = tx.Exec(ctx, "UPDATE signing_keys SET private_key_enc=$1,key_version=key_version+1 WHERE id=$2 AND realm_id=$3", enc, row.ID, rid)
+		return err
+	}, rid)
+	if err != nil {
 		return err
 	}
-
-	for _, rID := range realmIDs {
-		err := database.WithinRealmTx(ctx, r.pool, rID, func(tx pgx.Tx) error {
-			kRows, err := tx.Query(ctx, `SELECT id, private_key_enc FROM signing_keys WHERE realm_id = $1 FOR UPDATE`, rID)
+	type factor struct {
+		rotationRow
+		User    uuid.UUID
+		Active  string
+		Pending *string
+	}
+	err = rotatePages(ctx, tx, `SELECT id,user_id,secret_data,pending_secret_data FROM user_credentials WHERE realm_id=$2 AND type='totp' AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 256 FOR UPDATE`, func(row factor) error {
+		aad := []byte("realm:" + rid.String() + ":user:" + row.User.String())
+		for _, value := range []*string{&row.Active, row.Pending} {
+			if value == nil {
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(*value)
 			if err != nil {
 				return err
 			}
-			type keyRow struct {
-				id  uuid.UUID
-				enc []byte
-			}
-			var keys []keyRow
-			for kRows.Next() {
-				var kr keyRow
-				if err := kRows.Scan(&kr.id, &kr.enc); err != nil {
-					kRows.Close()
-					return err
-				}
-				keys = append(keys, kr)
-			}
-			kRows.Close()
-			for _, kr := range keys {
-				newEnc, err := oldCipher.Reencrypt(signingKeyPurpose, []byte("realm:"+rID.String()), kr.enc, newCipher)
-				if err != nil {
-					return fmt.Errorf("reencrypt signing key %s: %w", kr.id, err)
-				}
-				if _, err := tx.Exec(ctx, `UPDATE signing_keys SET private_key_enc = $1, key_version = key_version + 1 WHERE realm_id = $2 AND id = $3`, newEnc, rID, kr.id); err != nil {
-					return err
-				}
-			}
-
-			tRows, err := tx.Query(ctx, `SELECT id, user_id, secret_data FROM user_credentials WHERE realm_id = $1 AND type = 'totp' FOR UPDATE`, rID)
+			enc, err := k.old.Reencrypt(authentity.UserTOTPPurpose, aad, raw, k.next)
 			if err != nil {
-				return err
+				return fmt.Errorf("user TOTP %s: %w", row.ID, err)
 			}
-			type totpRow struct {
-				id     uuid.UUID
-				userID uuid.UUID
-				b64    string
-			}
-			var totps []totpRow
-			for tRows.Next() {
-				var tr totpRow
-				if err := tRows.Scan(&tr.id, &tr.userID, &tr.b64); err != nil {
-					tRows.Close()
-					return err
-				}
-				totps = append(totps, tr)
-			}
-			tRows.Close()
-			for _, tr := range totps {
-				rawEnc, err := base64.StdEncoding.DecodeString(tr.b64)
-				if err != nil {
-					return err
-				}
-				aad := []byte("realm:" + rID.String() + ":user:" + tr.userID.String())
-				newEnc, err := oldCipher.Reencrypt(authentity.UserTOTPPurpose, aad, rawEnc, newCipher)
-				if err != nil {
-					return fmt.Errorf("reencrypt user totp %s: %w", tr.id, err)
-				}
-				if _, err := tx.Exec(ctx, `UPDATE user_credentials SET secret_data = $1, updated_at = NOW() WHERE realm_id = $2 AND id = $3`, base64.StdEncoding.EncodeToString(newEnc), rID, tr.id); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
+			*value = base64.StdEncoding.EncodeToString(enc)
+		}
+		_, err := tx.Exec(ctx, "UPDATE user_credentials SET secret_data=$1,pending_secret_data=$2,updated_at=now() WHERE id=$3 AND realm_id=$4", row.Active, row.Pending, row.ID, rid)
+		return err
+	}, rid)
+	if err != nil {
+		return err
+	}
+	return k.indexes(ctx, tx, rid)
+}
+
+func (k keyRotation) indexes(ctx context.Context, tx pgx.Tx, rid uuid.UUID) error {
+	var def identity.SchemaDefinition
+	err := tx.QueryRow(ctx, "SELECT definition FROM user_schema_versions WHERE realm_id=$1 AND status='published'", rid).Scan(&def)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var exists bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE realm_id=$1)", rid).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return errors.New("users without a published schema")
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, a := range def.Attributes {
+		if a.ID == uuid.Nil() {
+			return errors.New("published attribute missing stable ID")
+		}
+	}
+	compiled, err := identity.PrepareAndCompile(def)
+	if err != nil {
+		return err
+	}
+	var sensitive []identity.AttributeDefinition
+	for _, a := range def.Attributes {
+		if a.Sensitive && (a.Unique || a.LoginIdentifier) {
+			sensitive = append(sensitive, a)
+		}
+	}
+	if len(sensitive) == 0 {
+		return nil
+	}
+	for _, a := range sensitive {
+		if _, err := tx.Exec(ctx, "DELETE FROM user_unique_attributes WHERE realm_id=$1 AND attribute_id=$2", rid, a.ID); err != nil {
 			return err
 		}
 	}
-
-	return database.WithinGlobalAuditTx(ctx, r.pool, func(tx pgx.Tx) error {
-		aRows, err := tx.Query(ctx, `SELECT id, totp_secret_enc FROM administrators WHERE totp_secret_enc IS NOT NULL FOR UPDATE`)
-		if err != nil {
-			return err
+	type profile struct {
+		rotationRow
+		Attrs map[string]any
+	}
+	return rotatePages(ctx, tx, `SELECT id,attributes FROM users WHERE realm_id=$2 AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 256 FOR UPDATE`, func(u profile) error {
+		if _, err := compiled.ValidateAttributes(u.Attrs); err != nil {
+			return fmt.Errorf("invalid profile %s during rotation", u.ID)
 		}
-		type admRow struct {
-			id  uuid.UUID
-			enc []byte
-		}
-		var adms []admRow
-		for aRows.Next() {
-			var ar admRow
-			if err := aRows.Scan(&ar.id, &ar.enc); err != nil {
-				aRows.Close()
-				return err
+		var entries []identity.UniqueAttributeEntry
+		for _, a := range sensitive {
+			v := u.Attrs[a.Name]
+			if v == nil {
+				continue
 			}
-			adms = append(adms, ar)
-		}
-		aRows.Close()
-		for _, ar := range adms {
-			newEnc, err := oldCipher.Reencrypt("admin_totp_secret", []byte("admin:"+ar.id.String()), ar.enc, newCipher)
+			n, err := identity.IndexValue(rid, a, v, k.hasher.DeriveIndexValue)
 			if err != nil {
-				return fmt.Errorf("reencrypt admin totp %s: %w", ar.id, err)
-			}
-			if _, err := tx.Exec(ctx, `UPDATE administrators SET totp_secret_enc = $1, updated_at = NOW() WHERE id = $2`, newEnc, ar.id); err != nil {
 				return err
 			}
+			entries = append(entries, identity.UniqueAttributeEntry{AttributeID: a.ID, NormalizedValue: n, IsLoginIdentifier: a.LoginIdentifier})
 		}
-		return nil
+		return insertUniqueEntries(ctx, tx, rid, u.ID, entries)
+	}, rid)
+}
+
+func (k keyRotation) global(ctx context.Context, tx pgx.Tx) error {
+	type admin struct {
+		rotationRow
+		Active, Pending []byte
+	}
+	err := rotatePages(ctx, tx, `SELECT id,totp_secret_enc,totp_pending_secret_enc FROM administrators WHERE (totp_secret_enc IS NOT NULL OR totp_pending_secret_enc IS NOT NULL) AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 256 FOR UPDATE`, func(a admin) error {
+		for _, secret := range []*[]byte{&a.Active, &a.Pending} {
+			if *secret == nil {
+				continue
+			}
+			enc, err := k.old.Reencrypt("admin_totp_secret", []byte("admin:"+a.ID.String()), *secret, k.next)
+			if err != nil {
+				return fmt.Errorf("admin TOTP %s: %w", a.ID, err)
+			}
+			*secret = enc
+		}
+		_, err := tx.Exec(ctx, "UPDATE administrators SET totp_secret_enc=$1,totp_pending_secret_enc=$2,updated_at=now() WHERE id=$3", a.Active, a.Pending, a.ID)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	type job struct {
+		rotationRow
+		Realm              *uuid.UUID
+		Recipient, Payload []byte
+	}
+	return rotatePages(ctx, tx, `SELECT id,realm_id,recipient_enc,payload_enc FROM notification_outbox WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 256 FOR UPDATE`, func(j job) error {
+		for _, secret := range []*[]byte{&j.Recipient, &j.Payload} {
+			enc, err := k.old.Reencrypt(notify.OutboxPurpose, notify.OutboxAAD(j.Realm, j.ID), *secret, k.next)
+			if err != nil {
+				return fmt.Errorf("outbox %s: %w", j.ID, err)
+			}
+			*secret = enc
+		}
+		_, err := tx.Exec(ctx, "UPDATE notification_outbox SET recipient_enc=$1,payload_enc=$2 WHERE id=$3", j.Recipient, j.Payload, j.ID)
+		return err
 	})
 }

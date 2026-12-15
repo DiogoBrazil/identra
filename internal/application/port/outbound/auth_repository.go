@@ -12,7 +12,7 @@ import (
 // AuthRepository defines realm-isolated persistence for user credentials and SSO sessions.
 type AuthRepository interface {
 	GetPasswordCredential(ctx context.Context, realmID, userID uuid.UUID) (string, error)
-	UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, newHash string) error
+	UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, verifiedHash, newHash string) error
 	CreateSession(ctx context.Context, realmID uuid.UUID, session authentity.Session, verifiedHash, rehash string) error
 	GetSessionByTokenHash(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (authentity.Session, identityentity.User, error)
 	TouchSession(ctx context.Context, realmID, sessionID uuid.UUID, newIdleExpiry time.Time) error

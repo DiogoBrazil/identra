@@ -267,7 +267,7 @@ func (h *ssoHarness) GetPasswordCredential(_ context.Context, realmID, userID uu
 	}
 	return pw, nil
 }
-func (h *ssoHarness) UpdatePasswordCredential(context.Context, uuid.UUID, uuid.UUID, string) error {
+func (h *ssoHarness) UpdatePasswordCredential(context.Context, uuid.UUID, uuid.UUID, string, string) error {
 	return nil
 }
 func (h *ssoHarness) CreateSession(_ context.Context, realmID uuid.UUID, s authentity.Session, verifiedHash, rehash string) error {

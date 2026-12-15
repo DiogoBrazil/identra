@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -102,6 +103,7 @@ func RunBootstrapAdmin(args []string) error {
 func RunRotateMasterKey(args []string) error {
 	fs := flag.NewFlagSet("rotate-master-key", flag.ContinueOnError)
 	oldKeyFile := fs.String("old-key-file", "", "Path to current MASTER_KEY file")
+	timeout := fs.Duration("timeout", 30*time.Minute, "Maximum offline rotation duration")
 	newKeyFile := fs.String("new-key-file", "", "Path to new MASTER_KEY file")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -127,6 +129,9 @@ func RunRotateMasterKey(args []string) error {
 		return fmt.Errorf("invalid new master key: %w", err)
 	}
 
+	if *timeout <= 0 || bytes.Equal(oldKey, newKey) {
+		return errors.New("rotation requires distinct keys and a positive timeout")
+	}
 	oldCipher, err := cryptoadapter.NewEnvelopeCipher(oldKey)
 	if err != nil {
 		return err
@@ -140,18 +145,16 @@ func RunRotateMasterKey(args []string) error {
 	if dsn == "" {
 		return errors.New("DATABASE_URL is required")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-
 	pool, err := database.NewPool(ctx, dsn)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-
 	keyRepo := postgres.NewKeyStoreRepository(pool)
 	keyUC := keyusecase.NewService(keyRepo, keyRepo, nil, postgres.NewTxManager(pool), nil)
-	if err := keyUC.RotateMasterKey(ctx, oldCipher, newCipher); err != nil {
+	if err := keyUC.RotateMasterKey(ctx, oldCipher, newCipher, cryptoadapter.NewHKDFIndexHasher(newKey)); err != nil {
 		return err
 	}
 	fmt.Println("master key rotation completed successfully")

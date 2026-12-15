@@ -15,8 +15,10 @@ import (
 )
 
 var (
-	ErrRealmNotFound = errors.New("realm not found")
-	ErrRealmDisabled = errors.New("realm is disabled")
+	ErrAuthorizationComplete = errors.New("authorization already completed")
+	ErrInvalidAuthorization  = errors.New("invalid or expired authorization request")
+	ErrRealmNotFound         = errors.New("realm not found")
+	ErrRealmDisabled         = errors.New("realm is disabled")
 )
 
 // RealmInfo holds minimal realm identity resolved from the URL slug.
@@ -41,6 +43,7 @@ type PendingAuthRequest struct {
 	UserSessionID  uuid.UUID
 	Authenticated  bool
 	Consented      bool
+	CodeIssued     bool
 	CreatedAt      time.Time
 }
 

@@ -2,6 +2,7 @@ package identity
 
 import (
 	"errors"
+	"maps"
 	"time"
 	"uuid"
 )
@@ -65,4 +66,15 @@ type Credential struct {
 	Metadata   map[string]any
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+}
+
+// Masked returns a copy suitable for responses that must hide sensitive attributes.
+func (u User) Masked(def SchemaDefinition) User {
+	u.Attributes = maps.Clone(u.Attributes)
+	for _, a := range def.Attributes {
+		if _, ok := u.Attributes[a.Name]; ok && a.Sensitive {
+			u.Attributes[a.Name] = "[SENSITIVE]"
+		}
+	}
+	return u
 }
