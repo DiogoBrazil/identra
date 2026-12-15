@@ -2,10 +2,10 @@
 // Starlight's page title, plus "Copiar para LLM" on the pages of an integration flow: it copies the
 // flow's Markdown bundle (/docs/llm/<flow>.md, built by src/lib/llm.ts) to the clipboard.
 import Default from '@astrojs/starlight/components/PageTitle.astro';
-import { flowForPage } from '../lib/flows';
+import { flowForPage, flowMarkdownUrl } from '../lib/flows';
 
 const flow = flowForPage(Astro.locals.starlightRoute.id);
-const href = flow && `${import.meta.env.BASE_URL.replace(/\/$/, '')}/llm/${flow.id}.md`;
+const href = flow && flowMarkdownUrl(flow);
 ---
 
 <Default />

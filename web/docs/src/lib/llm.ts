@@ -31,10 +31,11 @@ interface Page {
 
 function readPage(id: string): Page {
 	const source = pageSource(id).replace(/\r\n/g, '\n');
-	const fm = source.match(/^---\n([\s\S]*?)\n---\n/);
-	if (!fm) throw new Error(`LLM bundle: page without frontmatter: ${id}`);
-	const data = parseYaml(fm[1]) as { title: string; description?: string };
-	return { id, title: data.title, description: data.description, body: toMarkdown(source.slice(fm[0].length), id) };
+	const frontmatter = source.match(/^---\n([\s\S]*?)\n---\n/);
+	if (!frontmatter) throw new Error(`LLM bundle: page without frontmatter: ${id}`);
+	const { title, description }: Pick<Page, 'title' | 'description'> = parseYaml(frontmatter[1]);
+	const body = toMarkdown(source.slice(frontmatter[0].length), id);
+	return { id, title, description, body };
 }
 
 const asideLabels: Record<string, string> = { note: 'Nota', tip: 'Dica', caution: 'Atenção', danger: 'Perigo' };
@@ -50,6 +51,36 @@ function fenced(lang: string, code: string): string[] {
 	return [`${fence}${lang}`, ...code.split('\n'), fence];
 }
 
+function componentLines(line: string, id: string): string[] | undefined {
+	const match = line.match(/^<(Snippet|Diagram|Shot|ManagementReference)/);
+	if (!match) return undefined;
+	if (!line.endsWith('/>')) {
+		throw new Error(`LLM bundle: component must fit in one self-closing line in ${id}: ${line}`);
+	}
+
+	const { file, region, name, alt, caption } = attrs(line);
+	switch (match[1]) {
+		case 'Snippet': {
+			const { code, lang } = exampleCode(file, region);
+			const excerpt = region ? ` (trecho \`${region}\`)` : '';
+			return [`Código: \`examples/${file}\`${excerpt}`, '', ...fenced(lang, code)];
+		}
+		case 'Diagram': {
+			const source = diagrams[`../diagrams/${name}.mmd`];
+			if (source === undefined) throw new Error(`LLM bundle: diagram source not found: ${name}`);
+			return [`Diagrama: ${alt}`, '', ...fenced('mermaid', source.trim())];
+		}
+		case 'Shot':
+			return [`_Tela: ${alt}${caption ? ` ${caption}` : ''}_`];
+		case 'ManagementReference':
+			return [
+				'Especificação OpenAPI completa da API de gerenciamento (`api/management-openapi.yaml`):',
+				'',
+				...fenced('yaml', managementSpec.trim()),
+			];
+	}
+}
+
 // toMarkdown converts the MDX body of a page, line by line. Code fences pass through untouched.
 function toMarkdown(body: string, id: string): string {
 	const out: string[] = [];
@@ -57,14 +88,19 @@ function toMarkdown(body: string, id: string): string {
 	let fence: string | null = null;
 	let fileTree = false;
 
-	const emit = (indent: string, lines: string[]) => {
-		const q = quotes.at(-1);
-		for (const l of lines) {
-			const content = l === '' ? '' : indent + l;
-			if (q === undefined) out.push(content);
-			else out.push(`${q}> ${content.slice(Math.min(q.length, content.match(/^\s*/)![0].length))}`.trimEnd());
+	function emit(indent: string, lines: string[]): void {
+		const quoteIndent = quotes.at(-1);
+		for (const line of lines) {
+			const content = line === '' ? '' : indent + line;
+			if (quoteIndent === undefined) {
+				out.push(content);
+				continue;
+			}
+			const leadingSpaces = content.length - content.trimStart().length;
+			const offset = Math.min(quoteIndent.length, leadingSpaces);
+			out.push(`${quoteIndent}> ${content.slice(offset)}`.trimEnd());
 		}
-	};
+	}
 
 	for (const raw of body.split('\n')) {
 		const indent = raw.match(/^\s*/)![0];
@@ -99,9 +135,10 @@ function toMarkdown(body: string, id: string): string {
 
 		const aside = line.match(/^<Aside\b([^>]*)>$/) ?? line.match(/^:::(\w+)(?:\[(.*)\])?$/);
 		if (aside) {
-			const a = line.startsWith('<') ? attrs(aside[1]) : { type: aside[1], title: aside[2] };
-			const label = asideLabels[a.type ?? 'note'] ?? 'Nota';
-			emit(indent, [`> **${a.title ? `${label}: ${a.title}` : label}**`, '>']);
+			const { type, title } = line.startsWith('<') ? attrs(aside[1]) : { type: aside[1], title: aside[2] };
+			const label = asideLabels[type ?? 'note'] ?? 'Nota';
+			const heading = title ? `${label}: ${title}` : label;
+			emit(indent, [`> **${heading}**`, '>']);
 			quotes.push(indent);
 			continue;
 		}
@@ -112,26 +149,9 @@ function toMarkdown(body: string, id: string): string {
 			continue;
 		}
 
-		if (line.startsWith('<Snippet') || line.startsWith('<Diagram') || line.startsWith('<Shot') || line.startsWith('<ManagementReference')) {
-			if (!line.endsWith('/>')) throw new Error(`LLM bundle: component must fit in one self-closing line in ${id}: ${line}`);
-			const a = attrs(line);
-			if (line.startsWith('<Snippet')) {
-				const { code, lang } = exampleCode(a.file, a.region);
-				const where = `\`examples/${a.file}\`${a.region ? ` (trecho \`${a.region}\`)` : ''}`;
-				emit(indent, [`Código: ${where}`, '', ...fenced(lang, code)]);
-			} else if (line.startsWith('<Diagram')) {
-				const mmd = diagrams[`../diagrams/${a.name}.mmd`];
-				if (mmd === undefined) throw new Error(`LLM bundle: diagram source not found: ${a.name}`);
-				emit(indent, [`Diagrama: ${a.alt}`, '', ...fenced('mermaid', mmd.trim())]);
-			} else if (line.startsWith('<Shot')) {
-				emit(indent, [`_Tela: ${a.alt}${a.caption ? ` ${a.caption}` : ''}_`]);
-			} else {
-				emit(indent, [
-					'Especificação OpenAPI completa da API de gerenciamento (`api/management-openapi.yaml`):',
-					'',
-					...fenced('yaml', managementSpec.trim()),
-				]);
-			}
+		const component = componentLines(line, id);
+		if (component) {
+			emit(indent, component);
 			continue;
 		}
 

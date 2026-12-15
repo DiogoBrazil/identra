@@ -1,6 +1,6 @@
 // /docs/llms.txt (https://llmstxt.org): index of the Markdown bundles in /docs/llm/.
 import type { APIRoute } from 'astro';
-import { flows } from '../lib/flows';
+import { flowMarkdownUrl, flows } from '../lib/flows';
 
 export const GET: APIRoute = () => {
 	const text = [
@@ -12,7 +12,7 @@ export const GET: APIRoute = () => {
 		'',
 		'## Fluxos de integração',
 		'',
-		...flows.map((f) => `- [${f.title}](${import.meta.env.BASE_URL.replace(/\/$/, '')}/llm/${f.id}.md): ${f.summary}`),
+		...flows.map((flow) => `- [${flow.title}](${flowMarkdownUrl(flow)}): ${flow.summary}`),
 		'',
 	].join('\n');
 	return new Response(text, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });

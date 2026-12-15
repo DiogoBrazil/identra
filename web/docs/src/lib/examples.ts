@@ -29,26 +29,34 @@ export interface ExampleCode {
 	lang: string;
 }
 
+const languageByExtension: Record<string, string> = {
+	ts: 'ts',
+	go: 'go',
+	html: 'html',
+	json: 'json',
+	mjs: 'js',
+};
+
 // exampleCode returns a file under examples/ (e.g. "spa-typescript/src/oidc/pkce.ts"), or only the
 // part between "#region <name>" and "#endregion <name>". It throws when the file or region is
 // missing, which fails the build.
 export function exampleCode(file: string, region?: string): ExampleCode {
 	const source = sources[`../../../../examples/${file}`];
 	if (source === undefined) throw new Error(`Example file not found: examples/${file}`);
-	const code = region ? extract(source, file, region) : source.trim();
+	const code = region ? extractRegion(source, file, region) : source.trim();
 	const ext = file.split('.').pop() ?? '';
-	const lang = file.endsWith('.env.example')
-		? 'ini'
-		: (({ ts: 'ts', go: 'go', html: 'html', json: 'json', mjs: 'js' }) as Record<string, string>)[ext] ?? 'text';
+	const lang = file.endsWith('.env.example') ? 'ini' : languageByExtension[ext] ?? 'text';
 	return { code, lang };
 }
 
-function extract(text: string, file: string, name: string): string {
+function extractRegion(text: string, file: string, name: string): string {
 	const lines = text.split('\n');
-	const start = lines.findIndex((l) => new RegExp(`#region ${name}\\s*$`).test(l.trim()));
-	const end = lines.findIndex((l, i) => i > start && new RegExp(`#endregion ${name}\\s*$`).test(l.trim()));
+	const startMarker = new RegExp(`#region ${name}\\s*$`);
+	const endMarker = new RegExp(`#endregion ${name}\\s*$`);
+	const start = lines.findIndex((line) => startMarker.test(line.trim()));
+	const end = lines.findIndex((line, index) => index > start && endMarker.test(line.trim()));
 	if (start < 0 || end < 0) throw new Error(`Region "${name}" not found in examples/${file}`);
-	const body = lines.slice(start + 1, end).filter((l) => !/#(end)?region\b/.test(l));
-	const indent = Math.min(...body.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length));
-	return body.map((l) => l.slice(indent)).join('\n').trim();
+	const body = lines.slice(start + 1, end).filter((line) => !/#(end)?region\b/.test(line));
+	const indent = Math.min(...body.filter((line) => line.trim()).map((line) => line.match(/^\s*/)![0].length));
+	return body.map((line) => line.slice(indent)).join('\n').trim();
 }

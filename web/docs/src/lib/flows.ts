@@ -83,6 +83,10 @@ export const flows: Flow[] = [
 	},
 ];
 
+export function flowMarkdownUrl(flow: Flow): string {
+	return `${import.meta.env.BASE_URL.replace(/\/$/, '')}/llm/${flow.id}.md`;
+}
+
 // flowForPage returns the flow whose guide contains the page, if any.
 export function flowForPage(id: string): Flow | undefined {
 	const page = id.replace(/\/$/, '');
