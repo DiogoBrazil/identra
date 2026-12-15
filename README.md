@@ -105,19 +105,19 @@ go vet ./...
 go test -count=1 -race ./...
 ```
 
-To run the PostgreSQL 19 RLS integration suite locally against the `compose.yml` database:
+Run the PostgreSQL 19 integration suite with Docker available, even while the development stack is running.
 
 ```bash
-IDENTRA_TEST_MIGRATOR_DATABASE_URL="postgres://identra_migrator:identra_migrator_dev_password@127.0.0.1:5435/identra?sslmode=disable" \
-IDENTRA_TEST_DATABASE_URL="postgres://identra_app:identra_app_dev_password@127.0.0.1:5435/identra?sslmode=disable" \
-go test -race -v ./tests/integration/...
+make test-integration
 ```
+
+Each run starts its own PostgreSQL container on a random loopback port. The suite applies migrations with the migrator role and tests with the application role. Offline key rotation runs in a separate database in the same container. The runner removes the container and its anonymous volume on exit, including test failure.
 
 `make test`, `make test-e2e` and `make test-integration` run the same suites through `scripts/go-test.sh`: it prints each package result, the output of failed packages only, and a colored count of passed, failed and skipped tests and subtests at the end. It exits with the `go test` status.
 
 `TestPostgreSQL19ConcurrencyAbovePoolCapacity` runs 16 concurrent requests on a 2-connection pool, covering every client-authenticated and signed path. `IDENTRA_CAPACITY=1` enables `TestPostgreSQL19Capacity`, a sustained-load measurement (see [docs/OPERATIONS.md §10](docs/OPERATIONS.md#connection-pool-and-request-deadline)).
 
-`TestPostgreSQL19SingleAdministratorBootstrap` needs a disposable database with no administrator. Against a database where `serve` already created one, add `-skip TestPostgreSQL19SingleAdministratorBootstrap`. The suite creates throwaway realms and leaves them in the database.
+For an externally provisioned test database, set both `TEST_APP_DSN` and `TEST_MIGRATOR_DSN` when invoking Make. This bypasses Docker setup and cleanup. Use a disposable database with no administrators or running workers. The suite consumes queued mail and creates test realms. In this mode the rotation test requires a second isolated database as described in [Operations §5](docs/OPERATIONS.md#5-master-key-rotation-rotate-master-key).
 
 ## License
 
