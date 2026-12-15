@@ -75,15 +75,18 @@ When rotating the instance `MASTER_KEY` (32+ bytes encoded in base64 or hex):
    ```bash
    openssl rand -base64 32 > /run/secrets/new_master_key
    ```
-2. Stop or quiesce write traffic if doing an offline cutover, take a PostgreSQL snapshot, and run:
+2. Stop all Identra instances, background workers and other database writers. Keep the old key available in secure storage. Take a consistent PostgreSQL snapshot and run the following command with the application role. The default timeout is 30 minutes. Use `--timeout 1h` for a longer maintenance window.
    ```bash
    DATABASE_URL_FILE=/run/secrets/identra_app_dsn \
    identra rotate-master-key \
      --old-key-file /run/secrets/current_master_key \
      --new-key-file /run/secrets/new_master_key
    ```
-3. Atomically re-encrypts `signing_keys`, `user_credentials` (`type='totp'`), and `administrators.totp_secret_enc` inside a transaction.
-4. Update `MASTER_KEY_FILE` to point to the new key and restart `identra serve`.
+3. Wait for success. An advisory lock serializes rotations. One transaction covers all realms, active and pending TOTP secrets for users and administrators, signing keys, encrypted outbox recipients and payloads, and rebuilt sensitive unique and login indexes. The lock does not stop other writers.
+4. After commit, switch `MASTER_KEY_FILE` on every replica before restarting `identra serve`. Expect in-flight MFA challenges and opaque token references derived from the previous key to require reauthentication. Public signing keys and existing user profile versions are unchanged.
+5. Verify readiness, compare JWKS, test a sensitive identifier login and MFA, and check queued mail delivery before reopening traffic. If the transaction rolled back, keep the old key and correct the cause before retrying. If the commit outcome is uncertain, keep services stopped and restore the snapshot with its matching key before retrying. Never switch just the key after a committed rotation.
+
+For regression tests use a separate disposable PostgreSQL database with `IDENTRA_ROTATION_DATABASE_URL` and `IDENTRA_ROTATION_MIGRATOR_DATABASE_URL`. The integration test changes every realm in that database.
 
 ## 6. Outbound E-mail (Verification and Password Reset)
 
@@ -97,7 +100,7 @@ E-mail verification links and self-service password reset are delivered by e-mai
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | — | `SMTP_PASSWORD_FILE` reads the password from a mounted secret. |
 | `SMTP_FROM` | — | Required when `SMTP_HOST` is set, e.g. `Identra <no-reply@example.com>`. |
 
-Messages are queued in the encrypted `notification_outbox` and delivered by an in-process worker every 5 seconds. Each job is leased for 2 minutes (several replicas can run safely) and retried with backoff. Administrators then enable recovery per realm in the Admin Console (realm settings → *Recuperação de senha*), choosing the e-mail attribute. Reset links point at `PUBLIC_BASE_URL`, are single use and expire after 15 minutes.
+Messages are queued in the encrypted `notification_outbox` and delivered by an in-process worker every 5 seconds. Stop old workers before applying migration `00018` or reverting it. Each cycle handles up to 25 jobs. Workers claim one job at a time with a two-minute lease and a unique token, then send outside the transaction with a 30-second timeout. Only the current lease holder can record success or schedule a retry. Monitor worker errors and overdue jobs. SMTP provides no atomic acknowledgment with PostgreSQL, so a crash after acceptance and before persistence can cause a repeat delivery. Administrators then enable recovery per realm in the Admin Console (realm settings → *Recuperação de senha*), choosing the e-mail attribute. Reset links point at `PUBLIC_BASE_URL`, are single use and expire after 15 minutes.
 
 ### E-mail verification
 

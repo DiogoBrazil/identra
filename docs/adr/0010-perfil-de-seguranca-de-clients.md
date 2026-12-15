@@ -173,3 +173,7 @@ Continuam válidas as regras do ADR-0009:
   - o relógio dos clients precisa estar a menos de 5 s do servidor.
 - **Implantação:** proxies precisam preservar método, autoridade, caminho, query, corpo e os
   cabeçalhos assinados, e não podem reenviar requisições (ADR-0011).
+
+## Atualização de 15/12/2026
+
+O campo `default_scopes` sugere os escopos dos exemplos de integração. A criação e a edição validam o conjunto efetivo permitido, incluindo `openid`. A autorização considera somente os escopos pedidos e permitidos. A emissão de código ocorre uma única vez por autorização, inclusive com callbacks concorrentes.

@@ -16,5 +16,9 @@ Cada realm precisa de chaves assimétricas isoladas para assinar tokens OIDC, al
 4. **Rotação da Master Key:** Subcomando CLI `identra rotate-master-key --old-key-file=... --new-key-file=...` re-criptografa `signing_keys.private_key_enc`, `administrators.totp_secret_enc` e `user_credentials` (`type='totp'`) de forma transacional.
 
 ## Consequências
-- **Positivas:** Comprometimento isolado do banco de dados não expõe chaves privadas nem segredos MFA; rotações ocorrem sem downtime.
+- **Positivas:** Comprometimento isolado do banco de dados não expõe chaves privadas nem segredos MFA; a rotação de chaves de assinatura por realm permite coexistência temporária.
 - **Negativas:** Backup do PostgreSQL deve sempre ser acompanhado de backup seguro e separado da Master Key.
+
+## Atualização de 15/12/2026
+
+A troca da chave mestra é offline. A mesma transação abrange todos os realms, TOTP ativo e pendente, destinatários e conteúdo do outbox e reconstrução dos índices HMAC sensíveis. A aplicação e os workers permanecem parados durante a troca. Consulte o [procedimento operacional](../OPERATIONS.md).

@@ -15,3 +15,7 @@ Cada realm do Identra deve permitir perfis de usuários completamente diferentes
 ## Consequências
 - **Positivas:** Evolução dinâmica por realm sem alterações de DDL, atomicidade garantida pelo PostgreSQL sob concorrência, zero sobrescrita de claims OIDC reservadas ou campos de segurança.
 - **Negativas:** Buscas indexadas por unicidade dependem de consistência transacional entre `users.attributes` e `user_unique_attributes` (garantida pelo repositório).
+
+## Atualização de 15/12/2026
+
+Remover um atributo preenchido exige limpeza explícita dos perfis. A publicação retorna HTTP 409 com os nomes em `blocking_attributes` e preserva a versão publicada. Listagens administrativas e respostas de gerenciamento mascaram atributos sensíveis e falham se não puderem aplicar essa política. Administradores autorizados veem os valores originais no detalhe e nas respostas de criação e atualização.
