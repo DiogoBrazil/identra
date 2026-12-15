@@ -61,10 +61,11 @@ Location: https://app.example.com/callback?error=invalid_request&error_descripti
 `prompt=none` é avaliado depois do redirecionamento interno para a etapa de login; o erro chega ao
 `redirect_uri` da mesma forma.
 
-:::note[Escopos padrão]
-Nos testes, um escopo padrão do OpenID Connect fora dos **Escopos permitidos** da aplicação (por
-exemplo `phone`) continuou no pedido e apareceu na tela de consentimento. Esse comportamento está
-registrado para avaliação. Peça apenas os escopos de que precisa.
+:::note[Escopos fora dos permitidos]
+Escopos que não estão nos **Escopos permitidos** da aplicação são descartados em silêncio, sem
+`invalid_scope`, inclusive os padrão do OpenID Connect (`profile`, `email`, `phone`, `address`).
+`openid` é sempre mantido. `offline_access` também é descartado quando a aplicação não permite
+refresh token. Escopos descartados não aparecem na tela de consentimento nem no token.
 :::
 
 Se o `client_id` ou o `redirect_uri` forem inválidos (incluindo URI `http://`), o Identra **não**

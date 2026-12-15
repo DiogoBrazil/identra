@@ -18,13 +18,13 @@ Resposta real (escopos `openid profile email`, declarações padrão mapeadas pa
   "sub": "01a276ce-f599-7596-b699-da2f0ef0b8bd",
   "name": "Bruno Lima",
   "email": "bruno@example.com",
-  "email_verified": false
+  "email_verified": true
 }
 ```
 
-`email_verified` voltou `false` nesse teste, embora o usuário tivesse confirmado o e-mail pelo
-link de cadastro. O caso está registrado para avaliação; não use esse campo para decidir acesso.
-No Identra, só usuários com e-mail verificado conseguem entrar.
+`email_verified` diz se o usuário confirmou o e-mail escolhido em
+**Atributo de e-mail** do domínio. Só aparece junto com `email`, e é `false` quando a declaração `email`
+vem de outro atributo.
 
 O conteúdo depende dos escopos concedidos, do mapeamento de **Declarações padrão do token** do
 domínio e das declarações personalizadas da aplicação com destino userinfo. Atributos sensíveis

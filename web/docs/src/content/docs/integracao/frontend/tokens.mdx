@@ -111,15 +111,13 @@ ID token, ative **Incluir declarações padrão no ID token** na aplicação.
   "sub": "01a276ce-f599-7596-b699-da2f0ef0b8bd",
   "name": "Bruno Lima",
   "email": "bruno@example.com",
-  "email_verified": false
+  "email_verified": true
 }
 ```
 
-<Aside type="caution">
-Nos testes, `email_verified` voltou `false` para um usuário que tinha confirmado o e-mail pelo
-link. O comportamento está registrado para avaliação; até lá, não baseie decisões nessa
-declaração.
-</Aside>
+`email_verified` diz se o usuário confirmou o e-mail escolhido em
+**Atributo de e-mail** do domínio. Só aparece junto com `email`, e é `false` quando a declaração `email`
+vem de outro atributo.
 
 ## Onde guardar os tokens
 
