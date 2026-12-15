@@ -21,6 +21,12 @@ const Prefix = "/docs"
 // hashesFile lists the SHA-256 of the inline scripts of the build (scripts/csp-hashes.mjs).
 const hashesFile = "_csp/script-hashes.txt"
 
+// textTypes fixes the Content-Type of text files whose extension is not in every MIME table.
+var textTypes = map[string]string{
+	".md":  "text/markdown; charset=utf-8",
+	".txt": "text/plain; charset=utf-8",
+}
+
 var cspHashPattern = regexp.MustCompile(`^sha256-[A-Za-z0-9+/]{43}=$`)
 
 // Handler returns the handler for /docs and /docs/..., serving the embedded static build.
@@ -90,6 +96,11 @@ func NewHandlerFromFS(fsys fs.FS) http.Handler {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			} else {
 				w.Header().Set("Cache-Control", "public, max-age=3600")
+			}
+			// Markdown bundles for agents (/docs/llm/*.md) and llms.txt: the MIME table of the
+			// host may not know .md, so the type does not depend on it.
+			if ct, ok := textTypes[path.Ext(rel)]; ok {
+				w.Header().Set("Content-Type", ct)
 			}
 			http.ServeFileFS(w, r, fsys, rel)
 		default:

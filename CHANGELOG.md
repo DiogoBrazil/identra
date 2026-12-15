@@ -27,6 +27,7 @@ All notable changes to this project will be documented in this file.
   - Logos are kept in `realm_logos` under row-level security.
 
 ### Added
+- Developer portal "Copiar para LLM": each integration flow (SPA, resource server, service account) is built into one Markdown file at `/docs/llm/<flow>.md`, with the example code, Mermaid diagrams, the shared reference and, for service accounts, the management OpenAPI spec. A button on the flow pages copies it; `/docs/llms.txt` lists the files.
 - Public developer portal at `/docs/` (ADR-0013), in PT-BR, embedded in the binary and served on both hosts with its own CSP (script hashes, no `unsafe-inline` scripts):
   - quickstart with screenshots of a local Identra;
   - frontend, resource-server and service-account guides;

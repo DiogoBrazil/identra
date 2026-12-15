@@ -23,6 +23,7 @@ export default defineConfig({
 				'@fontsource/ibm-plex-mono/latin-500.css',
 				'./src/styles/identra.css',
 			],
+			components: { PageTitle: './src/components/PageTitle.astro' },
 			tableOfContents: { minHeadingLevel: 2, maxHeadingLevel: 3 },
 			expressiveCode: {
 				themes: ['github-light', 'github-dark'],

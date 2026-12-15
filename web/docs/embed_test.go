@@ -21,6 +21,8 @@ func testFS() fstest.MapFS {
 		"_astro/app.abc123.js":   {Data: []byte("console.log(1)")},
 		"pagefind/pagefind.js":   {Data: []byte("//")},
 		"favicon.png":            {Data: []byte("png")},
+		"llm/frontend-spa.md":    {Data: []byte("# Identra: Frontend (SPA)")},
+		"llms.txt":               {Data: []byte("# Identra")},
 		"_csp/script-hashes.txt": {Data: []byte("sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\nnot-a-hash 'unsafe-inline'\n")},
 	}
 }
@@ -49,6 +51,8 @@ func TestDocsHandlerRoutes(t *testing.T) {
 		{"/docs/_astro/app.abc123.js", http.StatusOK, "", "console.log", "public, max-age=31536000, immutable"},
 		{"/docs/pagefind/pagefind.js", http.StatusOK, "", "//", "public, max-age=31536000, immutable"},
 		{"/docs/favicon.png", http.StatusOK, "", "png", "public, max-age=3600"},
+		{"/docs/llm/frontend-spa.md", http.StatusOK, "", "# Identra: Frontend", "public, max-age=3600"},
+		{"/docs/llms.txt", http.StatusOK, "", "# Identra", "public, max-age=3600"},
 		{"/docs/nao-existe/", http.StatusNotFound, "", "nao encontrada", "no-cache"},
 		{"/docs/semindex/", http.StatusNotFound, "", "nao encontrada", ""},
 		{"/docs/favicon.png/", http.StatusNotFound, "", "nao encontrada", ""},
@@ -154,5 +158,18 @@ func TestEmbeddedBuildInlineScriptsAreHashed(t *testing.T) {
 	}
 	if pages == 0 {
 		t.Fatal("no HTML pages in the build")
+	}
+}
+
+func TestDocsHandlerTextTypes(t *testing.T) {
+	h := NewHandlerFromFS(testFS())
+	for target, want := range map[string]string{
+		"/docs/llm/frontend-spa.md": "text/markdown; charset=utf-8",
+		"/docs/llms.txt":            "text/plain; charset=utf-8",
+	} {
+		rec := serve(t, h, http.MethodGet, target)
+		if got := rec.Header().Get("Content-Type"); got != want {
+			t.Fatalf("GET %s: Content-Type %q, want %q", target, got, want)
+		}
 	}
 }
