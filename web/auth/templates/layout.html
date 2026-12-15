@@ -2,7 +2,7 @@
 <html lang="{{.Msg.Lang}}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
   <title>{{.PageTitle}} — {{.RealmName}}</title>
   <link rel="icon" type="image/png" href="/realms/{{.RealmSlug}}/static/logo-mark.png">
@@ -14,6 +14,7 @@
 <body>
   {{if .IsAccountPortal}}
   <div class="portal-shell">
+    <a class="skip-link visually-hidden" href="#portal-main-heading">{{.Msg.SkipToContent}}</a>
     <header class="portal-topbar">
       <div class="portal-topbar-inner">
         <a class="brand-identity brand-link" href="/realms/{{.RealmSlug}}/account">
@@ -33,13 +34,13 @@
         </a>
 
         <div class="portal-topbar-actions">
-          <div class="lang-switch" aria-label="Language">
-            <a class="lang-link {{if eq .Msg.Lang "pt-BR"}}is-active{{end}}" href="?tab={{.ActiveTab}}&lang=pt-BR">PT</a>
-            <a class="lang-link {{if eq .Msg.Lang "en"}}is-active{{end}}" href="?tab={{.ActiveTab}}&lang=en">EN</a>
+          <div class="lang-switch" role="group" aria-label="Language">
+            <a class="lang-link {{if eq .Msg.Lang "pt-BR"}}is-active{{end}}" href="?tab={{.ActiveTab}}&lang=pt-BR" lang="pt-BR" {{if eq .Msg.Lang "pt-BR"}}aria-current="true"{{end}}>PT</a>
+            <a class="lang-link {{if eq .Msg.Lang "en"}}is-active{{end}}" href="?tab={{.ActiveTab}}&lang=en" lang="en" {{if eq .Msg.Lang "en"}}aria-current="true"{{end}}>EN</a>
           </div>
           <form method="post" action="/realms/{{.RealmSlug}}/account/logout">
             <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-            <button class="btn btn-secondary btn-small" type="submit">
+            <button class="btn btn-secondary btn-small portal-logout-btn" type="submit" aria-label="{{.Msg.LogoutAriaLabel}}">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
                 <path d="m16 17 5-5-5-5"/>

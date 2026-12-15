@@ -189,6 +189,15 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(adminentity.SessionTTL.Seconds()),
 	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessioncookie.AdminCSRFCookieName,
+		Value:    res.RawCSRFToken,
+		Path:     "/admin",
+		HttpOnly: false,
+		Secure:   h.cookieSecure,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(adminentity.SessionTTL.Seconds()),
+	})
 
 	httpapi.WriteJSON(w, http.StatusOK, map[string]any{
 		"actor":      res.Actor,
@@ -203,6 +212,15 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request, actor adm
 		Value:    "",
 		Path:     "/api/v1/admin",
 		HttpOnly: true,
+		Secure:   h.cookieSecure,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessioncookie.AdminCSRFCookieName,
+		Value:    "",
+		Path:     "/admin",
+		HttpOnly: false,
 		Secure:   h.cookieSecure,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1,

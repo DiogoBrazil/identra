@@ -129,6 +129,47 @@ type Messages struct {
 	ActiveSessionSingular      string
 	AccountActiveBadge         string
 	PasswordSecurityNote       string
+	SkipToContent              string
+	LogoutAriaLabel            string
+	EmailVerifiedBadge         string
+	MemberSinceLabel           string
+	ProfileSubtitle            string
+	SecuritySubtitle           string
+	MFASubtitleAccount         string
+	SessionsSubtitle           string
+	EditableProfileHeading     string
+	ManagedProfileHeading      string
+	ManagedProfileNote         string
+	NoEditableFieldsNote       string
+	NoProfileFieldsNote        string
+	EmptyFieldValue            string
+	BooleanYes                 string
+	BooleanNo                  string
+	PasswordGuidelinesHeading  string
+	PasswordRuleLength         string
+	PasswordRuleChars          string
+	PasswordRuleSessions       string
+	PasswordRuleMFAHint        string
+	PasswordRuleMFALink        string
+	MFAMethodLabel             string
+	MFAMethodValue             string
+	MFAStep1Title              string
+	MFAStep2Title              string
+	MFAChangeDeviceTitle       string
+	MFADisableTitle            string
+	MFADisableWarning          string
+	MFABenefitApps             string
+	MFABenefitCodes            string
+	MFABenefitSessions         string
+	MFAStatusBadgeShortOn      string
+	MFAStatusBadgeShortOff     string
+	SessionsSummaryCountLabel  string
+	SessionsSummaryAuthLabel   string
+	SessionLabelCurrent        string
+	SessionLabelOther          string
+	DangerZoneHeading          string
+	RevokeAllConfirmButton     string
+	RevokeSessionSRPrefix      string
 }
 
 var translations = map[string]Messages{
@@ -163,7 +204,8 @@ var translations = map[string]Messages{
 		SessionsHeading:            "Sessões ativas",
 		CurrentSession:             "sessão atual",
 		RevokeSessionButton:        "Encerrar",
-		LogoutButton:               "Sair desta sessão",
+		LogoutButton:               "Sair",
+		LogoutAriaLabel:            "Sair desta sessão",
 		LogoutConfirmTitle:         "Sair da conta?",
 		LogoutConfirmBody:          "Uma aplicação pediu para encerrar sua sessão. Ao confirmar, você sai desta sessão de login único e das aplicações conectadas a ela.",
 		LogoutConfirmButton:        "Sair",
@@ -255,6 +297,46 @@ var translations = map[string]Messages{
 		ActiveSessionSingular:      "sessão ativa",
 		AccountActiveBadge:         "Conta ativa",
 		PasswordSecurityNote:       "Ao atualizar sua senha, todas as outras sessões ativas serão desconectadas por segurança.",
+		SkipToContent:              "Pular para o conteúdo principal",
+		EmailVerifiedBadge:         "E-mail verificado",
+		MemberSinceLabel:           "Conta criada em",
+		ProfileSubtitle:            "Atualize suas informações pessoais exibidas nas aplicações conectadas.",
+		SecuritySubtitle:           "Mantenha sua senha forte e atualizada para proteger o acesso à conta.",
+		MFASubtitleAccount:         "Adicione uma segunda camada de proteção usando um aplicativo autenticador.",
+		SessionsSubtitle:           "Revise onde sua conta está conectada e encerre acessos que não reconhece.",
+		EditableProfileHeading:     "Informações editáveis",
+		ManagedProfileHeading:      "Dados gerenciados pela organização",
+		ManagedProfileNote:         "Estes dados são mantidos pelo administrador do domínio e não podem ser alterados por aqui.",
+		NoEditableFieldsNote:       "Todos os campos do seu perfil são gerenciados pelo administrador deste domínio.",
+		NoProfileFieldsNote:        "Nenhum atributo de perfil está visível para esta conta.",
+		EmptyFieldValue:            "Não informado",
+		BooleanYes:                 "Sim",
+		BooleanNo:                  "Não",
+		PasswordGuidelinesHeading:  "Requisitos e impacto",
+		PasswordRuleLength:         "Mínimo de",
+		PasswordRuleChars:          "caracteres",
+		PasswordRuleSessions:       "Outras sessões ativas serão encerradas imediatamente após a alteração.",
+		PasswordRuleMFAHint:        "Aumente a proteção ativando a verificação em duas etapas (2FA).",
+		PasswordRuleMFALink:        "Configurar 2FA",
+		MFAMethodLabel:             "Método ativo",
+		MFAMethodValue:             "Aplicativo autenticador (TOTP)",
+		MFAStep1Title:              "1. Escaneie o QR Code ou insira a chave",
+		MFAStep2Title:              "2. Confirme o código gerado",
+		MFAChangeDeviceTitle:       "Trocar dispositivo autenticador",
+		MFADisableTitle:            "Desativar verificação em duas etapas",
+		MFADisableWarning:          "Remover o 2FA reduz a proteção da sua conta. Informe sua senha atual e um código válido para confirmar.",
+		MFABenefitApps:             "Compatível com Google Authenticator, 1Password, Authy e outros apps TOTP.",
+		MFABenefitCodes:            "Inclui 10 códigos de recuperação de uso único para emergências.",
+		MFABenefitSessions:         "Ativar ou trocar o dispositivo encerra outras sessões automaticamente.",
+		MFAStatusBadgeShortOn:      "Ativo",
+		MFAStatusBadgeShortOff:     "Inativo",
+		SessionsSummaryCountLabel:  "Sessões ativas",
+		SessionsSummaryAuthLabel:   "Sessão atual autenticada com",
+		SessionLabelCurrent:        "Esta sessão",
+		SessionLabelOther:          "Sessão",
+		DangerZoneHeading:          "Zona de perigo",
+		RevokeAllConfirmButton:     "Confirmar e encerrar todas",
+		RevokeSessionSRPrefix:      "sessão",
 	},
 	"en": {
 		AuthRequestFailed:          "Unable to complete authorization request",
@@ -288,6 +370,7 @@ var translations = map[string]Messages{
 		CurrentSession:             "current session",
 		RevokeSessionButton:        "Revoke",
 		LogoutButton:               "Sign out",
+		LogoutAriaLabel:            "Sign out of this session",
 		LogoutConfirmTitle:         "Sign out?",
 		LogoutConfirmBody:          "An application asked to end your session. If you confirm, you are signed out of this single sign-on session and the applications connected to it.",
 		LogoutConfirmButton:        "Sign out",
@@ -379,6 +462,46 @@ var translations = map[string]Messages{
 		ActiveSessionSingular:      "active session",
 		AccountActiveBadge:         "Active account",
 		PasswordSecurityNote:       "Updating your password automatically signs out all other active sessions for security.",
+		SkipToContent:              "Skip to main content",
+		EmailVerifiedBadge:         "Verified e-mail",
+		MemberSinceLabel:           "Member since",
+		ProfileSubtitle:            "Update your personal information shared with connected applications.",
+		SecuritySubtitle:           "Keep your password strong and up to date to protect your account.",
+		MFASubtitleAccount:         "Add a second layer of protection using an authenticator app.",
+		SessionsSubtitle:           "Review where your account is signed in and revoke access you do not recognize.",
+		EditableProfileHeading:     "Editable details",
+		ManagedProfileHeading:      "Organization-managed details",
+		ManagedProfileNote:         "These details are maintained by your realm administrator and cannot be changed here.",
+		NoEditableFieldsNote:       "All profile fields are managed by your realm administrator.",
+		NoProfileFieldsNote:        "No profile attributes are visible for this account.",
+		EmptyFieldValue:            "Not set",
+		BooleanYes:                 "Yes",
+		BooleanNo:                  "No",
+		PasswordGuidelinesHeading:  "Requirements & impact",
+		PasswordRuleLength:         "At least",
+		PasswordRuleChars:          "characters",
+		PasswordRuleSessions:       "Other active sessions will be signed out immediately after the change.",
+		PasswordRuleMFAHint:        "Strengthen protection by enabling two-factor authentication (2FA).",
+		PasswordRuleMFALink:        "Set up 2FA",
+		MFAMethodLabel:             "Active method",
+		MFAMethodValue:             "Authenticator app (TOTP)",
+		MFAStep1Title:              "1. Scan the QR code or enter the key",
+		MFAStep2Title:              "2. Confirm the generated code",
+		MFAChangeDeviceTitle:       "Change authenticator device",
+		MFADisableTitle:            "Disable two-factor authentication",
+		MFADisableWarning:          "Removing 2FA lowers your account protection. Enter your current password and a valid code to confirm.",
+		MFABenefitApps:             "Works with Google Authenticator, 1Password, Authy, and other TOTP apps.",
+		MFABenefitCodes:            "Includes 10 single-use recovery codes for emergencies.",
+		MFABenefitSessions:         "Enabling or rotating a device automatically signs out other sessions.",
+		MFAStatusBadgeShortOn:      "On",
+		MFAStatusBadgeShortOff:     "Off",
+		SessionsSummaryCountLabel:  "Active sessions",
+		SessionsSummaryAuthLabel:   "Current session signed in with",
+		SessionLabelCurrent:        "Current session",
+		SessionLabelOther:          "Session",
+		DangerZoneHeading:          "Danger zone",
+		RevokeAllConfirmButton:     "Confirm and sign out all",
+		RevokeSessionSRPrefix:      "session",
 	},
 }
 

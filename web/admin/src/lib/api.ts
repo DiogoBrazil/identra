@@ -21,6 +21,7 @@ import type {
 } from './types';
 
 const CSRF_STORAGE_KEY = 'identra_csrf_token';
+const CSRF_COOKIE_NAME = 'identra_admin_csrf';
 const BASE = '/api/v1/admin';
 const MUTATING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
@@ -35,8 +36,22 @@ export class ApiError extends Error {
   }
 }
 
+function readCookie(name: string): string {
+  if (typeof document === 'undefined' || !document.cookie) {
+    return '';
+  }
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return '';
+}
+
 export function getStoredCSRFToken(): string {
-  return sessionStorage.getItem(CSRF_STORAGE_KEY) ?? '';
+  return readCookie(CSRF_COOKIE_NAME) || sessionStorage.getItem(CSRF_STORAGE_KEY) || '';
 }
 
 export function clearStoredCSRFToken(): void {
@@ -113,8 +128,13 @@ export async function login(email: string, password: string, totp_code?: string)
 export async function logout(): Promise<void> {
   try {
     await request<void>('/auth/logout', { method: 'POST' });
-  } finally {
     clearStoredCSRFToken();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      clearStoredCSRFToken();
+      return;
+    }
+    throw err;
   }
 }
 

@@ -685,7 +685,24 @@ func sanitizeAccountTab(raw string) string {
 	}
 }
 
+func accountTabTitle(tab string, msg authweb.Messages) string {
+	switch tab {
+	case "security":
+		return msg.TabSecurity + " — " + msg.AccountTitle
+	case "mfa":
+		return msg.TabMFA + " — " + msg.AccountTitle
+	case "sessions":
+		return msg.TabSessions + " — " + msg.AccountTitle
+	default:
+		return msg.TabProfile + " — " + msg.AccountTitle
+	}
+}
+
 func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, sess authentity.Session, user identityentity.User, tab, errMsg, successMsg string, freshCodes []string) {
+	h.renderAccountWithTabState(w, r, rl, sess, user, tab, errMsg, successMsg, freshCodes, "")
+}
+
+func (h *Handler) renderAccountWithTabState(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, sess authentity.Session, user identityentity.User, tab, errMsg, successMsg string, freshCodes []string, openMFAAction string) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	sv, _ := h.identitySvc.GetPublishedSchema(r.Context(), rl.ID)
 	sessions, _ := h.authSvc.ListUserSessions(r.Context(), rl.ID, user.ID)
@@ -696,12 +713,46 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 		csrfToken = csrfCookie.Value
 	}
 
-	data := h.basePageData(rl, msg, msg.AccountTitle, true, csrfToken)
+	activeTab := sanitizeAccountTab(tab)
+	data := h.basePageData(rl, msg, accountTabTitle(activeTab, msg), true, csrfToken)
 	data.IsAccountPortal = true
-	data.ActiveTab = sanitizeAccountTab(tab)
+	data.ActiveTab = activeTab
 	data.UserVersion = user.Version
 	data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
-	data.Fields = buildSchemaFields(sv.Definition, user.Attributes, false)
+	data.EmailVerified = authentity.EmailVerificationRequired(rl) && user.EmailVerified()
+	data.OpenMFAAction = openMFAAction
+
+	timeFmt := "2006-01-02 15:04 UTC"
+	dateFmt := "2006-01-02"
+	if msg.Lang == "pt-BR" {
+		timeFmt = "02/01/2006 15:04 UTC"
+		dateFmt = "02/01/2006"
+	}
+	if !user.CreatedAt.IsZero() {
+		data.MemberSince = user.CreatedAt.UTC().Format(dateFmt)
+	}
+
+	allFields := buildSchemaFields(sv.Definition, user.Attributes, false)
+	for i := range allFields {
+		if data.EmailVerified && rl.Settings.RecoveryEmailAttribute != "" && allFields[i].Name == rl.Settings.RecoveryEmailAttribute {
+			allFields[i].EmailVerified = true
+		}
+		if allFields[i].InputType == "checkbox" {
+			if allFields[i].BoolValue {
+				allFields[i].DisplayValue = msg.BooleanYes
+			} else {
+				allFields[i].DisplayValue = msg.BooleanNo
+			}
+		} else {
+			allFields[i].DisplayValue = allFields[i].Value
+		}
+		if allFields[i].Editable {
+			data.EditableFields = append(data.EditableFields, allFields[i])
+		} else {
+			data.ReadOnlyFields = append(data.ReadOnlyFields, allFields[i])
+		}
+	}
+	data.Fields = allFields
 	data.DisplayName, data.PrimaryIdentifier, data.AvatarInitials = deriveAccountIdentity(sv.Definition, user)
 	data.MFAPolicyRequired = rl.Settings.MFARequired()
 	data.FreshRecoveryCodes = freshCodes
@@ -714,6 +765,7 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 			data.MFAEnabled = st.Enabled
 			data.MFAPending = st.Pending
 			data.MFARecoveryRemaining = st.RemainingRecoveryCodes
+			data.MFARecoveryLow = st.Enabled && st.RemainingRecoveryCodes <= 2
 			if st.Pending {
 				if enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, user.ID, accountNameFrom(sv.Definition, user)); err == nil {
 					data.MFAManualSecret = enroll.Secret
@@ -723,19 +775,41 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 
-	for _, s := range sessions {
+	data.CurrentSessionAMR = msg.SessionMethodPassword
+	if slices.Contains(sess.AMR, "otp") {
+		data.CurrentSessionAMR = msg.SessionMethodMFA
+	}
+
+	orderedSessions := slices.Clone(sessions)
+	slices.SortStableFunc(orderedSessions, func(a, b authentity.Session) int {
+		aCur := a.ID == sess.ID
+		bCur := b.ID == sess.ID
+		if aCur != bCur {
+			if aCur {
+				return -1
+			}
+			return 1
+		}
+		return b.AuthTime.Compare(a.AuthTime)
+	})
+
+	for _, s := range orderedSessions {
 		amrLabel := msg.SessionMethodPassword
 		if slices.Contains(s.AMR, "otp") {
 			amrLabel = msg.SessionMethodMFA
 		}
+		isCurrent := s.ID == sess.ID
+		if isCurrent {
+			data.CurrentSessionAMR = amrLabel
+		}
 		data.Sessions = append(data.Sessions, sessionView{
 			ID:            s.ID.String(),
 			IDShort:       s.ID.String()[:8],
-			AuthTime:      s.AuthTime.UTC().Format("2006-01-02 15:04 UTC"),
-			ExpiresAt:     s.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
-			IdleExpiresAt: s.IdleExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+			AuthTime:      s.AuthTime.UTC().Format(timeFmt),
+			ExpiresAt:     s.ExpiresAt.UTC().Format(timeFmt),
+			IdleExpiresAt: s.IdleExpiresAt.UTC().Format(timeFmt),
 			AMRLabel:      amrLabel,
-			Current:       s.ID == sess.ID,
+			Current:       isCurrent,
 		})
 	}
 	data.SessionCount = len(data.Sessions)
@@ -836,6 +910,9 @@ type pageData struct {
 	DisplayName              string
 	PrimaryIdentifier        string
 	AvatarInitials           string
+	EmailVerified            bool
+	MemberSince              string
+	CurrentSessionAMR        string
 	SessionCount             int
 	CSRFToken                string
 	AuthRequestID            string
@@ -849,6 +926,8 @@ type pageData struct {
 	PasswordMinLength        int
 	UserVersion              int
 	Fields                   []fieldView
+	EditableFields           []fieldView
+	ReadOnlyFields           []fieldView
 	Sessions                 []sessionView
 	MFAAvailable             bool
 	MFAEnabled               bool
@@ -858,6 +937,8 @@ type pageData struct {
 	MFAQRURL                 string
 	FreshRecoveryCodes       []string
 	MFARecoveryRemaining     int
+	MFARecoveryLow           bool
+	OpenMFAAction            string
 	MFAContinueURL           string
 	ConsentClientName        string
 	ConsentScopes            []string
@@ -879,16 +960,19 @@ type hiddenParam struct {
 }
 
 type fieldView struct {
-	Name         string
-	Label        string
-	Description  string
-	InputType    string
-	Required     bool
-	Editable     bool
-	Autocomplete string
-	Value        string
-	BoolValue    bool
-	Options      []string
+	Name          string
+	Label         string
+	Description   string
+	InputType     string
+	Required      bool
+	Editable      bool
+	IsIdentifier  bool
+	EmailVerified bool
+	Autocomplete  string
+	Value         string
+	DisplayValue  string
+	BoolValue     bool
+	Options       []string
 }
 
 type sessionView struct {
@@ -987,11 +1071,12 @@ func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]an
 			continue
 		}
 		fv := fieldView{
-			Name:        attr.Name,
-			Label:       attr.Label,
-			Description: attr.Description,
-			Required:    attr.Required,
-			Editable:    forRegistration || attr.EditableByUser,
+			Name:         attr.Name,
+			Label:        attr.Label,
+			Description:  attr.Description,
+			Required:     attr.Required,
+			Editable:     forRegistration || attr.EditableByUser,
+			IsIdentifier: attr.LoginIdentifier || attr.Type == identityentity.TypeEmail || attr.Type == identityentity.TypePhone,
 		}
 		switch attr.Type {
 		case identityentity.TypeEmail:

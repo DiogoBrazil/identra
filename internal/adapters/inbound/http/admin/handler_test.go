@@ -375,3 +375,75 @@ func TestAdminMFAEndpointsEnrollConfirmAndDisable(t *testing.T) {
 		t.Fatalf("disable: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAdminLoginAndLogoutCSRFCookieLifecycle(t *testing.T) {
+	ctx := context.Background()
+	_, adminUC, _, mux := setupAdminHandlerTest(t)
+	const pw = "global-admin-strong-password-1"
+	if _, err := adminUC.BootstrapGlobalAdmin(ctx, "global@example.com", pw); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	reqLogin := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/login", bytes.NewBufferString(`{"email":"global@example.com","password":"`+pw+`"}`))
+	reqLogin.Header.Set("Content-Type", "application/json")
+	recLogin := httptest.NewRecorder()
+	mux.ServeHTTP(recLogin, reqLogin)
+	if recLogin.Code != http.StatusOK {
+		t.Fatalf("login status = %d: %s", recLogin.Code, recLogin.Body.String())
+	}
+
+	var loginResp struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	if err := json.Unmarshal(recLogin.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("decode login response: %v", err)
+	}
+
+	var sessCookie, csrfCookie *http.Cookie
+	for _, c := range recLogin.Result().Cookies() {
+		switch c.Name {
+		case sessioncookie.AdminSessionCookieName:
+			sessCookie = c
+		case sessioncookie.AdminCSRFCookieName:
+			csrfCookie = c
+		}
+	}
+	if sessCookie == nil || !sessCookie.HttpOnly || sessCookie.Path != "/api/v1/admin" || sessCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("unexpected session cookie: %+v", sessCookie)
+	}
+	if csrfCookie == nil || csrfCookie.HttpOnly || csrfCookie.Path != "/admin" || csrfCookie.SameSite != http.SameSiteStrictMode || csrfCookie.Value != loginResp.CSRFToken {
+		t.Fatalf("unexpected csrf cookie: %+v", csrfCookie)
+	}
+
+	// Logout without CSRF header must be rejected
+	reqNoCSRF := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/logout", nil)
+	reqNoCSRF.AddCookie(sessCookie)
+	recNoCSRF := httptest.NewRecorder()
+	mux.ServeHTTP(recNoCSRF, reqNoCSRF)
+	if recNoCSRF.Code != http.StatusForbidden {
+		t.Fatalf("logout without CSRF = %d, want 403", recNoCSRF.Code)
+	}
+
+	// Logout using token from CSRF cookie revokes session and clears both cookies
+	reqLogout := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/logout", nil)
+	reqLogout.AddCookie(sessCookie)
+	reqLogout.Header.Set("X-CSRF-Token", csrfCookie.Value)
+	recLogout := httptest.NewRecorder()
+	mux.ServeHTTP(recLogout, reqLogout)
+	if recLogout.Code != http.StatusNoContent {
+		t.Fatalf("logout status = %d: %s", recLogout.Code, recLogout.Body.String())
+	}
+
+	var clearedSess, clearedCSRF bool
+	for _, c := range recLogout.Result().Cookies() {
+		if c.Name == sessioncookie.AdminSessionCookieName && c.MaxAge < 0 && c.Path == "/api/v1/admin" {
+			clearedSess = true
+		}
+		if c.Name == sessioncookie.AdminCSRFCookieName && c.MaxAge < 0 && c.Path == "/admin" {
+			clearedCSRF = true
+		}
+	}
+	if !clearedSess || !clearedCSRF {
+		t.Fatalf("expected both session and csrf cookies cleared on logout: sess=%v csrf=%v", clearedSess, clearedCSRF)
+	}
+}

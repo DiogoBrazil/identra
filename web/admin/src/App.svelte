@@ -75,12 +75,19 @@
 
   async function handleLogout() {
     loggingOut = true;
+    shellError = '';
     try {
       await logout();
       actor = null;
       realms = [];
       selectedRealmID = '';
       menuOpen = false;
+    } catch (err) {
+      menuOpen = false;
+      shellError =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível encerrar a sessão. Tente novamente.';
     } finally {
       loggingOut = false;
     }

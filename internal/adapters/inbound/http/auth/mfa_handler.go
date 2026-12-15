@@ -438,7 +438,11 @@ func (h *Handler) handleAccountMFAEnroll(w http.ResponseWriter, r *http.Request)
 	}
 	accountName := h.accountNameForUser(r.Context(), rl, user)
 	if err := h.authSvc.EnrollAccountTOTP(r.Context(), rl, user.ID, accountName, r.FormValue("current_password"), r.FormValue("code")); err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil)
+		openAction := ""
+		if st, stErr := h.mfaSvc.Status(r.Context(), rl.ID, user.ID); stErr == nil && st.Enabled {
+			openAction = "rotate"
+		}
+		h.renderAccountWithTabState(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil, openAction)
 		return
 	}
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=mfa", http.StatusSeeOther)
@@ -521,7 +525,7 @@ func (h *Handler) handleAccountMFADisable(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.authSvc.DisableAccountTOTP(r.Context(), rl, user.ID, r.FormValue("current_password"), r.FormValue("code")); err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil)
+		h.renderAccountWithTabState(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil, "disable")
 		return
 	}
 	h.renderAccountWithTab(w, r, rl, sess, user, "mfa", "", msg.MFADisabledSuccess, nil)
