@@ -14,6 +14,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/pquerna/otp/totp"
 )
 
@@ -250,4 +251,147 @@ func TestAccountPortalMFADisclosureReopensOnError(t *testing.T) {
 		t.Fatalf("expected disable disclosure open on error, got %d", wDisable.Code)
 	}
 	_ = inbound.CreateUserOptions{}
+}
+
+func TestAccountPortalSelfDeletionDisabledAndEnabledFlows(t *testing.T) {
+	env := newTestEnv(false)
+	fixedNow := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	env.now = func() time.Time { return fixedNow }
+
+	rl := env.realm
+	rl.Settings.SelfDeletionEnabled = false
+
+	newMux := func(realmCfg *realmentity.Realm) *http.ServeMux {
+		h, err := NewHandler(Deps{
+			Auth:         env,
+			Identity:     env,
+			Realms:       mapRealmReader{realmCfg.Slug: *realmCfg},
+			MFA:          env,
+			CookieSecure: true,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		mux := http.NewServeMux()
+		h.RegisterRoutes(mux)
+		return mux
+	}
+
+	reg := env.seedUserSession(t, rl, map[string]any{"name": "Marina Costa", "email": "marina@example.com"}, "marina-strong-password-15")
+	ssoCookie := &http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: reg.RawSessionToken}
+	csrfCookie := &http.Cookie{Name: sessioncookie.AuthCSRFCookieName, Value: reg.RawCSRFToken}
+
+	// 1. Disabled in realm: profile hides delete section and POST /account/delete returns 403
+	muxDisabled := newMux(&rl)
+	reqGetDisabled := httptest.NewRequest(http.MethodGet, "/realms/acme/account?tab=profile", nil)
+	reqGetDisabled.AddCookie(ssoCookie)
+	reqGetDisabled.AddCookie(csrfCookie)
+	wGetDisabled := httptest.NewRecorder()
+	muxDisabled.ServeHTTP(wGetDisabled, reqGetDisabled)
+	if wGetDisabled.Code != http.StatusOK || strings.Contains(wGetDisabled.Body.String(), "/account/delete") {
+		t.Fatalf("delete form must be hidden when self_deletion_enabled is false")
+	}
+
+	formVals := url.Values{
+		"_csrf":            {reg.RawCSRFToken},
+		"current_password": {"marina-strong-password-15"},
+		"confirm_delete":   {"true"},
+	}
+	reqPostDisabled := httptest.NewRequest(http.MethodPost, "/realms/acme/account/delete", strings.NewReader(formVals.Encode()))
+	reqPostDisabled.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqPostDisabled.AddCookie(ssoCookie)
+	reqPostDisabled.AddCookie(csrfCookie)
+	wPostDisabled := httptest.NewRecorder()
+	muxDisabled.ServeHTTP(wPostDisabled, reqPostDisabled)
+	if wPostDisabled.Code != http.StatusForbidden {
+		t.Fatalf("POST /account/delete when disabled = %d, want 403", wPostDisabled.Code)
+	}
+
+	// 2. Enable self-deletion + enable MFA for Marina
+	rl.Settings.SelfDeletionEnabled = true
+	muxEnabled := newMux(&rl)
+
+	ctx := context.Background()
+	enroll, err := env.EnrollTOTP(ctx, rl, reg.User.ID, "marina@example.com")
+	if err != nil {
+		t.Fatalf("EnrollTOTP: %v", err)
+	}
+	validCode, _ := totp.GenerateCode(enroll.Secret, fixedNow)
+	if _, err := env.ConfirmTOTP(ctx, rl, reg.User.ID, validCode, &reg.Session.ID); err != nil {
+		t.Fatalf("ConfirmTOTP: %v", err)
+	}
+
+	// Profile renders danger section with password + 2FA code + confirm checkbox
+	reqGetEnabled := httptest.NewRequest(http.MethodGet, "/realms/acme/account?tab=profile", nil)
+	reqGetEnabled.AddCookie(ssoCookie)
+	reqGetEnabled.AddCookie(csrfCookie)
+	wGetEnabled := httptest.NewRecorder()
+	muxEnabled.ServeHTTP(wGetEnabled, reqGetEnabled)
+	bodyEnabled := wGetEnabled.Body.String()
+	for _, want := range []string{`action="/realms/acme/account/delete"`, `id="delete_account_pw"`, `id="delete_account_code"`, `name="confirm_delete"`} {
+		if !strings.Contains(bodyEnabled, want) {
+			t.Fatalf("enabled profile missing %q", want)
+		}
+	}
+
+	postDelete := func(vals url.Values) *httptest.ResponseRecorder {
+		vals.Set("_csrf", reg.RawCSRFToken)
+		req := httptest.NewRequest(http.MethodPost, "/realms/acme/account/delete", strings.NewReader(vals.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(ssoCookie)
+		req.AddCookie(csrfCookie)
+		rec := httptest.NewRecorder()
+		muxEnabled.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Missing confirmation checkbox keeps disclosure open with alert-error
+	wNoConfirm := postDelete(url.Values{"current_password": {"marina-strong-password-15"}, "code": {validCode}})
+	if wNoConfirm.Code != http.StatusOK || !strings.Contains(wNoConfirm.Body.String(), `<details class="portal-disclosure portal-disclosure-danger" open>`) || !strings.Contains(wNoConfirm.Body.String(), "alert-error") {
+		t.Fatalf("missing confirm_delete should reopen disclosure with error, got %d", wNoConfirm.Code)
+	}
+
+	// Invalid MFA code keeps disclosure open and preserves account
+	wBadMFA := postDelete(url.Values{"current_password": {"marina-strong-password-15"}, "code": {"000000"}, "confirm_delete": {"true"}})
+	if wBadMFA.Code != http.StatusOK || !strings.Contains(wBadMFA.Body.String(), `<details class="portal-disclosure portal-disclosure-danger" open>`) {
+		t.Fatalf("invalid MFA code should reopen disclosure, got %d", wBadMFA.Code)
+	}
+
+	// Advance clock by 30s for a fresh TOTP code and delete account cleanly
+	fixedNow = fixedNow.Add(30 * time.Second)
+	freshCode, _ := totp.GenerateCode(enroll.Secret, fixedNow)
+	wOK := postDelete(url.Values{"current_password": {"marina-strong-password-15"}, "code": {freshCode}, "confirm_delete": {"true"}})
+	if wOK.Code != http.StatusSeeOther || wOK.Header().Get("Location") != "/realms/acme/login?account_deleted=1" {
+		t.Fatalf("expected 303 -> /realms/acme/login?account_deleted=1, got %d (%q)", wOK.Code, wOK.Header().Get("Location"))
+	}
+
+	// Cookies must be expired
+	var clearedSSO, clearedCSRF bool
+	for _, c := range wOK.Result().Cookies() {
+		if c.Name == sessioncookie.UserSessionCookieName && c.MaxAge < 0 {
+			clearedSSO = true
+		}
+		if c.Name == sessioncookie.AuthCSRFCookieName && c.MaxAge < 0 {
+			clearedCSRF = true
+		}
+	}
+	if !clearedSSO || !clearedCSRF {
+		t.Fatalf("expected SSO and CSRF cookies cleared after self-deletion: sso=%v csrf=%v", clearedSSO, clearedCSRF)
+	}
+
+	// Login page with ?account_deleted=1 displays confirmation banner
+	wLogin := httptest.NewRecorder()
+	muxEnabled.ServeHTTP(wLogin, httptest.NewRequest(http.MethodGet, "/realms/acme/login?account_deleted=1", nil))
+	if wLogin.Code != http.StatusOK || !strings.Contains(wLogin.Body.String(), "alert-success") || !strings.Contains(wLogin.Body.String(), "excluída permanentemente") {
+		t.Fatalf("expected account deleted confirmation banner on login page, got %d", wLogin.Code)
+	}
+
+	// Old session cookie can no longer access /account
+	reqAfter := httptest.NewRequest(http.MethodGet, "/realms/acme/account", nil)
+	reqAfter.AddCookie(ssoCookie)
+	wAfter := httptest.NewRecorder()
+	muxEnabled.ServeHTTP(wAfter, reqAfter)
+	if wAfter.Code != http.StatusSeeOther || wAfter.Header().Get("Location") != "/realms/acme/login" {
+		t.Fatalf("expected redirect to login after account deletion, got %d (%q)", wAfter.Code, wAfter.Header().Get("Location"))
+	}
 }

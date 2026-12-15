@@ -371,7 +371,7 @@ func (s *Service) validateClaimSettings(ctx context.Context, realmID uuid.UUID, 
 }
 
 func isZeroSettings(s realmentity.Settings) bool {
-	return !s.SelfRegistrationEnabled && s.MFAPolicy == "" && s.PasswordMinLength == 0 &&
+	return !s.SelfRegistrationEnabled && !s.SelfDeletionEnabled && s.MFAPolicy == "" && s.PasswordMinLength == 0 &&
 		s.SessionTTLSeconds == 0 && s.SessionIdleSeconds == 0 && s.StandardClaims == nil &&
 		!s.PasswordResetEnabled && s.RecoveryEmailAttribute == ""
 }

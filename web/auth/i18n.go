@@ -170,6 +170,14 @@ type Messages struct {
 	DangerZoneHeading          string
 	RevokeAllConfirmButton     string
 	RevokeSessionSRPrefix      string
+	DeleteAccountTitle         string
+	DeleteAccountSummary       string
+	DeleteAccountWarning       string
+	DeleteAccountConfirmLabel  string
+	DeleteAccountConfirmError  string
+	DeleteAccountButton        string
+	DeleteAccountDisabled      string
+	AccountDeletedSuccess      string
 }
 
 var translations = map[string]Messages{
@@ -337,6 +345,14 @@ var translations = map[string]Messages{
 		DangerZoneHeading:          "Zona de perigo",
 		RevokeAllConfirmButton:     "Confirmar e encerrar todas",
 		RevokeSessionSRPrefix:      "sessão",
+		DeleteAccountTitle:         "Excluir minha conta",
+		DeleteAccountSummary:       "Remove permanentemente seus dados, credenciais e sessões deste domínio.",
+		DeleteAccountWarning:       "Esta ação é irreversível. Seu perfil, credenciais, configurações de 2FA, autorizações e todas as sessões ativas serão excluídos imediatamente.",
+		DeleteAccountConfirmLabel:  "Entendo que esta ação é permanente e não pode ser desfeita.",
+		DeleteAccountConfirmError:  "Marque a caixa de confirmação para continuar com a exclusão da conta.",
+		DeleteAccountButton:        "Excluir conta permanentemente",
+		DeleteAccountDisabled:      "A exclusão de conta pelo próprio usuário está desabilitada neste domínio de identidade.",
+		AccountDeletedSuccess:      "Sua conta foi excluída permanentemente e todas as sessões foram encerradas.",
 	},
 	"en": {
 		AuthRequestFailed:          "Unable to complete authorization request",
@@ -502,6 +518,14 @@ var translations = map[string]Messages{
 		DangerZoneHeading:          "Danger zone",
 		RevokeAllConfirmButton:     "Confirm and sign out all",
 		RevokeSessionSRPrefix:      "session",
+		DeleteAccountTitle:         "Delete my account",
+		DeleteAccountSummary:       "Permanently removes your data, credentials, and sessions from this realm.",
+		DeleteAccountWarning:       "This action cannot be undone. Your profile, credentials, 2FA setup, consents, and all active sessions will be deleted immediately.",
+		DeleteAccountConfirmLabel:  "I understand this action is permanent and cannot be undone.",
+		DeleteAccountConfirmError:  "Check the confirmation box to proceed with deleting your account.",
+		DeleteAccountButton:        "Delete account permanently",
+		DeleteAccountDisabled:      "Self-service account deletion is disabled for this realm.",
+		AccountDeletedSuccess:      "Your account has been permanently deleted and all sessions have been signed out.",
 	},
 }
 

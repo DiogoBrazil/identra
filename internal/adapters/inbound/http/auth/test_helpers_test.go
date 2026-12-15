@@ -688,6 +688,37 @@ func (e *testEnv) DisableAccountTOTP(ctx context.Context, rl realmentity.Realm, 
 	return e.DisableTOTP(ctx, rl, userID)
 }
 
+func (e *testEnv) DeleteOwnAccount(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, mfaCode string) error {
+	if !rl.Settings.SelfDeletionEnabled {
+		return authentity.ErrSelfDeletionDisabled
+	}
+	if err := e.VerifyCurrentPassword(ctx, rl, sess.UserID, currentPassword); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	hasMFA := e.mfaEnabled[sess.UserID]
+	e.mu.Unlock()
+	if hasMFA {
+		if err := e.VerifySecondFactor(ctx, rl.ID, sess.UserID, mfaCode); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.users, sess.UserID)
+	delete(e.passwords, sess.UserID)
+	delete(e.mfaEnabled, sess.UserID)
+	delete(e.mfaSecrets, sess.UserID)
+	delete(e.mfaPending, sess.UserID)
+	delete(e.mfaCodes, sess.UserID)
+	for tok, s := range e.sessions {
+		if s.UserID == sess.UserID {
+			delete(e.sessions, tok)
+		}
+	}
+	return nil
+}
+
 func (e *testEnv) Status(_ context.Context, _, userID uuid.UUID) (authentity.TOTPStatus, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

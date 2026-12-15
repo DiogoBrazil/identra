@@ -123,6 +123,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/register", h.handleRegisterSubmit)
 	mux.HandleFunc("GET /realms/{slug}/account", h.handleAccountPage)
 	mux.HandleFunc("POST /realms/{slug}/account/profile", h.handleAccountProfile)
+	mux.HandleFunc("POST /realms/{slug}/account/delete", h.handleAccountDelete)
 	mux.HandleFunc("POST /realms/{slug}/account/password", h.handleAccountPassword)
 	mux.HandleFunc("POST /realms/{slug}/account/mfa/enroll", h.handleAccountMFAEnroll)
 	mux.HandleFunc("GET /realms/{slug}/account/mfa/qr", h.handleAccountMFAQR)
@@ -312,6 +313,9 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 
 	authReqID := queryAuthRequestID(r)
 	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
+	if r.URL.Query().Get("account_deleted") == "1" {
+		data.Success = msg.AccountDeletedSuccess
+	}
 	h.render(w, r, http.StatusOK, "login.html", data)
 }
 
@@ -568,6 +572,49 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	h.renderAccountWithTab(w, r, rl, sess, res.User, "profile", "", msg.SuccessSaved, nil)
 }
 
+func (h *Handler) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
+	rl, sess, user, ok := h.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if !rl.Settings.SelfDeletionEnabled {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.DeleteAccountDisabled)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		h.renderAccountWithTabState(w, r, rl, sess, user, "profile", msg.InvalidForm, "", nil, "delete")
+		return
+	}
+	if r.FormValue("confirm_delete") != "true" {
+		h.renderAccountWithTabState(w, r, rl, sess, user, "profile", msg.DeleteAccountConfirmError, "", nil, "delete")
+		return
+	}
+
+	err := h.authSvc.DeleteOwnAccount(r.Context(), rl, sess, r.FormValue("current_password"), strings.TrimSpace(r.FormValue("code")))
+	if err != nil {
+		switch {
+		case errors.Is(err, authentity.ErrSelfDeletionDisabled):
+			h.renderError(w, r, rl, msg, http.StatusForbidden, msg.DeleteAccountDisabled)
+			return
+		case errors.Is(err, authentity.ErrSessionInvalid):
+			h.clearRealmSessionCookies(w, rl.Slug)
+			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
+			return
+		default:
+			h.renderAccountWithTabState(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "delete")
+			return
+		}
+	}
+
+	h.clearRealmSessionCookies(w, rl.Slug)
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login?account_deleted=1", http.StatusSeeOther)
+}
+
 func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
 	rl, sess, user, ok := h.requireUserSession(w, r)
 	if !ok {
@@ -719,8 +766,10 @@ func (h *Handler) renderAccountWithTabState(w http.ResponseWriter, r *http.Reque
 	data.ActiveTab = activeTab
 	data.UserVersion = user.Version
 	data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
+	data.SelfDeletionEnabled = rl.Settings.SelfDeletionEnabled
 	data.EmailVerified = authentity.EmailVerificationRequired(rl) && user.EmailVerified()
 	data.OpenMFAAction = openMFAAction
+	data.OpenDeleteAccount = openMFAAction == "delete"
 
 	timeFmt := "2006-01-02 15:04 UTC"
 	dateFmt := "2006-01-02"
@@ -919,6 +968,8 @@ type pageData struct {
 	PrefillIdentifier        string
 	IdentifierPrompt         string
 	SelfRegistrationEnabled  bool
+	SelfDeletionEnabled      bool
+	OpenDeleteAccount        bool
 	PasswordResetAvailable   bool
 	PasswordResetUnavailable bool
 	ResetToken               string

@@ -66,6 +66,7 @@
   let editSubtitle = $state('');
   let editLogo = $state<LogoChange>({ kind: 'keep' });
   let editSelfReg = $state(false);
+  let editSelfDelete = $state(false);
   let editMfaPolicy = $state<'optional' | 'required'>('optional');
   let editMinPwLen = $state(15);
   let editPrimaryColor = $state('#0d5c63');
@@ -156,6 +157,7 @@
     if (editLogo.kind === 'replace') URL.revokeObjectURL(editLogo.url);
     editLogo = { kind: 'keep' };
     editSelfReg = r.settings.self_registration_enabled;
+    editSelfDelete = Boolean(r.settings.self_deletion_enabled);
     editMfaPolicy = r.settings.mfa_policy || 'optional';
     editMinPwLen = r.settings.password_min_length || 15;
     editPrimaryColor = r.theme?.primary_color || '#0d5c63';
@@ -222,6 +224,7 @@
         display_name: newDisplayName.trim(),
         settings: {
           self_registration_enabled: false,
+          self_deletion_enabled: false,
           mfa_policy: newMfaPolicy,
           password_min_length: newMinPwLen,
           session_ttl_seconds: 86400,
@@ -256,6 +259,7 @@
         settings: {
           ...editing.settings,
           self_registration_enabled: editSelfReg,
+          self_deletion_enabled: editSelfDelete,
           mfa_policy: editMfaPolicy,
           password_min_length: editMinPwLen,
           session_ttl_seconds: editSessionHours * 3600,
@@ -821,6 +825,12 @@
     {:else if editSchemaLoaded && emailAttrs.length === 0}
       <span class="field-hint -mt-1">Requer um atributo do tipo e-mail publicado em Atributos do usuário.</span>
     {/if}
+
+    <label class="check-option">
+      <input type="checkbox" bind:checked={editSelfDelete} />
+      <span>Permitir que usuários excluam a própria conta</span>
+    </label>
+    <span class="field-hint -mt-1">Exibe a opção de exclusão permanente na página Minha Conta, exigindo senha atual e 2FA (quando ativo).</span>
     </fieldset>
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">

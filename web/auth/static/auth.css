@@ -1202,6 +1202,11 @@ select:disabled {
   background: var(--surface-subtle);
 }
 
+.checkbox-card-danger {
+  border-color: var(--danger-border);
+  background: var(--surface);
+}
+
 .checkbox-hint {
   padding-inline-start: 1.75rem;
   margin-block-start: 0.15rem;

@@ -24,6 +24,7 @@ export interface LoginResponse {
 
 export interface RealmSettings {
   self_registration_enabled: boolean;
+  self_deletion_enabled?: boolean;
   mfa_policy: 'optional' | 'required';
   password_min_length: number;
   session_ttl_seconds: number;

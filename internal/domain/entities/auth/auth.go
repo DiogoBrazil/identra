@@ -27,6 +27,7 @@ var (
 	ErrInvalidCredentials      = errors.New("invalid credentials")
 	ErrRateLimited             = errors.New("too many authentication attempts")
 	ErrRegistrationDisabled    = errors.New("self-registration is disabled for this realm")
+	ErrSelfDeletionDisabled    = errors.New("self-service account deletion is disabled for this realm")
 	ErrSessionInvalid          = errors.New("session is invalid or expired")
 	ErrWeakPassword            = errors.New("password does not meet realm minimum length")
 	ErrMFARequired             = errors.New("multi-factor authentication is required")

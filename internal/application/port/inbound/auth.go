@@ -28,6 +28,10 @@ type AuthUseCase interface {
 	EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName, currentPassword, code string) error
 	// DisableAccountTOTP removes the factor after proving the current password and a code of it.
 	DisableAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error
+	// DeleteOwnAccount permanently deletes the authenticated user's account after proving current
+	// password (and active second factor when enabled), revoking all sessions/grants atomically and
+	// dispatching OIDC Back-Channel Logout notifications.
+	DeleteOwnAccount(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, mfaCode string) error
 }
 
 // MFAUseCase manages TOTP enrollment, confirmation, verification, recovery codes, and disabling.

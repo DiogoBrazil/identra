@@ -186,3 +186,12 @@ func TestSetLogoRejectionsLeaveRealmUnchanged(t *testing.T) {
 		t.Fatal("uploads must be refused without a sanitizer")
 	}
 }
+
+func TestIsZeroSettingsRecognizesSelfDeletionEnabled(t *testing.T) {
+	if !isZeroSettings(realmentity.Settings{}) {
+		t.Fatal("zero Settings must be recognized as zero")
+	}
+	if isZeroSettings(realmentity.Settings{SelfDeletionEnabled: true}) {
+		t.Fatal("Settings with SelfDeletionEnabled=true must not be treated as zero")
+	}
+}

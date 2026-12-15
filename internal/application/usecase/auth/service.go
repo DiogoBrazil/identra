@@ -403,6 +403,61 @@ func (s *Service) RevokeAllSessions(ctx context.Context, rl realmentity.Realm, u
 	return nil
 }
 
+func (s *Service) DeleteOwnAccount(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, mfaCode string) error {
+	if !rl.Settings.SelfDeletionEnabled {
+		return authentity.ErrSelfDeletionDisabled
+	}
+	if err := s.allowPasswordCheck(rl.ID, sess.UserID); err != nil {
+		return err
+	}
+	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, sess.UserID)
+	if err != nil {
+		return authentity.ErrInvalidCredentials
+	}
+	ok, err := s.hasher.Verify(ctx, currentPassword, storedHash)
+	if err != nil || !ok {
+		s.recordFailure(ctx, rl.ID, &sess.UserID, "delete_account_invalid_password")
+		return authentity.ErrInvalidCredentials
+	}
+
+	if s.mfa != nil {
+		st, err := s.mfa.Status(ctx, rl.ID, sess.UserID)
+		if err != nil {
+			return err
+		}
+		if st.Enabled {
+			if err := s.mfa.VerifySecondFactor(ctx, rl.ID, sess.UserID, mfaCode); err != nil {
+				return err
+			}
+		}
+	} else if rl.Settings.MFARequired() {
+		return authentity.ErrMFARequired
+	}
+
+	var targets []authentity.LogoutTarget
+	run := func(txCtx context.Context) error {
+		var err error
+		targets, err = s.repo.DeleteUserAccount(txCtx, rl.ID, sess.UserID, sess.ID, storedHash)
+		if err != nil {
+			return err
+		}
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    "user.self_deleted",
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &sess.UserID,
+			ResourceType: "user",
+			ResourceID:   sess.UserID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		})
+	}
+	if err := txaudit.InRealm(ctx, s.tx, rl.ID, run); err != nil {
+		return err
+	}
+	s.notifyLogout(ctx, rl, targets)
+	return nil
+}
+
 func (s *Service) issueSessionWithAMR(ctx context.Context, rl realmentity.Realm, user identityentity.User, userAgent, verifiedHash, rehash string, amr []string, acr string) (authentity.AuthResult, error) {
 	rawSess, sessHash := generateTokenPair()
 	rawCSRF, csrfHash := generateTokenPair()

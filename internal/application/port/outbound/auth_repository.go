@@ -20,6 +20,7 @@ type AuthRepository interface {
 	RevokeSession(ctx context.Context, realmID, sessionID, userID uuid.UUID) ([]authentity.LogoutTarget, error)
 	ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string) ([]authentity.LogoutTarget, error)
 	RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]authentity.LogoutTarget, error)
+	DeleteUserAccount(ctx context.Context, realmID, userID, sessionID uuid.UUID, verifiedHash string) ([]authentity.LogoutTarget, error)
 }
 
 // MFARepository defines realm-isolated persistence for TOTP credentials and recovery codes.

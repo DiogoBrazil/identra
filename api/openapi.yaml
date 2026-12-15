@@ -1398,6 +1398,9 @@ components:
       properties:
         self_registration_enabled:
           type: boolean
+        self_deletion_enabled:
+          type: boolean
+          description: Enables permanent self-service account deletion on the user account portal (requires password and active 2FA).
         mfa_policy:
           type: string
           enum: [optional, required]

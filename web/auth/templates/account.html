@@ -217,6 +217,48 @@
           <p class="panel-note portal-note-flush">{{.Msg.NoProfileFieldsNote}}</p>
         </section>
         {{end}}
+
+        {{if .SelfDeletionEnabled}}
+        <section class="portal-danger-section" aria-labelledby="account-danger-zone">
+          <h2 id="account-danger-zone" class="portal-danger-heading">{{.Msg.DangerZoneHeading}}</h2>
+          <details class="portal-disclosure portal-disclosure-danger" {{if .OpenDeleteAccount}}open{{end}}>
+            <summary class="portal-disclosure-summary">
+              <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"/>
+              </svg>
+              <span class="disclosure-summary-text">
+                <span class="disclosure-title">{{.Msg.DeleteAccountTitle}}</span>
+                <span class="disclosure-desc">{{.Msg.DeleteAccountSummary}}</span>
+              </span>
+            </summary>
+            <div class="portal-disclosure-body">
+              <form method="post" action="/realms/{{.RealmSlug}}/account/delete" class="narrow-form" aria-labelledby="account-danger-zone">
+                <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                <p class="panel-note">{{.Msg.DeleteAccountWarning}}</p>
+                <div class="field">
+                  <label for="delete_account_pw">{{.Msg.MFADisablePasswordLabel}}</label>
+                  <input id="delete_account_pw" name="current_password" type="password" autocomplete="current-password" enterkeyhint="{{if .MFAEnabled}}next{{else}}done{{end}}" required>
+                </div>
+                {{if .MFAEnabled}}
+                <div class="field">
+                  <label for="delete_account_code">{{.Msg.MFACodeLabel}}</label>
+                  <input id="delete_account_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
+                </div>
+                {{end}}
+                <div class="field">
+                  <div class="checkbox-card checkbox-card-danger">
+                    <div class="checkbox-row">
+                      <input id="confirm_delete_account" name="confirm_delete" type="checkbox" value="true" required>
+                      <label for="confirm_delete_account">{{.Msg.DeleteAccountConfirmLabel}}</label>
+                    </div>
+                  </div>
+                </div>
+                <button class="btn btn-danger-outline btn-auto" type="submit">{{.Msg.DeleteAccountButton}}</button>
+              </form>
+            </div>
+          </details>
+        </section>
+        {{end}}
       </div>
 
     {{else if eq .ActiveTab "security"}}

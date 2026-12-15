@@ -58,6 +58,7 @@ func (e *DependencyError) Unwrap() error {
 // Settings holds validated per-realm authentication and security defaults.
 type Settings struct {
 	SelfRegistrationEnabled bool   `json:"self_registration_enabled"`
+	SelfDeletionEnabled     bool   `json:"self_deletion_enabled"`
 	MFAPolicy               string `json:"mfa_policy"` // "optional" | "required"
 	PasswordMinLength       int    `json:"password_min_length"`
 	SessionTTLSeconds       int    `json:"session_ttl_seconds"`
@@ -76,6 +77,7 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		SelfRegistrationEnabled: false,
+		SelfDeletionEnabled:     false,
 		MFAPolicy:               MFAPolicyOptional,
 		PasswordMinLength:       15,
 		SessionTTLSeconds:       86400, // 24h

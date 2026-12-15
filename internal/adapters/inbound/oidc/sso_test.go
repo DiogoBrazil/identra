@@ -310,6 +310,9 @@ func (h *ssoHarness) ChangePassword(context.Context, uuid.UUID, uuid.UUID, uuid.
 func (h *ssoHarness) RevokeAllUserSessions(context.Context, uuid.UUID, uuid.UUID) ([]authentity.LogoutTarget, error) {
 	return nil, nil
 }
+func (h *ssoHarness) DeleteUserAccount(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) ([]authentity.LogoutTarget, error) {
+	return nil, nil
+}
 
 // ClientRepository
 func (h *ssoHarness) Create(_ context.Context, c cliententity.Client) (cliententity.Client, error) {
