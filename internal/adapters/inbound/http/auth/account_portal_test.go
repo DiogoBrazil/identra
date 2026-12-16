@@ -15,6 +15,7 @@ import (
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	authweb "github.com/DiogoBrazil/identra/web/auth"
 	"github.com/pquerna/otp/totp"
 )
 
@@ -393,5 +394,97 @@ func TestAccountPortalSelfDeletionDisabledAndEnabledFlows(t *testing.T) {
 	muxEnabled.ServeHTTP(wAfter, reqAfter)
 	if wAfter.Code != http.StatusSeeOther || wAfter.Header().Get("Location") != "/realms/acme/login" {
 		t.Fatalf("expected redirect to login after account deletion, got %d (%q)", wAfter.Code, wAfter.Header().Get("Location"))
+	}
+}
+
+func TestDecimalStepAndAccountLanguagePersistence(t *testing.T) {
+	env := newTestEnv(true)
+	env.schema.Definition.Attributes = append(env.schema.Definition.Attributes,
+		identityentity.AttributeDefinition{
+			ID:             uuid.NewV7(),
+			Name:           "peso",
+			Label:          "Peso",
+			Type:           identityentity.TypeDecimal,
+			VisibleToUser:  true,
+			EditableByUser: true,
+			DisplayOrder:   3,
+		},
+		identityentity.AttributeDefinition{
+			ID:             uuid.NewV7(),
+			Name:           "idade",
+			Label:          "Idade",
+			Type:           identityentity.TypeInteger,
+			VisibleToUser:  true,
+			EditableByUser: true,
+			DisplayOrder:   4,
+		},
+	)
+	rl := env.realm
+	rl.Settings.SelfRegistrationEnabled = true
+	rl.Settings.RecoveryEmailAttribute = "email"
+	env.enableVerification(&rl)
+
+	h, err := NewHandler(Deps{
+		Auth:         env,
+		Identity:     env,
+		Realms:       mapRealmReader{rl.Slug: rl},
+		Verification: env,
+		CookieSecure: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	// FE-12: register and account must render step="any" for decimal and step="1" for integer.
+	wReg := httptest.NewRecorder()
+	mux.ServeHTTP(wReg, httptest.NewRequest(http.MethodGet, "/realms/acme/register", nil))
+	if wReg.Code != http.StatusOK {
+		t.Fatalf("register expected 200, got %d", wReg.Code)
+	}
+	if !strings.Contains(wReg.Body.String(), `id="attr_peso"`) || !strings.Contains(wReg.Body.String(), `type="number" step="any"`) {
+		t.Fatalf("register decimal field missing step=\"any\"")
+	}
+	if !strings.Contains(wReg.Body.String(), `id="attr_idade"`) || !strings.Contains(wReg.Body.String(), `type="number" step="1"`) {
+		t.Fatalf("register integer field missing step=\"1\"")
+	}
+
+	sess := env.seedUserSession(t, rl, map[string]any{"name": "Ana", "email": "ana@example.com", "peso": 1}, "ana-strong-password-15")
+	ssoCookie := &http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: sess.RawSessionToken}
+
+	reqAcc := httptest.NewRequest(http.MethodGet, "/realms/acme/account?tab=profile&lang=en", nil)
+	reqAcc.AddCookie(ssoCookie)
+	wAcc := httptest.NewRecorder()
+	mux.ServeHTTP(wAcc, reqAcc)
+	if wAcc.Code != http.StatusOK {
+		t.Fatalf("account expected 200, got %d", wAcc.Code)
+	}
+	if !strings.Contains(wAcc.Body.String(), `type="number" step="any"`) {
+		t.Fatalf("account decimal field missing step=\"any\"")
+	}
+	// FE-26: language links must point to absolute /realms/{slug}/account path and persist via cookie.
+	if !strings.Contains(wAcc.Body.String(), `href="/realms/acme/account?tab=profile&lang=en"`) &&
+		!strings.Contains(wAcc.Body.String(), `href="/realms/acme/account?tab=profile&amp;lang=en"`) {
+		t.Fatalf("language switcher must use absolute account path")
+	}
+	var langCookie *http.Cookie
+	for _, c := range wAcc.Result().Cookies() {
+		if c.Name == authweb.LangCookieName {
+			langCookie = c
+		}
+	}
+	if langCookie == nil || langCookie.Value != "en" {
+		t.Fatalf("expected %s=en cookie, got %+v", authweb.LangCookieName, langCookie)
+	}
+
+	// Switching to another tab without ?lang= must stay in English via the cookie.
+	reqSec := httptest.NewRequest(http.MethodGet, "/realms/acme/account?tab=security", nil)
+	reqSec.AddCookie(ssoCookie)
+	reqSec.AddCookie(langCookie)
+	wSec := httptest.NewRecorder()
+	mux.ServeHTTP(wSec, reqSec)
+	if wSec.Code != http.StatusOK || !strings.Contains(wSec.Body.String(), `<html lang="en">`) {
+		t.Fatalf("expected security tab to remain in English, got %d", wSec.Code)
 	}
 }

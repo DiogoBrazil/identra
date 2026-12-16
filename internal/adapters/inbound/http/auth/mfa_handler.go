@@ -261,7 +261,7 @@ func (h *Handler) handleMFAChallengeSubmit(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	code := strings.TrimSpace(r.FormValue("code"))
+	code := strings.TrimSpace(r.PostFormValue("code"))
 	authReqID := st.AuthRequestID
 	if authReqID == "" {
 		authReqID = sanitizeAuthRequestID(r.FormValue("auth_request_id"))
@@ -375,7 +375,7 @@ func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code := strings.TrimSpace(r.FormValue("code"))
+	code := strings.TrimSpace(r.PostFormValue("code"))
 	// No session survives the activation: the one minted below is the first to have proved the factor.
 	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, st.UserID, code, nil)
 	if errors.Is(err, authentity.ErrRateLimited) {
@@ -437,7 +437,7 @@ func (h *Handler) handleAccountMFAEnroll(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	accountName := h.accountNameForUser(r.Context(), rl, user)
-	if err := h.authSvc.EnrollAccountTOTP(r.Context(), rl, user.ID, accountName, r.FormValue("current_password"), r.FormValue("code")); err != nil {
+	if err := h.authSvc.EnrollAccountTOTP(r.Context(), rl, user.ID, accountName, r.PostFormValue("current_password"), r.PostFormValue("code")); err != nil {
 		openAction := ""
 		if st, stErr := h.mfaSvc.Status(r.Context(), rl.ID, user.ID); stErr == nil && st.Enabled {
 			openAction = "rotate"
@@ -494,7 +494,7 @@ func (h *Handler) handleAccountMFAConfirm(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// The session confirming the code stays; every other one is ended with its grants.
-	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, user.ID, strings.TrimSpace(r.FormValue("code")), &sess.ID)
+	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, user.ID, strings.TrimSpace(r.PostFormValue("code")), &sess.ID)
 	if errors.Is(err, authentity.ErrRateLimited) {
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.RateLimited, "", nil)
 		return
@@ -524,7 +524,7 @@ func (h *Handler) handleAccountMFADisable(w http.ResponseWriter, r *http.Request
 		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.InvalidForm, "", nil)
 		return
 	}
-	if err := h.authSvc.DisableAccountTOTP(r.Context(), rl, user.ID, r.FormValue("current_password"), r.FormValue("code")); err != nil {
+	if err := h.authSvc.DisableAccountTOTP(r.Context(), rl, user.ID, r.PostFormValue("current_password"), r.PostFormValue("code")); err != nil {
 		h.renderAccountWithTabState(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil, "disable")
 		return
 	}

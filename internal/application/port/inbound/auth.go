@@ -15,6 +15,9 @@ type AuthUseCase interface {
 	RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs map[string]any, clientIP, authRequestID string) (identityentity.User, error)
 	CompleteMFALogin(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, userAgent string) (authentity.AuthResult, error)
 	VerifyCurrentPassword(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword string) error
+	// ReauthenticateForSensitiveChange proves the account password (plus a current TOTP code when a
+	// second factor is active) before a self-service change to a login identifier or recovery e-mail.
+	ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error
 	// ChallengeBinding digests the user's password credential; it changes whenever the password does.
 	ChallengeBinding(ctx context.Context, realmID, userID uuid.UUID) (string, error)
 	ValidateSession(ctx context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error)

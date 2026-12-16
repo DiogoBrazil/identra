@@ -127,9 +127,10 @@ func TestMFASSRFlowsAccountPortalThemeAndFriendlyFallbacks(t *testing.T) {
 		t.Fatalf("expected error alert on password confirmation mismatch, got %d", wPW.Code)
 	}
 
-	// Enroll TOTP from account portal
+	// Enroll TOTP from account portal (first enrollment now requires the account password: V-2)
 	reqEnroll := httptest.NewRequest(http.MethodPost, "/realms/acme/account/mfa/enroll", strings.NewReader(url.Values{
-		"_csrf": {reg.RawCSRFToken},
+		"_csrf":            {reg.RawCSRFToken},
+		"current_password": {"carol-strong-password-15"},
 	}.Encode()))
 	reqEnroll.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqEnroll.AddCookie(ssoCookie)

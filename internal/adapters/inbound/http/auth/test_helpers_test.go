@@ -466,6 +466,16 @@ func (e *testEnv) VerifyCurrentPassword(_ context.Context, _ realmentity.Realm, 
 	return nil
 }
 
+func (e *testEnv) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
+	if e.mfaEnabledFor(userID) {
+		if err := e.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+			return err
+		}
+		return e.VerifySecondFactor(ctx, rl.ID, userID, code)
+	}
+	return e.VerifyCurrentPassword(ctx, rl, userID, currentPassword)
+}
+
 func (e *testEnv) mfaEnabledFor(userID uuid.UUID) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -670,6 +680,8 @@ func (e *testEnv) EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, u
 		if err := e.VerifySecondFactor(ctx, rl.ID, userID, code); err != nil {
 			return err
 		}
+	} else if err := e.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+		return err
 	}
 	_, err = e.EnrollTOTP(ctx, rl, userID, accountName)
 	return err

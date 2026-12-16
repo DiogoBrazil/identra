@@ -30,6 +30,7 @@ type Messages struct {
 	AccountTitle               string
 	ProfileHeading             string
 	SaveProfileButton          string
+	ReauthToChangeIdentifierHint string
 	PasswordHeading            string
 	CurrentPasswordLabel       string
 	NewPasswordLabel           string
@@ -205,6 +206,7 @@ var translations = map[string]Messages{
 		AccountTitle:               "Minha conta",
 		ProfileHeading:             "Dados do perfil",
 		SaveProfileButton:          "Salvar alterações",
+		ReauthToChangeIdentifierHint: "Para alterar o e-mail de login ou de recuperação, confirme sua senha atual (e o código 2FA, se ativo).",
 		PasswordHeading:            "Alterar senha",
 		CurrentPasswordLabel:       "Senha atual",
 		NewPasswordLabel:           "Nova senha",
@@ -378,6 +380,7 @@ var translations = map[string]Messages{
 		AccountTitle:               "My account",
 		ProfileHeading:             "Profile details",
 		SaveProfileButton:          "Save changes",
+		ReauthToChangeIdentifierHint: "To change your login or recovery e-mail, confirm your current password (and 2FA code, if enabled).",
 		PasswordHeading:            "Change password",
 		CurrentPasswordLabel:       "Current password",
 		NewPasswordLabel:           "New password",
@@ -529,10 +532,26 @@ var translations = map[string]Messages{
 	},
 }
 
-// ResolveMessages selects pt-BR or en based on query ?lang=, realm default, or Accept-Language.
+// LangCookieName persists an explicit language selection in the account portal.
+const LangCookieName = "identra_auth_lang"
+
+// NormalizeLocale returns the canonical supported locale ("pt-BR" or "en"), or "" if unsupported.
+func NormalizeLocale(raw string) string {
+	if m, ok := matchLocale(raw); ok {
+		return m.Lang
+	}
+	return ""
+}
+
+// ResolveMessages selects pt-BR or en based on query ?lang=, language cookie, realm default, or Accept-Language.
 func ResolveMessages(r *http.Request, realmDefaultLocale string) Messages {
 	if q := strings.TrimSpace(r.URL.Query().Get("lang")); q != "" {
 		if m, ok := matchLocale(q); ok {
+			return m
+		}
+	}
+	if c, err := r.Cookie(LangCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+		if m, ok := matchLocale(c.Value); ok {
 			return m
 		}
 	}

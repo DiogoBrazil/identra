@@ -109,6 +109,12 @@ func (s *RecoveryService) deliverPasswordReset(ctx context.Context, rl realmenti
 	if strings.TrimSpace(recipient) == "" {
 		return nil
 	}
+	// Never deliver a reset to an unverified recovery address (V-2): otherwise an attacker who
+	// changed the recovery e-mail could receive the link at an address they never proved they own.
+	// The model tracks verification for the realm e-mail attribute (EmailVerifiedAt).
+	if !user.EmailVerified() {
+		return nil
+	}
 
 	raw, hash := generateTokenPair()
 	run := func(txCtx context.Context) error {

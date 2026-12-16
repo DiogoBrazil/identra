@@ -221,12 +221,15 @@ func (s *Service) EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, u
 	if err != nil {
 		return err
 	}
-	// Changing the device of an active factor is as sensitive as disabling it: a session and a
-	// password alone must not take the second factor over.
+	// A session alone must not enroll or take over a second factor: enrolling binds a new
+	// authenticator to the account, so it requires the account password (step-up). Rotating an
+	// already-active factor additionally requires a current code, as sensitive as disabling it.
 	if st.Enabled {
 		if err := s.proveFactorOwner(ctx, rl, userID, currentPassword, code); err != nil {
 			return err
 		}
+	} else if err := s.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+		return err
 	}
 	_, err = s.mfa.EnrollTOTP(ctx, rl, userID, accountName)
 	return err
@@ -251,6 +254,18 @@ func (s *Service) proveFactorOwner(ctx context.Context, rl realmentity.Realm, us
 		return err
 	}
 	return s.mfa.VerifySecondFactor(ctx, rl.ID, userID, code)
+}
+
+// ReauthenticateForSensitiveChange enforces step-up before a self-service change that could let a
+// stolen session permanently take over the account (V-2): changing the login identifier / recovery
+// e-mail. It requires the account password, plus a current TOTP code when a second factor is active.
+func (s *Service) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
+	if s.mfa != nil {
+		if st, err := s.mfa.Status(ctx, rl.ID, userID); err == nil && st.Enabled {
+			return s.proveFactorOwner(ctx, rl, userID, currentPassword, code)
+		}
+	}
+	return s.VerifyCurrentPassword(ctx, rl, userID, currentPassword)
 }
 
 func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error) {

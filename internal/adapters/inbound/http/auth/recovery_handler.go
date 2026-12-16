@@ -140,7 +140,7 @@ func (h *Handler) handleResetPasswordSubmit(w http.ResponseWriter, r *http.Reque
 
 	// Every session ended with the reset, including one this browser may hold.
 	h.clearRealmSessionCookies(w, rl.Slug)
-	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
+	csrfToken := h.issueFreshCSRFCookie(w, rl.Slug)
 	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 	data.Success = msg.ResetDone
 	h.render(w, r, http.StatusOK, "login.html", data)

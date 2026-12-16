@@ -48,6 +48,9 @@ type Deps struct {
 	// Logos serves custom realm logos; nil serves none (pages show the default mark).
 	Logos          inbound.RealmLogoReader
 	FlowStore      outbound.AuthFlowStore
+	// Clients validates a post_logout_redirect_uri against a client's registration before its origin
+	// is reflected into the logout-confirmation CSP form-action. Optional; nil keeps prior behavior.
+	Clients inbound.ClientUseCase
 	Recovery       inbound.RecoveryUseCase
 	Verification   inbound.VerificationUseCase
 	MFA            inbound.MFAUseCase
@@ -66,6 +69,7 @@ type Handler struct {
 	realms         inbound.RealmReader
 	logos          inbound.RealmLogoReader
 	flowStore      outbound.AuthFlowStore
+	clients        inbound.ClientUseCase
 	recovery       inbound.RecoveryUseCase
 	verify         inbound.VerificationUseCase
 	mfaSvc         inbound.MFAUseCase
@@ -96,6 +100,7 @@ func NewHandler(deps Deps) (*Handler, error) {
 		realms:         deps.Realms,
 		logos:          deps.Logos,
 		flowStore:      deps.FlowStore,
+		clients:        deps.Clients,
 		recovery:       deps.Recovery,
 		verify:         deps.Verification,
 		mfaSvc:         deps.MFA,
@@ -336,7 +341,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	identifier := r.FormValue("identifier")
-	password := r.FormValue("password")
+	password := r.PostFormValue("password")
 	authReqID := sanitizeAuthRequestID(r.FormValue("auth_request_id"))
 
 	res, err := h.authSvc.AuthenticatePassword(r.Context(), rl, identifier, password, h.clientIP(r), r.UserAgent())
@@ -521,6 +526,17 @@ func (h *Handler) handleAccountPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if lang := authweb.NormalizeLocale(r.URL.Query().Get("lang")); lang != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     authweb.LangCookieName,
+			Value:    lang,
+			Path:     "/realms/" + rl.Slug,
+			HttpOnly: true,
+			Secure:   h.cookieSecure,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   365 * 86400,
+		})
+	}
 	tab := sanitizeAccountTab(r.URL.Query().Get("tab"))
 	h.renderAccountWithTab(w, r, rl, sess, user, tab, "", "", nil)
 }
@@ -550,6 +566,16 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.renderAccountWithTab(w, r, rl, sess, user, "profile", err.Error(), "", nil)
 		return
+	}
+
+	// Step-up: changing a login identifier or the recovery e-mail from a (possibly stolen) session
+	// requires reauthentication, so a session alone cannot permanently take over the account (V-2).
+	if changesSensitiveIdentity(rl, sv.Definition, user, patch) {
+		if err := h.authSvc.ReauthenticateForSensitiveChange(r.Context(), rl, user.ID,
+			r.PostFormValue("current_password"), strings.TrimSpace(r.PostFormValue("code"))); err != nil {
+			h.renderAccountWithTabState(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "reauth")
+			return
+		}
 	}
 
 	ver, _ := strconv.Atoi(r.FormValue("version"))
@@ -595,7 +621,7 @@ func (h *Handler) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := h.authSvc.DeleteOwnAccount(r.Context(), rl, sess, r.FormValue("current_password"), strings.TrimSpace(r.FormValue("code")))
+	err := h.authSvc.DeleteOwnAccount(r.Context(), rl, sess, r.PostFormValue("current_password"), strings.TrimSpace(r.PostFormValue("code")))
 	if err != nil {
 		switch {
 		case errors.Is(err, authentity.ErrSelfDeletionDisabled):
@@ -630,13 +656,13 @@ func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	newPW := r.FormValue("new_password")
-	if r.Form.Has("confirm_password") && newPW != r.FormValue("confirm_password") {
+	newPW := r.PostFormValue("new_password")
+	if r.Form.Has("confirm_password") && newPW != r.PostFormValue("confirm_password") {
 		h.renderAccountWithTab(w, r, rl, sess, user, "security", msg.PasswordMismatch, "", nil)
 		return
 	}
 
-	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.FormValue("current_password"), newPW)
+	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.PostFormValue("current_password"), newPW)
 	if err != nil {
 		errMsg := msg.InvalidCredentials
 		switch {
@@ -896,6 +922,10 @@ func (h *Handler) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, slug 
 	if c, err := r.Cookie(sessioncookie.AuthCSRFCookieName); err == nil && len(c.Value) >= 32 {
 		return c.Value
 	}
+	return h.issueFreshCSRFCookie(w, slug)
+}
+
+func (h *Handler) issueFreshCSRFCookie(w http.ResponseWriter, slug string) string {
 	raw := generateCSRFToken()
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessioncookie.AuthCSRFCookieName,
@@ -913,7 +943,7 @@ func (h *Handler) verifyFormCSRF(r *http.Request, expectedHash []byte) bool {
 	if secFetch := r.Header.Get("Sec-Fetch-Site"); secFetch != "" && secFetch != "same-origin" && secFetch != "none" {
 		return false
 	}
-	formToken := r.FormValue("_csrf")
+	formToken := r.PostFormValue("_csrf")
 	if formToken == "" {
 		return false
 	}
@@ -1015,6 +1045,7 @@ type fieldView struct {
 	Label         string
 	Description   string
 	InputType     string
+	Step          string
 	Required      bool
 	Editable      bool
 	IsIdentifier  bool
@@ -1138,8 +1169,12 @@ func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]an
 			fv.Autocomplete = "tel"
 		case identityentity.TypeDate:
 			fv.InputType = "date"
-		case identityentity.TypeInteger, identityentity.TypeDecimal:
+		case identityentity.TypeInteger:
 			fv.InputType = "number"
+			fv.Step = "1"
+		case identityentity.TypeDecimal:
+			fv.InputType = "number"
+			fv.Step = "any"
 		case identityentity.TypeBoolean:
 			fv.InputType = "checkbox"
 		case identityentity.TypeEnum:
@@ -1163,6 +1198,26 @@ func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]an
 		fields = append(fields, fv)
 	}
 	return fields
+}
+
+// changesSensitiveIdentity reports whether the submitted patch alters a login identifier or the
+// realm's recovery-e-mail attribute relative to the user's current values. Only then does a
+// self-service profile edit require step-up reauthentication (V-2); ordinary edits stay seamless.
+func changesSensitiveIdentity(rl realmentity.Realm, def identityentity.SchemaDefinition, user identityentity.User, patch map[string]any) bool {
+	normalize := func(v any) string { return strings.ToLower(strings.TrimSpace(fmt.Sprint(v))) }
+	for _, attr := range def.Attributes {
+		if !attr.LoginIdentifier && attr.Name != rl.Settings.RecoveryEmailAttribute {
+			continue
+		}
+		newVal, ok := patch[attr.Name]
+		if !ok {
+			continue
+		}
+		if normalize(newVal) != normalize(user.Attributes[attr.Name]) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseSchemaFormAttributes(def identityentity.SchemaDefinition, r *http.Request, onlyEditable bool) (map[string]any, error) {
