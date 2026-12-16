@@ -1,8 +1,12 @@
 # Production-like test topology: Caddy (TLS, load balancing, health checks) in front of two
 # Identra instances that share one PostgreSQL 19. Only Caddy publishes a port (127.0.0.1:8443);
 # Identra and PostgreSQL live on internal networks. Caddy reaches Identra over HTTPS and verifies
-# each instance certificate against a private CA. Test material only: see
-# docs/OPERATIONS.md ("Reverse proxy") and docs/TESTE-INTEGRACAO.md for how to run it.
+# each instance certificate against a private CA.
+#
+# Test material only: postgres initializes roles with deploy/postgres/init-roles.sql (fixed dev/test
+# passwords). Real production deployments MUST use deploy/postgres/init-production-roles.sql with
+# unique Docker secrets (see compose.prod.yml and docs/OPERATIONS.md §1).
+# See docs/OPERATIONS.md ("Reverse proxy") and docs/TESTE-INTEGRACAO.md for how to run this topology.
 name: identra-topology
 
 x-identra: &identra
@@ -36,6 +40,8 @@ x-identra-env: &identra-env
   COOKIE_SECURE: "true"
   # Only Caddy's address on the backend network may set X-Forwarded-*.
   TRUSTED_PROXIES: 172.29.250.10/32
+  # Optional topology overrides: RATE_LIMIT_SHARED_STORE=postgres (default), RATE_LIMIT_PG_TIMEOUT=250ms,
+  # RATE_LIMIT_MEMORY_MAX_BUCKETS=65536, or METRICS_ADDR=:9090 (kept internal on the backend network).
   DATABASE_URL: postgres://identra_app:identra_app_dev_password@postgres:5432/identra?sslmode=disable
   MASTER_KEY: ${TOPOLOGY_MASTER_KEY:?run make topology-up}
   ADMIN_EMAIL: ${TOPOLOGY_ADMIN_EMAIL:-admin@identra.test}
