@@ -466,6 +466,16 @@ func (e *testEnv) VerifyCurrentPassword(_ context.Context, _ realmentity.Realm, 
 	return nil
 }
 
+func (e *testEnv) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
+	if e.mfaEnabledFor(userID) {
+		if err := e.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+			return err
+		}
+		return e.VerifySecondFactor(ctx, rl.ID, userID, code)
+	}
+	return e.VerifyCurrentPassword(ctx, rl, userID, currentPassword)
+}
+
 func (e *testEnv) mfaEnabledFor(userID uuid.UUID) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -670,6 +680,8 @@ func (e *testEnv) EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, u
 		if err := e.VerifySecondFactor(ctx, rl.ID, userID, code); err != nil {
 			return err
 		}
+	} else if err := e.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+		return err
 	}
 	_, err = e.EnrollTOTP(ctx, rl, userID, accountName)
 	return err
@@ -686,6 +698,37 @@ func (e *testEnv) DisableAccountTOTP(ctx context.Context, rl realmentity.Realm, 
 		return err
 	}
 	return e.DisableTOTP(ctx, rl, userID)
+}
+
+func (e *testEnv) DeleteOwnAccount(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, mfaCode string) error {
+	if !rl.Settings.SelfDeletionEnabled {
+		return authentity.ErrSelfDeletionDisabled
+	}
+	if err := e.VerifyCurrentPassword(ctx, rl, sess.UserID, currentPassword); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	hasMFA := e.mfaEnabled[sess.UserID]
+	e.mu.Unlock()
+	if hasMFA {
+		if err := e.VerifySecondFactor(ctx, rl.ID, sess.UserID, mfaCode); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.users, sess.UserID)
+	delete(e.passwords, sess.UserID)
+	delete(e.mfaEnabled, sess.UserID)
+	delete(e.mfaSecrets, sess.UserID)
+	delete(e.mfaPending, sess.UserID)
+	delete(e.mfaCodes, sess.UserID)
+	for tok, s := range e.sessions {
+		if s.UserID == sess.UserID {
+			delete(e.sessions, tok)
+		}
+	}
+	return nil
 }
 
 func (e *testEnv) Status(_ context.Context, _, userID uuid.UUID) (authentity.TOTPStatus, error) {

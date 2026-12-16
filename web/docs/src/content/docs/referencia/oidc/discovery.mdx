@@ -1,0 +1,54 @@
+---
+title: Discovery
+description: "GET {emissor}/.well-known/openid-configuration: metadados do domínio."
+---
+
+```http
+GET /realms/acme/.well-known/openid-configuration
+```
+
+Público, sem autenticação, liberado para qualquer origem. Confira que `issuer` é **exatamente** o
+emissor configurado na sua aplicação antes de usar o restante.
+
+Resposta real de um Identra local (domínio `acme`, endereço trocado por `sso.example.com`):
+
+```json
+{
+  "issuer": "https://sso.example.com/realms/acme",
+  "authorization_endpoint": "https://sso.example.com/realms/acme/authorize",
+  "token_endpoint": "https://sso.example.com/realms/acme/token",
+  "introspection_endpoint": "https://sso.example.com/realms/acme/introspect",
+  "userinfo_endpoint": "https://sso.example.com/realms/acme/userinfo",
+  "revocation_endpoint": "https://sso.example.com/realms/acme/revoke",
+  "end_session_endpoint": "https://sso.example.com/realms/acme/logout",
+  "jwks_uri": "https://sso.example.com/realms/acme/jwks",
+  "scopes_supported": ["openid", "profile", "email", "phone", "address", "offline_access"],
+  "response_types_supported": ["code"],
+  "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+  "subject_types_supported": ["public"],
+  "id_token_signing_alg_values_supported": ["ES256"],
+  "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+  "token_endpoint_auth_signing_alg_values_supported": ["ES256"],
+  "revocation_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+  "revocation_endpoint_auth_signing_alg_values_supported": ["ES256"],
+  "introspection_endpoint_auth_methods_supported": ["private_key_jwt"],
+  "introspection_endpoint_auth_signing_alg_values_supported": ["ES256"],
+  "claims_supported": ["sub", "aud", "exp", "iat", "iss", "auth_time", "nonce", "acr", "amr",
+    "c_hash", "at_hash", "act", "scopes", "client_id", "azp", "preferred_username", "name",
+    "family_name", "given_name", "locale", "email", "email_verified", "phone_number",
+    "phone_number_verified"],
+  "code_challenge_methods_supported": ["S256"],
+  "ui_locales_supported": ["pt-BR", "en"],
+  "request_uri_parameter_supported": false,
+  "backchannel_logout_supported": true,
+  "backchannel_logout_session_supported": true,
+  "dpop_signing_alg_values_supported": ["ES256"]
+}
+```
+
+```sh
+curl -s https://sso.example.com/realms/acme/.well-known/openid-configuration
+```
+
+Aplica o limite de taxa `public.read` por prefixo de IP (`429` com cabeçalho `Retry-After` dinâmico
+em segundos). Guarde o documento em cache na aplicação em vez de consultá-lo a cada requisição.

@@ -110,4 +110,47 @@ func TestPostgreSQL19OutboxWorkerDeliversRealmJobs(t *testing.T) {
 	if err == nil {
 		t.Fatal("realm scope inserted a job for another realm")
 	}
+
+	// Two workers must reserve only one distinct job each, even with more pending work.
+	repo := postgres.NewOutboxRepository(pool)
+	for range 3 {
+		if err := svc.EnqueueEmailVerification(ctx, rlA.ID, recipient, "https://id.example.test/verify", "A", "pt-BR", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	first, err := repo.ClaimPending(ctx, now)
+	if err != nil || first == nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	var count int
+	if err := database.WithinRealmTx(ctx, pool, rlA.ID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT count(*) FROM notification_outbox WHERE realm_id=$1 AND claim_token IS NOT NULL", rlA.ID).Scan(&count)
+	}); err != nil || count != 1 {
+		t.Fatalf("reserved %d jobs: %v", count, err)
+	}
+	other := postgres.NewOutboxRepository(pool)
+	second, err := other.ClaimPending(ctx, now)
+	if err != nil || second == nil || second.ID == first.ID {
+		t.Fatalf("second claim: %v", err)
+	}
+	if err := other.MarkSent(ctx, second.ID, second.ClaimToken, now); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := other.ClaimPending(ctx, now.Add(121*time.Second))
+	if err != nil || reclaimed == nil || reclaimed.ID != first.ID || reclaimed.ClaimToken == first.ClaimToken {
+		t.Fatalf("reclaim: %v", err)
+	}
+	if err := repo.MarkSent(ctx, first.ID, first.ClaimToken, now); err == nil {
+		t.Fatal("stale worker marked job sent")
+	}
+	if err := other.MarkSent(ctx, reclaimed.ID, reclaimed.ClaimToken, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.MarkRetryOrFailed(ctx, first.ID, first.ClaimToken, 1, now, "pending", "stale"); err == nil {
+		t.Fatal("stale worker requeued a sent job")
+	}
+	if n, err := svc.ProcessBatch(ctx, 25); err != nil || n != 1 {
+		t.Fatalf("remaining deliveries: %d %v", n, err)
+	}
 }

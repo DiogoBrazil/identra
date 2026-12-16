@@ -5,6 +5,10 @@ info:
   description: >
     Administrative REST API for managing realms, dynamic user schemas, realm users,
     OAuth 2.0 / OIDC clients, signing keys, and security audit events in Identra.
+    Protected endpoints enforce separate authenticated read (`admin.api.read`), authenticated
+    write (`admin.api.write`), and unauthenticated probe (`admin.unauth`) rate-limit policies,
+    answering `429 rate_limited` with a dynamic `Retry-After` header (or `503 temporarily_unavailable`
+    when a fail-closed rate-limit store is unavailable).
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
@@ -69,16 +73,23 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "429":
           description: >-
-            Too many sign-in attempts (`rate_limited`) for this client IP or administrator e-mail.
-            Both the password step and the TOTP step count. Retry after the `Retry-After` delay.
+            Too many sign-in attempts (`rate_limited`). Login enforces separate rate-limit policies:
+            request volume per IP prefix, password failures per `(ip_prefix, email)` and `email`
+            (refunded when the password is valid so legitimate sign-ins and MFA step 1 incur no
+            password-failure penalty), and a dedicated TOTP verification policy. Retry after the
+            dynamic `Retry-After` delay.
           headers:
             Retry-After:
+              description: Minimum delay in seconds before retrying.
               schema:
                 type: integer
+                minimum: 1
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ProblemDetail"
+        "503":
+          $ref: "#/components/responses/TemporarilyUnavailable"
 
   /auth/mfa:
     get:
@@ -101,6 +112,10 @@ paths:
                     type: boolean
         "401":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/TemporarilyUnavailable"
 
   /auth/mfa/enroll:
     post:
@@ -147,6 +162,10 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "403":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/TemporarilyUnavailable"
 
   /auth/mfa/qr:
     get:
@@ -166,6 +185,10 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "409":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/TemporarilyUnavailable"
 
   /auth/mfa/confirm:
     post:
@@ -195,7 +218,9 @@ paths:
         "409":
           $ref: "#/components/responses/ProblemError"
         "429":
-          $ref: "#/components/responses/ProblemError"
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/TemporarilyUnavailable"
 
   /auth/mfa/disable:
     post:
@@ -228,7 +253,9 @@ paths:
         "409":
           $ref: "#/components/responses/ProblemError"
         "429":
-          $ref: "#/components/responses/ProblemError"
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/TemporarilyUnavailable"
 
   /auth/logout:
     post:
@@ -244,6 +271,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "403":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /auth/me:
     get:
@@ -260,6 +289,8 @@ paths:
                 $ref: "#/components/schemas/SessionActor"
         "401":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms:
     get:
@@ -285,6 +316,8 @@ paths:
                       $ref: "#/components/schemas/Realm"
         "401":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     post:
       tags: [Realms]
       summary: Create a new realm (global admin only)
@@ -314,6 +347,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "409":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}:
     parameters:
@@ -338,9 +373,11 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "404":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     patch:
       tags: [Realms]
-      summary: Update realm settings, display name, status, or theme with optimistic locking
+      summary: Update realm settings, display name, subtitle, status, or theme with optimistic locking
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -369,6 +406,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "428":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     delete:
       tags: [Realms]
       summary: Permanently delete a disabled realm with no linked users or clients (global admin only)
@@ -390,6 +429,118 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "428":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /realms/{id}/logo:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Realms]
+      summary: Download the realm's custom logo (console preview)
+      description: |
+        Returns the sanitized PNG stored for the realm. Sign-in pages serve the same image publicly at
+        `/realms/{slug}/static/logo?v={sha256}`; that URL is immutable for a given digest.
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: The logo image
+          headers:
+            ETag:
+              description: The quoted SHA-256 digest of the image.
+              schema:
+                type: string
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: Not modified (If-None-Match matched the digest)
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          description: The realm has no custom logo (problem type logo_not_found) or does not exist.
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    put:
+      tags: [Realms]
+      summary: Upload or replace the realm logo
+      description: |
+        The body is the raw image file. Accepted formats are PNG, JPEG and WebP, identified from the
+        content (the Content-Type header and any file name are ignored); SVG, GIF and anything else are
+        refused. The file may have at most 512 KiB and each side between 32 and 1024 pixels. The image
+        is fully decoded and re-encoded as PNG, which removes metadata and any embedded payload; the
+        stored PNG may have at most 1 MiB. Recommended: transparent PNG, height of 96 px or more,
+        aspect ratio up to 4:1. Bumps the realm version and records `realm.logo.updated`.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema: { type: string, format: binary }
+          image/jpeg:
+            schema: { type: string, format: binary }
+          image/webp:
+            schema: { type: string, format: binary }
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Realm updated with its new logo digest
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Realm"
+        "400":
+          description: Damaged image or dimensions out of range (problem type invalid_logo).
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "413":
+          description: File over 512 KiB or converted image over 1 MiB (problem type logo_too_large).
+        "415":
+          description: Not a PNG, JPEG or WebP image (problem type unsupported_logo_format).
+        "428":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      tags: [Realms]
+      summary: Remove the realm logo
+      description: Sign-in pages return to the default Identra mark. Bumps the realm version and records `realm.logo.removed`.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequiredParam"
+      responses:
+        "200":
+          description: Realm updated without a logo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Realm"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          description: The realm has no custom logo (problem type logo_not_found).
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/disable:
     parameters:
@@ -415,6 +566,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "428":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/user-schema:
     parameters:
@@ -433,6 +586,8 @@ paths:
                 $ref: "#/components/schemas/SchemaVersion"
         "404":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/user-schema/drafts:
     parameters:
@@ -458,6 +613,8 @@ paths:
                 $ref: "#/components/schemas/SchemaVersion"
         "400":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/user-schema/drafts/{version}/publish:
     parameters:
@@ -471,6 +628,10 @@ paths:
     post:
       tags: [UserSchemas]
       summary: Publish a draft user schema and report compatibility impact
+      description: >
+        A stored value blocks removal of its attribute. The 409 schema_conflict response
+        lists blocking_attributes by name. Clear those attributes explicitly and retry.
+        Only successful publications return an impact report.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -491,6 +652,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "409":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/users:
     parameters:
@@ -498,6 +661,7 @@ paths:
     get:
       tags: [Users]
       summary: List users in a realm
+      description: Omit limit for 25 items. A repeated, empty, noninteger or out-of-range limit returns 400.
       security:
         - adminSessionCookie: []
       parameters:
@@ -516,6 +680,12 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/ProblemError"
     post:
       tags: [Users]
       summary: Create a user validated against the realm published schema
@@ -565,6 +735,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "409":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/users/{user_id}:
     parameters:
@@ -593,6 +765,8 @@ paths:
                 $ref: "#/components/schemas/User"
         "404":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     patch:
       tags: [Users]
       summary: Update user attributes with optimistic concurrency
@@ -634,6 +808,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "412":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     delete:
       tags: [Users]
       summary: Delete a realm user
@@ -649,6 +825,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "412":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/clients:
     parameters:
@@ -656,6 +834,7 @@ paths:
     get:
       tags: [Clients]
       summary: List OAuth 2.0 / OIDC clients in a realm
+      description: Omit limit for 25 items. A repeated, empty, noninteger or out-of-range limit returns 400.
       security:
         - adminSessionCookie: []
       parameters:
@@ -674,6 +853,10 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Client"
+        "400":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     post:
       tags: [Clients]
       summary: Register a new OAuth 2.0 / OIDC client
@@ -688,7 +871,7 @@ paths:
               $ref: "#/components/schemas/CreateClientRequest"
       responses:
         "201":
-          description: Client created (returns one-time client_secret for confidential clients)
+          description: Client created; confidential clients authenticate with separately registered public keys and never receive a shared secret
           headers:
             ETag:
               schema:
@@ -701,10 +884,10 @@ paths:
                 properties:
                   client:
                     $ref: "#/components/schemas/Client"
-                  client_secret:
-                    type: string
         "400":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/clients/{client_id}:
     parameters:
@@ -724,6 +907,8 @@ paths:
                 $ref: "#/components/schemas/Client"
         "404":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     patch:
       tags: [Clients]
       summary: Update client configuration with optimistic concurrency
@@ -747,6 +932,8 @@ paths:
                 $ref: "#/components/schemas/Client"
         "412":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
     delete:
       tags: [Clients]
       summary: Permanently delete a realm client
@@ -764,6 +951,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "428":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/clients/{client_id}/disable:
     parameters:
@@ -786,39 +975,176 @@ paths:
                 $ref: "#/components/schemas/Client"
         "412":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
-  /realms/{id}/clients/{client_id}/secrets/rotate:
+  /realms/{id}/clients/{client_id}/keys:
     parameters:
       - $ref: "#/components/parameters/RealmIDParam"
       - $ref: "#/components/parameters/ClientUUIDParam"
-    post:
+    get:
       tags: [Clients]
-      summary: Rotate confidential client secret with optional grace window
+      summary: List a confidential client's registered public keys
       security:
         - adminSessionCookie: []
-          csrfHeader: []
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                grace_period_seconds:
-                  type: integer
-                  minimum: 0
-                  maximum: 604800
       responses:
         "200":
-          description: Newly generated secret (shown once)
+          description: Public keys, thumbprints, validity and revocation state
           content:
             application/json:
               schema:
                 type: object
-                required: [client_secret]
+                required: [items]
                 properties:
-                  client_secret:
-                    type: string
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ClientPublicKey"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    post:
+      tags: [Clients]
+      summary: Register a P-256 public key for private_key_jwt or HTTP Message Signatures
+      description: Requires a global administrator or a realm administrator with explicit credential delegation.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterClientKeyRequest"
+      responses:
+        "201":
+          description: Public key registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientPublicKey"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /realms/{id}/clients/{client_id}/keys/{key_id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - $ref: "#/components/parameters/ClientUUIDParam"
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Clients]
+      summary: Revoke a client public key immediately
+      description: Requires the same credential authority as registration and writes an audit event.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      responses:
+        "200":
+          description: Public key revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientPublicKey"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /realms/{id}/credential-authority:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Clients]
+      summary: Check whether the current administrator may manage client credentials
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Effective authority in this realm
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [allowed]
+                properties:
+                  allowed:
+                    type: boolean
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /realms/{id}/credential-delegates:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+    get:
+      tags: [Clients]
+      summary: List realm administrators and their credential delegation
+      description: Only an enabled global administrator may read this list.
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Realm administrators; delegation defaults to false and is never automatic
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CredentialDelegate"
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /realms/{id}/credential-delegates/{administrator_id}:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: administrator_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags: [Clients]
+      summary: Grant or revoke explicit client credential management delegation
+      description: Only an enabled global administrator may change delegation. Service accounts cannot use this endpoint.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [granted]
+              properties:
+                granted:
+                  type: boolean
+      responses:
+        "204":
+          description: Delegation updated and audited
+        "403":
+          $ref: "#/components/responses/ProblemError"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/users/{user_id}/send-verification:
     parameters:
@@ -849,6 +1175,8 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "422":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/ProblemError"
 
@@ -887,6 +1215,8 @@ paths:
                         created_at: { type: string, format: date-time }
         "404":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/users/{user_id}/sessions/revoke:
     parameters:
@@ -911,6 +1241,8 @@ paths:
           description: Sessions revoked
         "404":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /server-info:
     get:
@@ -936,6 +1268,8 @@ paths:
                         name: { type: string }
                         scope: { type: string, enum: [profile, email, phone] }
                         attribute_types: { type: array, items: { type: string } }
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/keys:
     parameters:
@@ -958,6 +1292,8 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/RealmKeyMetadata"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/keys/rotate:
     parameters:
@@ -990,6 +1326,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RealmKeyMetadata"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /audit-events:
     get:
@@ -1017,6 +1355,8 @@ paths:
                       $ref: "#/components/schemas/AuditEvent"
         "403":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /realms/{id}/audit-events:
     parameters:
@@ -1046,6 +1386,8 @@ paths:
                       $ref: "#/components/schemas/AuditEvent"
         "403":
           $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
 components:
   securitySchemes:
@@ -1123,6 +1465,29 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/ProblemDetail"
+    RateLimited:
+      description: >-
+        Too many requests (`rate_limited`) under the applicable administrative rate-limit policy
+        (`admin.api.read`, `admin.api.write`, `admin.unauth`, or `admin.mfa.verify`). Retry after
+        the dynamic `Retry-After` delay (in seconds).
+      headers:
+        Retry-After:
+          description: Minimum delay in seconds before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    TemporarilyUnavailable:
+      description: >-
+        Service temporarily unavailable (`temporarily_unavailable`), for example when a fail-closed
+        rate-limit store cannot be reached. Retry later.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
 
   schemas:
     ProblemDetail:
@@ -1140,6 +1505,10 @@ components:
           type: string
         instance:
           type: string
+        blocking_attributes:
+          description: Names of attributes that must be cleared before removal.
+          type: array
+          items: { type: string }
         users_count:
           type: integer
         clients_count:
@@ -1173,6 +1542,9 @@ components:
       properties:
         self_registration_enabled:
           type: boolean
+        self_deletion_enabled:
+          type: boolean
+          description: Enables permanent self-service account deletion on the user account portal (requires password and active 2FA).
         mfa_policy:
           type: string
           enum: [optional, required]
@@ -1214,15 +1586,31 @@ components:
         default_locale:
           type: string
           enum: [pt-BR, en]
-        logo_mime:
+      description: |
+        Declarative colors and locale. The logo is not part of the theme: use /realms/{id}/logo.
+        The former logo_mime and logo_base64 fields are refused.
+
+    RealmSubtitle:
+      type: string
+      maxLength: 60
+      description: |
+        Optional plain text shown under the realm name on the sign-in pages. Leading, trailing and
+        repeated whitespace is removed; control and bidirectional override characters are refused;
+        at most 60 characters. An empty string shows nothing (the slug is never shown there).
+
+    RealmLogo:
+      type: [object, "null"]
+      required: [sha256]
+      description: The realm's custom logo; null means the default Identra mark.
+      properties:
+        sha256:
           type: string
-          enum: [image/png, image/webp]
-        logo_base64:
-          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Digest of the stored PNG; changes with every new image.
 
     Realm:
       type: object
-      required: [id, slug, display_name, status, settings, theme, version, created_at, updated_at]
+      required: [id, slug, display_name, subtitle, status, settings, theme, logo, version, created_at, updated_at]
       properties:
         id:
           type: string
@@ -1231,6 +1619,10 @@ components:
           type: string
         display_name:
           type: string
+        subtitle:
+          $ref: "#/components/schemas/RealmSubtitle"
+        logo:
+          $ref: "#/components/schemas/RealmLogo"
         status:
           type: string
           enum: [active, disabled]
@@ -1255,6 +1647,8 @@ components:
           type: string
         display_name:
           type: string
+        subtitle:
+          $ref: "#/components/schemas/RealmSubtitle"
         settings:
           $ref: "#/components/schemas/RealmSettings"
         theme:
@@ -1267,6 +1661,8 @@ components:
           type: integer
         display_name:
           type: string
+        subtitle:
+          $ref: "#/components/schemas/RealmSubtitle"
         status:
           type: string
           enum: [active, disabled]
@@ -1332,7 +1728,7 @@ components:
           description: Whether the self-registration page asks for this attribute (default true; required attributes are always shown).
         sensitive:
           type: boolean
-          description: Masked in listings and never released as a token claim.
+          description: Masked in user listings and all Management API responses. Authorized administrators receive original values in detail, create and update responses. Never released as a token claim.
         verification_required:
           type: boolean
         validation:
@@ -1500,10 +1896,11 @@ components:
     ServiceAccount:
       type: object
       description: >
-        Machine-to-machine access for a confidential client with JWT access tokens: the client
-        obtains its own token with the client_credentials grant (client_secret_basic) and calls the
-        realm management API (/realms/{slug}/api/v1, see api/management-openapi.yaml) with the
-        permissions listed, always limited to its own realm. A client with a service account needs
+        Machine-to-machine access for a confidential client with DPoP-bound JWT access tokens:
+        the client authenticates client_credentials with private_key_jwt and calls the realm
+        management API (/realms/{slug}/api/v1, see api/management-openapi.yaml) with DPoP and
+        HTTP Message Signatures. It uses the permissions listed, always limited to its own realm,
+        and has no client credential management authority. A client with a service account needs
         no redirect URI. Scopes starting with "identra:" are reserved and cannot be listed in
         allowed_scopes or default_scopes.
       required: [enabled, permissions]
@@ -1554,10 +1951,12 @@ components:
           items:
             type: string
         allowed_origins:
+          description: Exact HTTPS origins without paths, trailing slashes, credentials, queries, fragments or wildcards. HTTP is allowed for loopback only.
           type: array
           items:
             type: string
         audiences:
+          description: Nonempty identifiers without surrounding whitespace or control characters.
           type: array
           items:
             type: string
@@ -1566,10 +1965,12 @@ components:
           items:
             type: string
         default_scopes:
+          description: Suggested scopes for integration examples. Must be allowed by this client. The server never grants them automatically. The openid scope is implicit in the configuration.
           type: array
           items:
             type: string
         backchannel_logout_uri:
+          description: Absolute URL without user information or fragment, subject to the logout transport policy. HTTPS is required in production. An empty string disables delivery.
           type: string
         settings:
           $ref: "#/components/schemas/ClientSettings"
@@ -1605,10 +2006,12 @@ components:
           items:
             type: string
         allowed_origins:
+          description: Exact HTTPS origins without paths, trailing slashes, credentials, queries, fragments or wildcards. HTTP is allowed for loopback only.
           type: array
           items:
             type: string
         audiences:
+          description: Nonempty identifiers without surrounding whitespace or control characters.
           type: array
           items:
             type: string
@@ -1618,10 +2021,12 @@ components:
           items:
             type: string
         default_scopes:
+          description: Suggested scopes for integration examples. Must be allowed by this client. The server never grants them automatically. The openid scope is implicit in the configuration.
           type: array
           items:
             type: string
         backchannel_logout_uri:
+          description: Absolute URL without user information or fragment, subject to the logout transport policy. HTTPS is required in production. An empty string disables delivery.
           type: string
         settings:
           $ref: "#/components/schemas/ClientSettings"
@@ -1647,10 +2052,12 @@ components:
           items:
             type: string
         allowed_origins:
+          description: Exact HTTPS origins without paths, trailing slashes, credentials, queries, fragments or wildcards. HTTP is allowed for loopback only.
           type: array
           items:
             type: string
         audiences:
+          description: Nonempty identifiers without surrounding whitespace or control characters.
           type: array
           items:
             type: string
@@ -1660,13 +2067,94 @@ components:
           items:
             type: string
         default_scopes:
+          description: Suggested scopes for integration examples. Must be allowed by this client. The server never grants them automatically. The openid scope is implicit in the configuration.
           type: array
           items:
             type: string
         backchannel_logout_uri:
+          description: Absolute URL without user information or fragment, subject to the logout transport policy. HTTPS is required in production. An empty string disables delivery.
           type: string
         settings:
           $ref: "#/components/schemas/ClientSettings"
+
+    RegisterClientKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [purpose, kid, public_jwk]
+      properties:
+        purpose:
+          type: string
+          enum: [client_auth, http_signature]
+        kid:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,128}$"
+        public_jwk:
+          type: object
+          description: Public EC P-256 JWK; private material, symmetric keys and incompatible metadata are rejected.
+        description:
+          type: string
+          maxLength: 256
+        not_before:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    ClientPublicKey:
+      type: object
+      required: [id, realm_id, client_ref_id, purpose, kid, public_jwk, thumbprint_jkt, created_at, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        realm_id:
+          type: string
+          format: uuid
+        client_ref_id:
+          type: string
+          format: uuid
+        purpose:
+          type: string
+          enum: [client_auth, http_signature]
+        kid:
+          type: string
+        public_jwk:
+          type: object
+        thumbprint_jkt:
+          type: string
+          description: RFC 7638 base64url SHA-256 thumbprint.
+        description:
+          type: string
+        not_before:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [active, pending, expired, revoked]
+
+    CredentialDelegate:
+      type: object
+      required: [administrator_id, email, granted]
+      properties:
+        administrator_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        granted:
+          type: boolean
+          description: Explicit delegation by a global administrator; false by default.
 
     RealmKeyMetadata:
       type: object

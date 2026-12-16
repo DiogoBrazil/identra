@@ -1,0 +1,149 @@
+---
+title: Tokens e sessão
+description: "Callback, troca do code com o desafio de nonce DPoP, verificação do ID token, armazenamento, /userinfo e renovação."
+---
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../../components/Shot.astro';
+import Snippet from '../../../../components/Snippet.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+## Callback
+
+O Identra redireciona o navegador para o `redirect_uri` com `code` e `state`, ou com `error`,
+`error_description` e `state` quando o login falha (por exemplo `access_denied` quando o usuário
+recusa o consentimento, ou `login_required` com `prompt=none`).
+
+<Snippet file="spa-typescript/src/oidc/client.ts" region="callback" />
+
+Descarte `state` e `code_verifier` no primeiro uso, com sucesso ou erro: um `code` vale uma vez e
+por pouco tempo.
+
+## Troca do code e o desafio de nonce
+
+Toda requisição ao `/token` leva um cabeçalho `DPoP` com uma prova nova. O Identra **sempre**
+exige um nonce do servidor nessa prova: a primeira tentativa responde
+
+```http
+HTTP/1.1 400 Bad Request
+DPoP-Nonce: <valor>
+Content-Type: application/json
+
+{"error":"use_dpop_nonce","error_description":"fresh DPoP nonce is required"}
+```
+
+e a aplicação repete a mesma requisição **uma vez**, com uma prova nova que inclui o `nonce`.
+Guarde o último `DPoP-Nonce` recebido para a próxima chamada ao `/token`.
+
+<Snippet file="spa-typescript/src/oidc/client.ts" region="token-request" />
+
+### A prova DPoP
+
+A prova é um JWT assinado pela chave DPoP. O Identra aceita exatamente estes campos:
+
+| Parte | Campos |
+|---|---|
+| Cabeçalho | `typ: "dpop+jwt"`, `alg: "ES256"` e `jwk` com só `kty`, `crv`, `x`, `y` (a chave pública; nada de `kid`, `jku`, `x5c`) |
+| Corpo | `jti` (aleatório, até 256 caracteres, uso único), `htm` (método), `htu` (URL sem query nem fragmento), `iat`, e, quando aplicável, `nonce` e `ath` (hash SHA-256 do token de acesso, base64url) |
+
+A prova vale por 60 segundos (com 5 s de tolerância de relógio) e não pode ser reutilizada.
+
+<Snippet file="spa-typescript/src/oidc/dpop.ts" region="proof" />
+
+### Resposta
+
+```json
+{
+  "access_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6ImF0K2p3dCJ9...",
+  "token_type": "DPoP",
+  "expires_in": 300,
+  "id_token": "eyJhbGciOiJFUzI1NiIs...",
+  "refresh_token": "...",
+  "scope": "openid profile email offline_access"
+}
+```
+
+`token_type` é sempre `DPoP`. O `refresh_token` só vem com o escopo `offline_access` e
+**Emitir token de atualização** ligado na aplicação.
+
+## Verificação do ID token
+
+O ID token diz **quem** entrou nesta aplicação. Verifique antes de usá-lo:
+
+<Snippet file="spa-typescript/src/oidc/client.ts" region="verify-id-token" />
+
+Um ID token real do exemplo (valores locais e fictícios):
+
+```json
+{
+  "iss": "https://sso.example.com/realms/acme",
+  "sub": "01a276ce-f599-7596-b699-da2f0ef0b8bd",
+  "aud": ["acme-web"],
+  "azp": "acme-web",
+  "client_id": "acme-web",
+  "auth_time": 1797289690,
+  "iat": 1797289690,
+  "exp": 1797289990,
+  "nonce": "S0bcF7oIecaYKHTuTbfEUw",
+  "sid": "01a276d0-4669-76dd-bf1f-7384f5599a6f",
+  "acr": "1",
+  "amr": ["pwd"],
+  "at_hash": "-z7fynM7ox8zxYd3ANkkPA",
+  "c_hash": "jtWijOYoQnvkJjBt88Yc0Q"
+}
+```
+
+<Aside type="note" title="Onde estão o nome e o e-mail?">
+Por padrão, as declarações padrão (`name`, `email`...) ficam só no `/userinfo`. Para recebê-las no
+ID token, ative **Incluir declarações padrão no ID token** na aplicação.
+</Aside>
+
+<Shot name="client-edit-claims" alt="Seção Declarações do token da aplicação, com as caixas Incluir declarações padrão no ID token e Incluir declarações padrão no token de acesso, e o botão Adicionar declaração." />
+
+## Dados do usuário: `/userinfo`
+
+`/userinfo` é um recurso protegido como qualquer API: exige `Authorization: DPoP` e uma prova com
+`ath`, assinada pela chave do token. Não exige nonce. Se `/userinfo` responder `401`, o exemplo
+tenta renovar o token e repete a chamada **uma vez**; se a renovação falhar, limpa a sessão local e
+sinaliza `login_required`.
+
+<Snippet file="spa-typescript/src/oidc/client.ts" region="userinfo" />
+
+```json
+{
+  "sub": "01a276ce-f599-7596-b699-da2f0ef0b8bd",
+  "name": "Bruno Lima",
+  "email": "bruno@example.com",
+  "email_verified": true
+}
+```
+
+`email_verified` diz se o usuário confirmou o e-mail escolhido em
+**Atributo de e-mail** do domínio. Só aparece junto com `email`, e é `false` quando a declaração `email`
+vem de outro atributo.
+
+## Onde guardar os tokens
+
+<Snippet file="spa-typescript/src/oidc/client.ts" region="session" />
+
+| Opção | Prós | Contras |
+|---|---|---|
+| Só em memória | Nada persiste; maior isolamento | Recarregar a página exige novo login (rápido se a sessão SSO estiver ativa) |
+| `sessionStorage` (o exemplo) | Sobrevive ao recarregamento; isolado por aba | Legível por scripts da página |
+| Backend-for-frontend | Tokens nunca chegam ao navegador | Exige um servidor e cookies de sessão próprios |
+
+Como os tokens do Identra são vinculados à chave DPoP **não exportável**, um script que os leia
+não consegue usá-los fora desta página. Isso reduz, mas não elimina, o impacto de um XSS:
+proteja a página com CSP e sem scripts de terceiros desnecessários.
+
+## Renovação
+
+<Diagram name="refresh" alt="Renovação: o frontend envia o refresh token com uma prova da mesma chave e recebe novo access token e novo refresh token; reusar o refresh token anterior resulta em invalid_grant e revoga toda a família." />
+
+- Use a **mesma chave DPoP** do login: o token de atualização de uma aplicação pública está preso
+  a ela.
+- Guarde sempre o **novo** `refresh_token`. Reusar o anterior responde `invalid_grant` e revoga
+  toda a família, encerrando a sessão desta aplicação (comportamento verificado).
+- Evite renovações simultâneas: o exemplo compartilha uma única requisição entre chamadas
+  concorrentes.
+- Sem refresh token, a sessão local expirada é descartada automaticamente ao pedir um token novo.
+- `invalid_grant` significa que é preciso entrar de novo (sessão encerrada, expirada ou revogada).

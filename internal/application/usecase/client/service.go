@@ -1,18 +1,12 @@
-// Package client implements application use cases for OAuth 2.0 / OIDC clients and confidential secrets.
+// Package client implements application use cases for OAuth 2.0 / OIDC clients and asymmetric credentials.
 package client
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
@@ -32,16 +26,45 @@ type SchemaLookup interface {
 
 // Service manages OAuth 2.0 / OIDC clients and confidential credentials within a realm.
 type Service struct {
-	repo  outbound.ClientRepository
-	tx    outbound.TxManager
-	audit inbound.AuditUseCase
+	repo         outbound.ClientRepository
+	keyRepo      outbound.ClientPublicKeyRepository
+	keyValidator outbound.ClientPublicKeyValidator
+	tx           outbound.TxManager
+	audit        inbound.AuditUseCase
 	// schemas validates claim mappings against the published user schema; nil skips that check.
-	schemas SchemaLookup
+	schemas        SchemaLookup
+	callbackPolicy func(string) error
 }
 
 // NewService creates a client Service.
-func NewService(repo outbound.ClientRepository, tx outbound.TxManager, audit inbound.AuditUseCase, schemas SchemaLookup) *Service {
-	return &Service{repo: repo, tx: tx, audit: audit, schemas: schemas}
+func NewService(
+	repo outbound.ClientRepository,
+	keyRepo outbound.ClientPublicKeyRepository,
+	keyValidator outbound.ClientPublicKeyValidator,
+	tx outbound.TxManager,
+	audit inbound.AuditUseCase,
+	schemas SchemaLookup,
+	options ...Option,
+) *Service {
+	svc := &Service{
+		repo:         repo,
+		keyRepo:      keyRepo,
+		keyValidator: keyValidator,
+		tx:           tx,
+		audit:        audit,
+		schemas:      schemas,
+	}
+	for _, opt := range options {
+		opt(svc)
+	}
+	return svc
+}
+
+// Option configures the validation policy used by the deployment.
+type Option func(*Service)
+
+func WithCallbackPolicy(validate func(string) error) Option {
+	return func(s *Service) { s.callbackPolicy = validate }
 }
 
 func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params inbound.CreateClientParams) (inbound.CreateClientResult, error) {
@@ -90,9 +113,12 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 		return inbound.CreateClientResult{}, err
 	}
 
+	if err := validateRegularScopes(params.AllowedScopes, params.DefaultScopes); err != nil {
+		return inbound.CreateClientResult{}, err
+	}
 	allowedScopes := normalizeScopes(params.AllowedScopes, []string{"openid", "profile", "email", "phone", "offline_access"})
 	defaultScopes := normalizeScopes(params.DefaultScopes, []string{"openid"})
-	if err := validateRegularScopes(allowedScopes, defaultScopes); err != nil {
+	if err := s.validateConfiguration(params.AllowedOrigins, params.Audiences, params.BackChannelLogoutURI, allowedScopes, defaultScopes); err != nil {
 		return inbound.CreateClientResult{}, err
 	}
 	if err := validateMappingScopes(settings, allowedScopes); err != nil {
@@ -100,11 +126,6 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 	}
 	if err := s.validateClaimSources(ctx, realmID, settings); err != nil {
 		return inbound.CreateClientResult{}, err
-	}
-
-	var rawSecret, secretHash string
-	if params.ClientType == cliententity.TypeConfidential {
-		rawSecret, secretHash = generateClientSecret()
 	}
 
 	id := uuid.NewV7()
@@ -131,7 +152,7 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 	var created cliententity.Client
 	run := func(txCtx context.Context) error {
 		var err error
-		created, err = s.repo.Create(txCtx, c, secretHash)
+		created, err = s.repo.Create(txCtx, c)
 		if err != nil {
 			return err
 		}
@@ -150,7 +171,7 @@ func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType strin
 	if err != nil {
 		return inbound.CreateClientResult{}, err
 	}
-	return inbound.CreateClientResult{Client: created, PlainSecret: rawSecret}, nil
+	return inbound.CreateClientResult{Client: created}, nil
 }
 
 func (s *Service) GetByID(ctx context.Context, realmID, id uuid.UUID) (cliententity.Client, error) {
@@ -163,7 +184,7 @@ func (s *Service) GetByClientID(ctx context.Context, realmID uuid.UUID, clientID
 
 func (s *Service) List(ctx context.Context, realmID uuid.UUID, limit, offset int) ([]cliententity.Client, error) {
 	if limit <= 0 || limit > 100 {
-		limit = 25
+		return nil, errors.New("limit must be between 1 and 100")
 	}
 	if offset < 0 {
 		offset = 0
@@ -203,41 +224,55 @@ func (s *Service) Update(ctx context.Context, realmID uuid.UUID, actorType strin
 			return cliententity.Client{}, err
 		}
 	}
+	if err := validateRegularScopes(params.AllowedScopes, params.DefaultScopes); err != nil {
+		return cliententity.Client{}, err
+	}
+
 	if params.AllowedScopes != nil {
 		params.AllowedScopes = normalizeScopes(params.AllowedScopes, []string{"openid"})
 	}
 	if params.DefaultScopes != nil {
 		params.DefaultScopes = normalizeScopes(params.DefaultScopes, []string{"openid"})
 	}
-	if err := validateRegularScopes(params.AllowedScopes, params.DefaultScopes); err != nil {
-		return cliententity.Client{}, err
-	}
-
 	var updated cliententity.Client
 	run := func(txCtx context.Context) error {
-		if params.Settings != nil || params.AllowedScopes != nil || params.RedirectURIs != nil {
-			cur, err := s.repo.GetByID(txCtx, realmID, params.ID)
-			if err != nil {
-				return err
-			}
-			settings, scopes, redirects := cur.Settings, cur.AllowedScopes, cur.RedirectURIs
-			if params.Settings != nil {
-				settings = *params.Settings
-			}
-			if params.AllowedScopes != nil {
-				scopes = params.AllowedScopes
-			}
-			if params.RedirectURIs != nil {
-				redirects = params.RedirectURIs
-			}
-			if err := validateClientShape(cur.ClientType, settings, redirects); err != nil {
-				return err
-			}
-			if err := validateMappingScopes(settings, scopes); err != nil {
-				return err
-			}
+		cur, err := s.repo.GetByID(txCtx, realmID, params.ID)
+		if err != nil {
+			return err
 		}
-		var err error
+		settings, scopes, redirects := cur.Settings, cur.AllowedScopes, cur.RedirectURIs
+		defaults, origins, audiences, callback := cur.DefaultScopes, cur.AllowedOrigins, cur.Audiences, cur.BackChannelLogoutURI
+		if params.DefaultScopes != nil {
+			defaults = params.DefaultScopes
+		}
+		if params.AllowedOrigins != nil {
+			origins = params.AllowedOrigins
+		}
+		if params.Audiences != nil {
+			audiences = params.Audiences
+		}
+		if params.BackChannelLogoutURI != nil {
+			callback = *params.BackChannelLogoutURI
+		}
+
+		if params.Settings != nil {
+			settings = *params.Settings
+		}
+		if params.AllowedScopes != nil {
+			scopes = params.AllowedScopes
+		}
+		if params.RedirectURIs != nil {
+			redirects = params.RedirectURIs
+		}
+		if err := validateClientShape(cur.ClientType, settings, redirects); err != nil {
+			return err
+		}
+		if err := validateMappingScopes(settings, scopes); err != nil {
+			return err
+		}
+		if err := s.validateConfiguration(origins, audiences, callback, scopes, defaults); err != nil {
+			return err
+		}
 		updated, err = s.repo.Update(txCtx, realmID, params)
 		if err != nil {
 			return err
@@ -280,6 +315,24 @@ func (s *Service) Disable(ctx context.Context, realmID uuid.UUID, actorType stri
 
 func (s *Service) Delete(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, id uuid.UUID, expectedVersion int) error {
 	run := func(txCtx context.Context) error {
+		if s.keyRepo == nil || s.tx == nil || s.audit == nil {
+			return errors.New("credential custody is unavailable")
+		}
+		if err := s.keyRepo.LockClientForDeletion(txCtx, realmID, id); err != nil {
+			return err
+		}
+		keys, err := s.keyRepo.ListPublicKeys(txCtx, realmID, id)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if key.RevokedAt != nil {
+				continue
+			}
+			if _, err := s.RevokePublicKey(txCtx, realmID, actorType, actorID, id, key.ID); err != nil {
+				return err
+			}
+		}
 		cur, err := s.repo.GetByID(txCtx, realmID, id)
 		if err != nil {
 			return err
@@ -301,65 +354,194 @@ func (s *Service) Delete(ctx context.Context, realmID uuid.UUID, actorType strin
 	return txaudit.InRealm(ctx, s.tx, realmID, run)
 }
 
-func (s *Service) RotateSecret(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, clientRefID uuid.UUID, gracePeriod time.Duration) (string, error) {
-	if gracePeriod < 0 || gracePeriod > cliententity.MaxSecretGracePeriod {
-		return "", fmt.Errorf("%w: grace_period_seconds must be 0..604800", cliententity.ErrInvalidClientConfig)
+func (s *Service) CanManageCredentials(ctx context.Context, realmID, actorID uuid.UUID) (bool, error) {
+	err := s.keyRepo.RequireCredentialAuthority(ctx, realmID, actorID, false)
+	if errors.Is(err, cliententity.ErrCredentialAuthority) {
+		return false, nil
 	}
-	c, err := s.repo.GetByID(ctx, realmID, clientRefID)
+	return err == nil, err
+}
+
+func (s *Service) ListCredentialDelegates(ctx context.Context, realmID, actorID uuid.UUID) ([]cliententity.CredentialDelegate, error) {
+	var members []cliententity.CredentialDelegate
+	err := s.tx.WithinRealm(ctx, realmID, func(ctx context.Context) error {
+		if err := s.keyRepo.RequireCredentialAuthority(ctx, realmID, actorID, true); err != nil {
+			return err
+		}
+		var err error
+		members, err = s.keyRepo.ListCredentialDelegates(ctx, realmID)
+		return err
+	})
+	return members, err
+}
+
+func (s *Service) SetCredentialDelegation(ctx context.Context, realmID, actorID, targetID uuid.UUID, granted bool) error {
+	return s.tx.WithinRealm(ctx, realmID, func(ctx context.Context) error {
+		if err := s.keyRepo.RequireCredentialAuthority(ctx, realmID, actorID, true); err != nil {
+			return err
+		}
+		if err := s.keyRepo.SetCredentialDelegation(ctx, realmID, targetID, granted); err != nil {
+			return err
+		}
+		event := "client.credential_delegation.revoked"
+		if granted {
+			event = "client.credential_delegation.granted"
+		}
+		return s.audit.Record(ctx, auditentity.Event{RealmID: &realmID, ActorType: auditentity.ActorAdministrator, ActorID: &actorID, ResourceType: "administrator", ResourceID: targetID.String(), EventType: event, Outcome: auditentity.OutcomeSuccess})
+	})
+}
+
+func (s *Service) authorizeKeyMutation(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID) error {
+	if actorType != auditentity.ActorAdministrator || actorID == nil {
+		return cliententity.ErrCredentialAuthority
+	}
+	return s.keyRepo.RequireCredentialAuthority(ctx, realmID, *actorID, false)
+}
+
+func (s *Service) RegisterPublicKey(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params inbound.RegisterClientKeyParams) (cliententity.ClientPublicKey, error) {
+	if s.keyRepo == nil || s.keyValidator == nil {
+		return cliententity.ClientPublicKey{}, fmt.Errorf("%w: client public keys are not configured", cliententity.ErrInvalidClientKey)
+	}
+	if !cliententity.IsValidPurpose(params.Purpose) {
+		return cliententity.ClientPublicKey{}, fmt.Errorf("%w: purpose must be client_auth or http_signature", cliententity.ErrInvalidClientKey)
+	}
+	kid := strings.TrimSpace(params.KID)
+	if err := cliententity.ValidateKID(kid); err != nil {
+		return cliententity.ClientPublicKey{}, err
+	}
+	desc := strings.TrimSpace(params.Description)
+	if len(desc) > 256 {
+		return cliententity.ClientPublicKey{}, fmt.Errorf("%w: description must be at most 256 characters", cliententity.ErrInvalidClientKey)
+	}
+	if params.NotBefore != nil && params.ExpiresAt != nil && !params.ExpiresAt.After(*params.NotBefore) {
+		return cliententity.ClientPublicKey{}, fmt.Errorf("%w: expires_at must be after not_before", cliententity.ErrInvalidClientKey)
+	}
+	validated, err := s.keyValidator.ValidatePublicJWK(params.Purpose, kid, params.PublicJWK)
 	if err != nil {
-		return "", err
-	}
-	if c.ClientType != cliententity.TypeConfidential {
-		return "", fmt.Errorf("%w: public clients do not have secrets", cliententity.ErrInvalidClientConfig)
+		return cliententity.ClientPublicKey{}, err
 	}
 
-	raw, hash := generateClientSecret()
-	var prevExpires *time.Time
-	if gracePeriod > 0 {
-		t := time.Now().UTC().Add(gracePeriod)
-		prevExpires = &t
-	}
-
+	var registered cliententity.ClientPublicKey
 	run := func(txCtx context.Context) error {
-		if err := s.repo.RotateSecret(txCtx, realmID, clientRefID, hash, "rotated", prevExpires); err != nil {
+		if err := s.authorizeKeyMutation(txCtx, realmID, actorType, actorID); err != nil {
+			return err
+		}
+
+		c, err := s.repo.GetByID(txCtx, realmID, params.ClientRefID)
+		if err != nil {
+			return err
+		}
+		if c.ClientType != cliententity.TypeConfidential {
+			return cliententity.ErrPublicClientKeysUnsupported
+		}
+		registered, err = s.keyRepo.RegisterPublicKey(txCtx, cliententity.ClientPublicKey{
+			ID:            uuid.NewV7(),
+			RealmID:       realmID,
+			ClientRefID:   params.ClientRefID,
+			Purpose:       params.Purpose,
+			KID:           kid,
+			PublicJWK:     validated.CanonicalJWK,
+			Thumbprint:    validated.Thumbprint,
+			ThumbprintJKT: validated.ThumbprintJKT,
+			Description:   desc,
+			NotBefore:     params.NotBefore,
+			ExpiresAt:     params.ExpiresAt,
+		})
+		if err != nil {
 			return err
 		}
 		return txaudit.Record(txCtx, s.audit, auditentity.Event{
 			RealmID:      &realmID,
-			EventType:    "client.secret.rotated",
+			EventType:    "client.key.registered",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "client_public_key",
+			ResourceID:   registered.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata: map[string]any{
+				"client_ref_id":  params.ClientRefID.String(),
+				"client_id":      c.ClientID,
+				"purpose":        string(params.Purpose),
+				"kid":            kid,
+				"thumbprint_jkt": validated.ThumbprintJKT,
+			},
+		})
+	}
+	if err := txaudit.InRealm(ctx, s.tx, realmID, run); err != nil {
+		return cliententity.ClientPublicKey{}, err
+	}
+	return registered, nil
+}
+
+func (s *Service) ListPublicKeys(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, clientRefID uuid.UUID) ([]cliententity.ClientPublicKey, error) {
+	if s.keyRepo == nil || s.tx == nil {
+		return nil, fmt.Errorf("%w: client public keys are not configured", cliententity.ErrInvalidClientKey)
+	}
+	var keys []cliententity.ClientPublicKey
+	err := txaudit.InRealm(ctx, s.tx, realmID, func(txCtx context.Context) error {
+		if err := s.authorizeKeyMutation(txCtx, realmID, actorType, actorID); err != nil {
+			return err
+		}
+		client, err := s.repo.GetByID(txCtx, realmID, clientRefID)
+		if err != nil {
+			return err
+		}
+		keys, err = s.keyRepo.ListPublicKeys(txCtx, realmID, clientRefID)
+		if err != nil {
+			return err
+		}
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "client.keys.listed",
 			ActorType:    actorType,
 			ActorID:      actorID,
 			ResourceType: "client",
 			ResourceID:   clientRefID.String(),
 			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"client_id": client.ClientID},
 		})
-	}
-	err = txaudit.InRealm(ctx, s.tx, realmID, run)
+	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return raw, nil
+	return keys, nil
 }
 
-func (s *Service) VerifySecret(ctx context.Context, realmID uuid.UUID, clientID, rawSecret string) error {
-	if rawSecret == "" {
-		return cliententity.ErrInvalidClientSecret
+func (s *Service) RevokePublicKey(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, clientRefID, keyID uuid.UUID) (cliententity.ClientPublicKey, error) {
+	if s.keyRepo == nil {
+		return cliententity.ClientPublicKey{}, fmt.Errorf("%w: client public keys are not configured", cliententity.ErrInvalidClientKey)
 	}
-	hashes, err := s.repo.ListActiveSecretHashes(ctx, realmID, clientID)
-	if err != nil || len(hashes) == 0 {
-		return cliententity.ErrInvalidClientSecret
-	}
-	candidate := hashClientSecret(rawSecret)
-	matched := false
-	for _, h := range hashes {
-		if subtle.ConstantTimeCompare([]byte(candidate), []byte(h)) == 1 {
-			matched = true
+	var revoked cliententity.ClientPublicKey
+	run := func(txCtx context.Context) error {
+		if err := s.authorizeKeyMutation(txCtx, realmID, actorType, actorID); err != nil {
+			return err
 		}
+
+		var err error
+		revoked, err = s.keyRepo.RevokePublicKey(txCtx, realmID, clientRefID, keyID)
+		if err != nil {
+			return err
+		}
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "client.key.revoked",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "client_public_key",
+			ResourceID:   revoked.ID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata: map[string]any{
+				"client_ref_id":  clientRefID.String(),
+				"purpose":        string(revoked.Purpose),
+				"kid":            revoked.KID,
+				"thumbprint_jkt": revoked.ThumbprintJKT,
+			},
+		})
 	}
-	if !matched {
-		return cliententity.ErrInvalidClientSecret
+	if err := txaudit.InRealm(ctx, s.tx, realmID, run); err != nil {
+		return cliententity.ClientPublicKey{}, err
 	}
-	return nil
+	return revoked, nil
 }
 
 // validateClaimSources verifies that every custom claim mapping in settings references
@@ -410,6 +592,9 @@ func validateClientShape(clientType cliententity.ClientType, settings cliententi
 func validateRegularScopes(lists ...[]string) error {
 	for _, list := range lists {
 		for _, scope := range list {
+			if scope == "" || strings.IndexFunc(scope, func(r rune) bool { return r < 0x21 || r > 0x7e || r == '"' || r == '\\' }) >= 0 {
+				return fmt.Errorf("%w: invalid scope", cliententity.ErrInvalidClientConfig)
+			}
 			if cliententity.IsReservedScope(scope) {
 				return fmt.Errorf("%w: scope %q is reserved for service account permissions", cliententity.ErrInvalidClientConfig, scope)
 			}
@@ -435,14 +620,19 @@ func normalizeScopes(in, fallback []string) []string {
 	return out
 }
 
-func generateClientSecret() (raw, hash string) {
-	buf := make([]byte, 32)
-	rand.Read(buf)
-	raw = "identra_cs_" + base64.RawURLEncoding.EncodeToString(buf)
-	return raw, hashClientSecret(raw)
-}
-
-func hashClientSecret(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
+func (s *Service) validateConfiguration(origins, audiences []string, callback string, allowed, defaults []string) error {
+	if err := cliententity.ValidateEndpoints(origins, audiences, callback, s.callbackPolicy != nil); err != nil {
+		return err
+	}
+	if callback != "" && s.callbackPolicy != nil {
+		if err := s.callbackPolicy(callback); err != nil {
+			return fmt.Errorf("%w: backchannel_logout_uri rejected by callback policy", cliententity.ErrInvalidClientConfig)
+		}
+	}
+	for _, scope := range defaults {
+		if scope != "openid" && !slices.Contains(allowed, scope) {
+			return fmt.Errorf("%w: default scope %q is not allowed", cliententity.ErrInvalidClientConfig, scope)
+		}
+	}
+	return nil
 }

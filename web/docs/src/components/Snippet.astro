@@ -1,0 +1,17 @@
+---
+// Shows a region of a file from examples/, delimited by "#region <name>" / "#endregion <name>"
+// comments. The portal never keeps its own copy of example code: what is shown is what runs
+// (and is tested) in examples/. The build fails when a file or region is missing.
+import { Code } from '@astrojs/starlight/components';
+import { exampleCode } from '../lib/examples';
+
+interface Props {
+	file: string; // path under examples/, e.g. "spa-typescript/src/oidc/pkce.ts"
+	region?: string;
+	title?: string;
+}
+const { file, region, title } = Astro.props;
+const { code, lang } = exampleCode(file, region);
+---
+
+<Code code={code} lang={lang} title={title ?? `examples/${file}`} />

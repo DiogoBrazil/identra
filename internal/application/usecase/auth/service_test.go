@@ -12,6 +12,8 @@ import (
 	"time"
 	"uuid"
 
+	"golang.org/x/time/rate"
+
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
@@ -229,11 +231,11 @@ func (m *memAuthRepo) GetPasswordCredential(_ context.Context, realmID, userID u
 	return h, nil
 }
 
-func (m *memAuthRepo) UpdatePasswordCredential(_ context.Context, realmID, userID uuid.UUID, newHash string) error {
+func (m *memAuthRepo) UpdatePasswordCredential(_ context.Context, realmID, userID uuid.UUID, verifiedHash, newHash string) error {
 	m.idRepo.mu.Lock()
 	defer m.idRepo.mu.Unlock()
-	if m.idRepo.creds[realmID] == nil {
-		m.idRepo.creds[realmID] = make(map[uuid.UUID]string)
+	if verifiedHash == "" || m.idRepo.creds[realmID][userID] != verifiedHash {
+		return authentity.ErrInvalidCredentials
 	}
 	m.idRepo.creds[realmID][userID] = newHash
 	return nil
@@ -345,6 +347,35 @@ func (m *memAuthRepo) RevokeAllUserSessions(_ context.Context, realmID, userID u
 	return nil, nil
 }
 
+func (m *memAuthRepo) DeleteUserAccount(_ context.Context, realmID, userID, sessionID uuid.UUID, verifiedHash string) ([]authentity.LogoutTarget, error) {
+	m.idRepo.mu.Lock()
+	defer m.idRepo.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.idRepo.creds[realmID][userID] != verifiedHash {
+		return nil, authentity.ErrInvalidCredentials
+	}
+	sess, ok := m.sessions[realmID][sessionID]
+	if !ok || sess.UserID != userID || sess.RevokedAt != nil {
+		return nil, authentity.ErrSessionInvalid
+	}
+	var targets []authentity.LogoutTarget
+	for id, s := range m.sessions[realmID] {
+		if s.UserID == userID && s.RevokedAt == nil {
+			targets = append(targets, authentity.LogoutTarget{
+				ClientID:  "app-web",
+				URI:       "https://app.example.test/bcl",
+				SessionID: id,
+				UserID:    userID,
+			})
+			delete(m.sessions[realmID], id)
+		}
+	}
+	delete(m.idRepo.users[realmID], userID)
+	delete(m.idRepo.creds[realmID], userID)
+	return targets, nil
+}
+
 func setupAuthTestService(t *testing.T, selfReg bool) (*Service, *identityusecase.Service, *memAuthRepo, *memIdentityRepo, realmentity.Realm) {
 	t.Helper()
 	ctx := context.Background()
@@ -355,11 +386,24 @@ func setupAuthTestService(t *testing.T, selfReg bool) (*Service, *identityusecas
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	auditSvc := auditusecase.NewService(&fakes.AuditRepository{})
 	idSvc := identityusecase.NewService(idRepo, hasher, indexHasher, nil, nil, nil, nil)
-	rl := ratelimit.NewMultiDimRateLimiter(
-		ratelimit.RateLimitRule{MaxAttempts: 50, Window: time.Minute},
-		ratelimit.RateLimitRule{MaxAttempts: 20, Window: time.Minute},
-		ratelimit.RateLimitRule{MaxAttempts: 5, Window: time.Minute},
-	)
+	cat := ratelimit.DefaultCatalog()
+	cat.Policies[outbound.PolicyAuthLoginFail] = ratelimit.PolicySpec{
+		Scope: ratelimit.ScopeLocal,
+		Rules: map[string]ratelimit.Rule{
+			outbound.DimIPID: {Rate: rate.Limit(1.0 / 60.0), Burst: 5},
+			outbound.DimID:   {Rate: rate.Limit(1.0 / 60.0), Burst: 5},
+		},
+	}
+	cat.Policies[outbound.PolicyAuthLoginFailUser] = ratelimit.PolicySpec{
+		Scope: ratelimit.ScopeLocal,
+		Rules: map[string]ratelimit.Rule{
+			outbound.DimUser: {Rate: rate.Limit(1.0 / 60.0), Burst: 5},
+		},
+	}
+	rl, err := ratelimit.NewMemoryLimiter(ratelimit.MemoryOptions{Catalog: cat})
+	if err != nil {
+		t.Fatal(err)
+	}
 	authSvc := NewService(ServiceDeps{
 		Repo:        authRepo,
 		Identity:    idSvc,
@@ -498,5 +542,152 @@ func TestLoginRateLimitCountsIdentifierVariantsTogether(t *testing.T) {
 	}
 	if _, err := authSvc.AuthenticatePassword(ctx, rl, "Victim@example.com", "guess-password-0000", "198.51.100.99", "ua"); !errors.Is(err, authentity.ErrRateLimited) {
 		t.Fatalf("expected the 6th attempt on the same account to be limited regardless of spelling, got %v", err)
+	}
+}
+
+type recordingLogoutNotifier struct {
+	targets []authentity.LogoutTarget
+}
+
+func (n *recordingLogoutNotifier) NotifyLogout(_ context.Context, _ uuid.UUID, _ string, targets []authentity.LogoutTarget) {
+	n.targets = append(n.targets, targets...)
+}
+
+type stubAccountMFA struct {
+	enabled     bool
+	verifyErr   error
+	verifyCalls int
+}
+
+func (s *stubAccountMFA) EnrollTOTP(context.Context, realmentity.Realm, uuid.UUID, string) (authentity.TOTPEnrollment, error) {
+	return authentity.TOTPEnrollment{}, nil
+}
+func (s *stubAccountMFA) ConfirmTOTP(context.Context, realmentity.Realm, uuid.UUID, string, *uuid.UUID) ([]string, error) {
+	return nil, nil
+}
+func (s *stubAccountMFA) VerifyTOTP(context.Context, uuid.UUID, uuid.UUID, string) error { return nil }
+func (s *stubAccountMFA) ConsumeRecoveryCode(context.Context, uuid.UUID, uuid.UUID, string) error {
+	return nil
+}
+func (s *stubAccountMFA) VerifySecondFactor(_ context.Context, _, _ uuid.UUID, code string) error {
+	s.verifyCalls++
+	if s.verifyErr != nil {
+		return s.verifyErr
+	}
+	if code != "654321" {
+		return authentity.ErrInvalidMFACode
+	}
+	return nil
+}
+func (s *stubAccountMFA) Status(context.Context, uuid.UUID, uuid.UUID) (authentity.TOTPStatus, error) {
+	return authentity.TOTPStatus{Enabled: s.enabled}, nil
+}
+func (s *stubAccountMFA) PendingEnrollment(context.Context, realmentity.Realm, uuid.UUID, string) (authentity.TOTPEnrollment, error) {
+	return authentity.TOTPEnrollment{}, nil
+}
+func (s *stubAccountMFA) DisableTOTP(context.Context, realmentity.Realm, uuid.UUID) error { return nil }
+func (s *stubAccountMFA) RenderQRPNG(string, int) ([]byte, error)                         { return nil, nil }
+
+func TestDeleteOwnAccountSecurityReauthBackChannelAndAudit(t *testing.T) {
+	ctx := context.Background()
+	authSvc, idSvc, _, idRepo, rl := setupAuthTestService(t, false)
+	auditRepo := &fakes.AuditRepository{}
+	authSvc.audit = auditusecase.NewService(auditRepo)
+	notifier := &recordingLogoutNotifier{}
+	authSvc.notifier = notifier
+	mfaStub := &stubAccountMFA{enabled: true}
+	authSvc.mfa = mfaStub
+
+	const password = "delete-me-strong-password-15"
+	res := seedUserSession(t, authSvc, rl, map[string]any{"name": "Carlos", "email": "carlos@example.com"}, password)
+
+	// 1. Disabled by default -> ErrSelfDeletionDisabled
+	if err := authSvc.DeleteOwnAccount(ctx, rl, res.Session, password, "654321"); !errors.Is(err, authentity.ErrSelfDeletionDisabled) {
+		t.Fatalf("expected ErrSelfDeletionDisabled when disabled, got %v", err)
+	}
+
+	// Enable self-deletion on realm
+	rl.Settings.SelfDeletionEnabled = true
+
+	// 2. Wrong password -> ErrInvalidCredentials, user preserved
+	if err := authSvc.DeleteOwnAccount(ctx, rl, res.Session, "wrong-password-15", "654321"); !errors.Is(err, authentity.ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials for wrong password, got %v", err)
+	}
+	if _, err := idSvc.GetUser(ctx, rl.ID, res.User.ID); err != nil {
+		t.Fatalf("user must still exist after wrong password: %v", err)
+	}
+
+	// 3. Active MFA requires valid second factor
+	if err := authSvc.DeleteOwnAccount(ctx, rl, res.Session, password, "000000"); !errors.Is(err, authentity.ErrInvalidMFACode) {
+		t.Fatalf("expected ErrInvalidMFACode for bad MFA code, got %v", err)
+	}
+	if mfaStub.verifyCalls != 1 {
+		t.Fatalf("expected VerifySecondFactor called once, got %d", mfaStub.verifyCalls)
+	}
+
+	// 4. Valid password + MFA deletes user, revokes sessions, fires back-channel logout, and audits user.self_deleted
+	if err := authSvc.DeleteOwnAccount(ctx, rl, res.Session, password, "654321"); err != nil {
+		t.Fatalf("DeleteOwnAccount failed: %v", err)
+	}
+	if _, exists := idRepo.users[rl.ID][res.User.ID]; exists {
+		t.Fatal("user still present in repository after DeleteOwnAccount")
+	}
+	if _, _, err := authSvc.ValidateSession(ctx, rl, res.RawSessionToken); !errors.Is(err, authentity.ErrSessionInvalid) {
+		t.Fatalf("session must be invalid after deletion, got %v", err)
+	}
+	if len(notifier.targets) != 1 || notifier.targets[0].UserID != res.User.ID {
+		t.Fatalf("expected back-channel logout target for deleted user, got %+v", notifier.targets)
+	}
+	var audited bool
+	for _, ev := range auditRepo.Events {
+		if ev.EventType == "user.self_deleted" && ev.ResourceID == res.User.ID.String() {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Fatalf("expected user.self_deleted audit event, got %+v", auditRepo.Events)
+	}
+}
+
+type beforeMFAStatus struct {
+	*stubAccountMFA
+	before func()
+}
+
+func (m beforeMFAStatus) Status(ctx context.Context, r, u uuid.UUID) (authentity.TOTPStatus, error) {
+	m.before()
+	return m.stubAccountMFA.Status(ctx, r, u)
+}
+
+func TestPendingMFARehashChecksVerifiedHash(t *testing.T) {
+	for _, scenario := range []string{"reset", "deleted", "unchanged"} {
+		t.Run(scenario, func(t *testing.T) {
+			svc, _, repo, ids, rl := setupAuthTestService(t, false)
+			const email = "rehash@example.test"
+			const password = "Synthetic-password-15"
+			user := seedUserSession(t, svc, rl, map[string]any{"name": "Test", "email": email}, password).User
+			rl.Settings.MFAPolicy = "required"
+			svc.hasher = cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 16384, Time: 2, Threads: 1, KeyLen: 32}, 2)
+			svc.mfa = beforeMFAStatus{&stubAccountMFA{}, func() {
+				switch scenario {
+				case "deleted":
+					delete(ids.creds[rl.ID], user.ID)
+				case "reset":
+					ids.creds[rl.ID][user.ID] = "replacement"
+				}
+			}}
+			_, err := svc.AuthenticatePassword(context.Background(), rl, email, password, "", "")
+			got := ids.creds[rl.ID][user.ID]
+			if scenario == "unchanged" {
+				if !errors.Is(err, authentity.ErrMFASetupRequired) || svc.hasher.NeedsRehash(got) {
+					t.Fatalf("expected successful rehash before enrollment: %v", err)
+				}
+			} else if !errors.Is(err, authentity.ErrInvalidCredentials) || scenario == "deleted" && got != "" || scenario == "reset" && got != "replacement" {
+				t.Fatalf("stale rehash accepted: %v", err)
+			}
+			if len(repo.sessions[rl.ID]) != 1 {
+				t.Fatal("session issued before MFA")
+			}
+		})
 	}
 }

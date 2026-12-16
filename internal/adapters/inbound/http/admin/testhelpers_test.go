@@ -248,10 +248,14 @@ type fakeRealmUseCase struct {
 	bySlug       map[string]uuid.UUID
 	usersCount   map[uuid.UUID]int
 	clientsCount map[uuid.UUID]int
+	logos        map[uuid.UUID]realmentity.Logo
+	// sanitize stands in for the image sanitizer; uploads go through the real domain errors.
+	sanitize func([]byte) (realmentity.Logo, error)
 }
 
 func newFakeRealmUseCase() *fakeRealmUseCase {
 	return &fakeRealmUseCase{
+		logos:        make(map[uuid.UUID]realmentity.Logo),
 		realms:       make(map[uuid.UUID]realmentity.Realm),
 		bySlug:       make(map[string]uuid.UUID),
 		usersCount:   make(map[uuid.UUID]int),
@@ -277,6 +281,7 @@ func (f *fakeRealmUseCase) Create(_ context.Context, _ *uuid.UUID, params inboun
 		ID:          uuid.NewV7(),
 		Slug:        params.Slug,
 		DisplayName: params.DisplayName,
+		Subtitle:    params.Subtitle,
 		Status:      realmentity.StatusActive,
 		Settings:    settings,
 		Theme:       params.Theme,
@@ -335,6 +340,13 @@ func (f *fakeRealmUseCase) Update(_ context.Context, _ string, _ *uuid.UUID, par
 	if params.DisplayName != nil {
 		rl.DisplayName = *params.DisplayName
 	}
+	if params.Subtitle != nil {
+		normalized, err := realmentity.NormalizeSubtitle(*params.Subtitle)
+		if err != nil {
+			return realmentity.Realm{}, err
+		}
+		rl.Subtitle = normalized
+	}
 	if params.Status != nil {
 		rl.Status = *params.Status
 	}
@@ -388,6 +400,57 @@ func (f *fakeRealmUseCase) Delete(_ context.Context, _ *uuid.UUID, id uuid.UUID,
 	delete(f.bySlug, rl.Slug)
 	delete(f.realms, id)
 	return nil
+}
+
+func (f *fakeRealmUseCase) GetLogo(_ context.Context, realmID uuid.UUID) (realmentity.Logo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	logo, ok := f.logos[realmID]
+	if !ok {
+		return realmentity.Logo{}, realmentity.ErrLogoNotFound
+	}
+	return logo, nil
+}
+
+func (f *fakeRealmUseCase) SetLogo(_ context.Context, _ string, _ *uuid.UUID, realmID uuid.UUID, expectedVersion int, raw []byte) (realmentity.Realm, error) {
+	logo, err := f.sanitize(raw)
+	if err != nil {
+		return realmentity.Realm{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rl, ok := f.realms[realmID]
+	if !ok {
+		return realmentity.Realm{}, realmentity.ErrRealmNotFound
+	}
+	if rl.Version != expectedVersion {
+		return realmentity.Realm{}, realmentity.ErrRealmConflict
+	}
+	f.logos[realmID] = logo
+	rl.Logo = &realmentity.LogoRef{SHA256: logo.SHA256}
+	rl.Version++
+	f.realms[realmID] = rl
+	return rl, nil
+}
+
+func (f *fakeRealmUseCase) RemoveLogo(_ context.Context, _ string, _ *uuid.UUID, realmID uuid.UUID, expectedVersion int) (realmentity.Realm, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rl, ok := f.realms[realmID]
+	if !ok {
+		return realmentity.Realm{}, realmentity.ErrRealmNotFound
+	}
+	if rl.Version != expectedVersion {
+		return realmentity.Realm{}, realmentity.ErrRealmConflict
+	}
+	if _, ok := f.logos[realmID]; !ok {
+		return realmentity.Realm{}, realmentity.ErrLogoNotFound
+	}
+	delete(f.logos, realmID)
+	rl.Logo = nil
+	rl.Version++
+	f.realms[realmID] = rl
+	return rl, nil
 }
 
 // --- fakeAuditUseCase ---
@@ -458,6 +521,7 @@ func (f *fakeAuditUseCase) List(_ context.Context, filter auditentity.ListFilter
 var _ inbound.ClientUseCase = (*fakeClientUseCase)(nil)
 
 type fakeClientUseCase struct {
+	inbound.ClientUseCase
 	mu      sync.Mutex
 	clients map[uuid.UUID]map[uuid.UUID]cliententity.Client
 }
@@ -512,11 +576,7 @@ func (f *fakeClientUseCase) Create(_ context.Context, realmID uuid.UUID, _ strin
 		UpdatedAt:              now,
 	}
 	f.clients[realmID][c.ID] = c
-	res := inbound.CreateClientResult{Client: c}
-	if params.ClientType == cliententity.TypeConfidential {
-		res.PlainSecret = "secret-" + uuid.NewV7().String()
-	}
-	return res, nil
+	return inbound.CreateClientResult{Client: c}, nil
 }
 
 func (f *fakeClientUseCase) GetByID(_ context.Context, realmID, id uuid.UUID) (cliententity.Client, error) {
@@ -591,17 +651,29 @@ func (f *fakeClientUseCase) Delete(_ context.Context, realmID uuid.UUID, _ strin
 	return nil
 }
 
-func (f *fakeClientUseCase) RotateSecret(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, clientRefID uuid.UUID, _ time.Duration) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.clients[realmID][clientRefID]; !ok {
-		return "", cliententity.ErrClientNotFound
-	}
-	return "rotated-secret-" + uuid.NewV7().String(), nil
+func (f *fakeClientUseCase) RegisterPublicKey(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, params inbound.RegisterClientKeyParams) (cliententity.ClientPublicKey, error) {
+	return cliententity.ClientPublicKey{
+		ID:          uuid.NewV7(),
+		RealmID:     realmID,
+		ClientRefID: params.ClientRefID,
+		Purpose:     params.Purpose,
+		KID:         params.KID,
+		PublicJWK:   params.PublicJWK,
+		Status:      cliententity.PublicKeyActive,
+	}, nil
 }
 
-func (f *fakeClientUseCase) VerifySecret(_ context.Context, _ uuid.UUID, _, _ string) error {
-	return nil
+func (f *fakeClientUseCase) ListPublicKeys(_ context.Context, _ uuid.UUID, _ string, _ *uuid.UUID, _ uuid.UUID) ([]cliententity.ClientPublicKey, error) {
+	return nil, nil
+}
+
+func (f *fakeClientUseCase) RevokePublicKey(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, clientRefID, keyID uuid.UUID) (cliententity.ClientPublicKey, error) {
+	return cliententity.ClientPublicKey{
+		ID:          keyID,
+		RealmID:     realmID,
+		ClientRefID: clientRefID,
+		Status:      cliententity.PublicKeyRevoked,
+	}, nil
 }
 
 // --- fakeIdentityUseCase ---
@@ -609,11 +681,12 @@ func (f *fakeClientUseCase) VerifySecret(_ context.Context, _ uuid.UUID, _, _ st
 var _ inbound.IdentityUseCase = (*fakeIdentityUseCase)(nil)
 
 type fakeIdentityUseCase struct {
-	mu        sync.Mutex
-	masterKey []byte
-	schemas   map[uuid.UUID][]identityentity.SchemaVersion
-	users     map[uuid.UUID]map[uuid.UUID]identityentity.User
-	uniques   map[uuid.UUID]map[uuid.UUID][]identityentity.UniqueAttributeEntry
+	publishErr error
+	mu         sync.Mutex
+	masterKey  []byte
+	schemas    map[uuid.UUID][]identityentity.SchemaVersion
+	users      map[uuid.UUID]map[uuid.UUID]identityentity.User
+	uniques    map[uuid.UUID]map[uuid.UUID][]identityentity.UniqueAttributeEntry
 }
 
 func newFakeIdentityUseCase() *fakeIdentityUseCase {
@@ -648,6 +721,9 @@ func (f *fakeIdentityUseCase) CreateSchemaDraft(_ context.Context, realmID uuid.
 func (f *fakeIdentityUseCase) PublishSchema(_ context.Context, realmID uuid.UUID, _ *uuid.UUID, versionNumber int) (identityentity.SchemaVersion, identityentity.SchemaImpactReport, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.publishErr != nil {
+		return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, f.publishErr
+	}
 	list := f.schemas[realmID]
 	for i := range list {
 		if list[i].VersionNumber == versionNumber {
@@ -938,6 +1014,6 @@ func (f *fakeKeyUseCase) RotateRealmKey(_ context.Context, realmID uuid.UUID, _ 
 	return created, nil
 }
 
-func (f *fakeKeyUseCase) RotateMasterKey(_ context.Context, _, _ outbound.EnvelopeCipher) error {
+func (f *fakeKeyUseCase) RotateMasterKey(_ context.Context, _, _ outbound.EnvelopeCipher, _ outbound.SensitiveIndexHasher) error {
 	return nil
 }

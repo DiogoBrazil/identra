@@ -15,6 +15,7 @@ const (
 
 // OutboxItem represents a persisted encrypted notification queued for delivery.
 type OutboxItem struct {
+	ClaimToken    uuid.UUID
 	ID            uuid.UUID
 	RealmID       *uuid.UUID
 	Channel       string

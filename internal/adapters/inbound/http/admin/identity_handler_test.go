@@ -75,6 +75,12 @@ func TestAdminIdentitySchemaAndUserEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 publishing draft, got %d: %s", recPub.Code, recPub.Body.String())
 	}
 
+	identityUC.publishErr = &identityentity.BlockingAttributesError{Names: []string{"nickname", "phone"}}
+	blocked := doReq(http.MethodPost, "/api/v1/admin/realms/"+realmA.ID.String()+"/user-schema/drafts/2/publish", "", cookie, loginRes.RawCSRFToken, "")
+	if blocked.Code != 409 || !bytes.Contains(blocked.Body.Bytes(), []byte(`"blocking_attributes":["nickname","phone"]`)) {
+		t.Fatalf("removal diagnostic: %d %s", blocked.Code, blocked.Body.String())
+	}
+	identityUC.publishErr = nil
 	// 2. Create user in Realm A
 	userBody := `{"attributes":{"name":"Ana","cpf":"000.000.001-91"},"password":"strong-user-passphrase-15"}`
 	recUser := doReq(http.MethodPost, "/api/v1/admin/realms/"+realmA.ID.String()+"/users", userBody, cookie, loginRes.RawCSRFToken, "")
@@ -141,6 +147,17 @@ func TestAdminIdentitySchemaAndUserEndpoints(t *testing.T) {
 		t.Fatalf("expected verified user without e-mail, got %d: %s", recVerifiedUser.Code, recVerifiedUser.Body.String())
 	}
 
+	if rec := doReq(http.MethodGet, userPath, "", cookie, "", ""); rec.Code != 200 || !bytes.Contains(rec.Body.Bytes(), []byte("000.000.001-91")) {
+		t.Fatalf("admin detail %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/admin/realms/"+realmA.ID.String()+"/users?limit=500", "", cookie, "", ""); rec.Code != 400 {
+		t.Fatalf("limit: %d", rec.Code)
+	}
+	handler.realmSvc = nil
+	if rec := doReq(http.MethodPatch, userPath, `{"attributes":{"name":"Changed"}}`, cookie, loginRes.RawCSRFToken, `"2"`); rec.Code != 503 {
+		t.Fatalf("missing realm service: %d", rec.Code)
+	}
+	handler.realmSvc = realmUC
 	// 6. Realm Admin of Realm A gets 403 on Realm B users endpoint
 	adminUC.AddRealmAdmin("ra-id@example.com", "realm-admin-strong-password-1", realmA.ID)
 	raLogin, _ := adminUC.Authenticate(ctx, "ra-id@example.com", "realm-admin-strong-password-1", "", "")

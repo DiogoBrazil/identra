@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
@@ -18,11 +21,12 @@ import (
 
 // ProblemDetail implements RFC 9457 Problem Details for HTTP APIs.
 type ProblemDetail struct {
-	Type     string `json:"type"`
-	Title    string `json:"title"`
-	Status   int    `json:"status"`
-	Detail   string `json:"detail,omitempty"`
-	Instance string `json:"instance,omitempty"`
+	BlockingAttributes []string `json:"blocking_attributes,omitempty"`
+	Type               string   `json:"type"`
+	Title              string   `json:"title"`
+	Status             int      `json:"status"`
+	Detail             string   `json:"detail,omitempty"`
+	Instance           string   `json:"instance,omitempty"`
 }
 
 // NewProblem builds the problem document for status and code on request r.
@@ -36,9 +40,11 @@ func NewProblem(r *http.Request, status int, code, detail string) ProblemDetail 
 	}
 }
 
-// WriteJSON writes payload as a JSON response with status.
+// WriteJSON writes payload as a JSON response with status. Authenticated API responses may carry
+// PII or CSRF tokens, so they are marked no-store to keep them out of shared/browser caches (D-3).
 func WriteJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }
@@ -46,6 +52,7 @@ func WriteJSON(w http.ResponseWriter, status int, payload any) {
 // WriteProblemDocument writes any problem document (possibly extended) with status.
 func WriteProblemDocument(w http.ResponseWriter, status int, doc any) {
 	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(doc)
 }
@@ -53,6 +60,34 @@ func WriteProblemDocument(w http.ResponseWriter, status int, doc any) {
 // WriteProblem writes an RFC 9457 problem response.
 func WriteProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
 	WriteProblemDocument(w, status, NewProblem(r, status, code, detail))
+}
+
+// RetryAfterSeconds converts a wait duration into a positive integer Retry-After value (RFC 9110 §10.2.3).
+func RetryAfterSeconds(d time.Duration) int {
+	if d <= 0 {
+		return 1
+	}
+	secs := int(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		return 1
+	}
+	return secs
+}
+
+// SetRetryAfter sets the HTTP Retry-After header in integer seconds.
+func SetRetryAfter(w http.ResponseWriter, d time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(RetryAfterSeconds(d)))
+}
+
+// WriteRateLimited writes an HTTP 429 problem response with a dynamic Retry-After header.
+func WriteRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration, detail string) {
+	SetRetryAfter(w, retryAfter)
+	WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", detail)
+}
+
+// WriteRateLimitUnavailable writes an HTTP 503 problem response when a fail-closed rate-limit store is unavailable.
+func WriteRateLimitUnavailable(w http.ResponseWriter, r *http.Request) {
+	WriteProblem(w, r, http.StatusServiceUnavailable, "temporarily_unavailable", "Service temporarily unavailable; retry later")
 }
 
 // DecodeStrictJSON decodes a single JSON object into dst, rejecting unknown fields and trailing data.
@@ -97,6 +132,25 @@ func IntQuery(r *http.Request, name string, fallback int) int {
 	return v
 }
 
+// PageLimit distinguishes an omitted limit from invalid or duplicated input.
+func PageLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Malformed query parameters")
+		return 0, false
+	}
+	values, ok := query["limit"]
+	if !ok {
+		return 25, true
+	}
+	n, err := strconv.Atoi(values[0])
+	if len(values) != 1 || err != nil || n < 1 || n > 100 {
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "limit must be a single integer between 1 and 100")
+		return 0, false
+	}
+	return n, true
+}
+
 // WriteIdentityError maps identity domain errors to problem responses.
 func WriteIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 	var weak *authentity.WeakPasswordError
@@ -123,11 +177,18 @@ func WriteIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 // WriteClientError maps OIDC client domain errors to problem responses.
 func WriteClientError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, cliententity.ErrClientNotFound):
-		WriteProblem(w, r, http.StatusNotFound, "not_found", "Client not found")
+	case errors.Is(err, cliententity.ErrCredentialAuthority):
+		WriteProblem(w, r, http.StatusForbidden, "forbidden", "Credential management permission required")
+	case errors.Is(err, cliententity.ErrRealmMemberNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm administrator membership not found")
+	case errors.Is(err, cliententity.ErrClientNotFound), errors.Is(err, cliententity.ErrClientKeyNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, cliententity.ErrClientConflict):
 		WriteProblem(w, r, http.StatusPreconditionFailed, "client_conflict", "Client already exists or version conflict")
-	case errors.Is(err, cliententity.ErrInvalidClientConfig), errors.Is(err, cliententity.ErrReservedClaim), errors.Is(err, cliententity.ErrInvalidRedirectURI):
+	case errors.Is(err, cliententity.ErrClientKeyConflict), errors.Is(err, cliententity.ErrClientKeyMaterialReused):
+		WriteProblem(w, r, http.StatusConflict, "client_key_conflict", err.Error())
+	case errors.Is(err, cliententity.ErrInvalidClientConfig), errors.Is(err, cliententity.ErrReservedClaim), errors.Is(err, cliententity.ErrInvalidRedirectURI),
+		errors.Is(err, cliententity.ErrInvalidClientKey), errors.Is(err, cliententity.ErrPublicClientKeysUnsupported):
 		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 	default:
 		WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Client operation failed")
@@ -141,9 +202,24 @@ func WriteRealmUpdateError(w http.ResponseWriter, r *http.Request, err error) {
 		WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 	case errors.Is(err, realmentity.ErrRealmConflict):
 		WriteProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "Realm was modified concurrently")
+	case errors.Is(err, realmentity.ErrLogoNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "logo_not_found", "Realm has no custom logo")
+	case errors.Is(err, realmentity.ErrLogoTooLarge):
+		WriteProblem(w, r, http.StatusRequestEntityTooLarge, "logo_too_large", oneLine(err))
+	case errors.Is(err, realmentity.ErrUnsupportedLogoFormat):
+		WriteProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_logo_format", oneLine(err))
+	case errors.Is(err, realmentity.ErrInvalidLogo):
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_logo", oneLine(err))
+	case errors.Is(err, realmentity.ErrInvalidSubtitle):
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_subtitle", oneLine(err))
 	default:
 		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 	}
+}
+
+// oneLine renders an errors.Join chain ("sentinel\ndetail") as "sentinel: detail".
+func oneLine(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", ": ")
 }
 
 // CreateClientRequest is the body of the create-client endpoints.

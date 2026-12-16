@@ -377,6 +377,38 @@ func TestOIDCLoginAndConsentFlow(t *testing.T) {
 	if wAllow.Code != http.StatusSeeOther || wAllow.Header().Get("Location") != "/realms/acme/authorize/callback?id=req-consent" {
 		t.Fatalf("expected 303 -> authorize/callback, got %d (%q)", wAllow.Code, wAllow.Header().Get("Location"))
 	}
+	req := flowStore.requests["req-consent"]
+	req.Authenticated = true
+	req.Consented = true
+	req.UserSessionID = reg.Session.ID
+	req.UserID = reg.User.ID
+	flowStore.requests[req.ID] = req
+	repeat := func(status int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, reqOIDC)
+		if w.Code != status {
+			t.Fatalf("repeat login: %d want %d", w.Code, status)
+		}
+		form := url.Values{"_csrf": {reg.RawCSRFToken}, "auth_request_id": {req.ID}, "decision": {"allow"}}
+		post := httptest.NewRequest("POST", "/realms/acme/consent", strings.NewReader(form.Encode()))
+		post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		post.AddCookie(ssoCookie)
+		post.AddCookie(csrfCookie)
+		w = httptest.NewRecorder()
+		mux.ServeHTTP(w, post)
+		if w.Code != status {
+			t.Fatalf("repeat consent: %d want %d", w.Code, status)
+		}
+	}
+	repeat(303)
+	req.CodeIssued = true
+	flowStore.requests[req.ID] = req
+	repeat(400)
+	req.CodeIssued = false
+	req.UserSessionID = uuid.NewV7()
+	flowStore.requests[req.ID] = req
+	repeat(400)
 	if flowStore.completedID != "req-consent" || !flowStore.savedCons {
 		t.Fatalf("expected CompleteAuthRequest with saveConsent=true, got id=%q saved=%v", flowStore.completedID, flowStore.savedCons)
 	}
@@ -403,5 +435,31 @@ func TestTrustedProxyClientIPResolution(t *testing.T) {
 	reqUntrusted.Header.Set("X-Forwarded-For", "203.0.113.9")
 	if got := h.clientIP(reqUntrusted); got != "198.51.100.7" {
 		t.Fatalf("expected RemoteAddr from untrusted proxy, got %q", got)
+	}
+}
+
+func TestProfileFormPatch(t *testing.T) {
+	def := identityentity.SchemaDefinition{Attributes: []identityentity.AttributeDefinition{
+		{Name: "hidden", Type: identityentity.TypeBoolean, EditableByUser: true},
+		{Name: "news", Type: identityentity.TypeBoolean, EditableByUser: true, VisibleToUser: true},
+		{Name: "nickname", Type: identityentity.TypeString, EditableByUser: true, VisibleToUser: true},
+		{Name: "name", Type: identityentity.TypeString, Required: true, EditableByUser: true, VisibleToUser: true},
+		{Name: "fixed", Type: identityentity.TypeString, VisibleToUser: true},
+	}}
+	parse := func(body string) (map[string]any, error) {
+		r := httptest.NewRequest("POST", "/?attr_news=true", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return parseSchemaFormAttributes(def, r, true)
+	}
+	patch, err := parse("attr_nickname=&attr_hidden=true&attr_fixed=edited")
+	if v, ok := patch["nickname"]; err != nil || len(patch) != 2 || !ok || v != nil || patch["news"] != false {
+		t.Fatalf("patch=%v error=%v", patch, err)
+	}
+	patch, err = parse("attr_news=true&attr_name=Alice")
+	if err != nil || len(patch) != 2 || patch["name"] != "Alice" || patch["news"] != true {
+		t.Fatalf("patch=%v error=%v", patch, err)
+	}
+	if _, err = parse("attr_name=+"); err == nil {
+		t.Fatal("blank required value accepted")
 	}
 }

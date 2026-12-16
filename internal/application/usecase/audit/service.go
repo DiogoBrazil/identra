@@ -71,6 +71,16 @@ func PrepareEvent(ctx context.Context, event auditentity.Event) (auditentity.Eve
 			event.CorrelationID = correlation.RequestID(ctx)
 		}
 	}
+	// Attach the source IP (when the request middleware set it) so authentication failures,
+	// access denials and token-reuse events can be correlated for brute-force/incident response.
+	if _, present := event.Metadata["client_ip"]; !present {
+		if ip := correlation.ClientIP(ctx); ip != "" {
+			if event.Metadata == nil {
+				event.Metadata = map[string]any{}
+			}
+			event.Metadata["client_ip"] = ip
+		}
+	}
 	if event.Metadata != nil {
 		event.Metadata = correlation.RedactMap(event.Metadata)
 	}

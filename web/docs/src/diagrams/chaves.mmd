@@ -1,0 +1,9 @@
+flowchart TD
+  A{Onde roda a aplicação?} -->|navegador ou app móvel| P[Aplicação pública]
+  A -->|servidor| C[Aplicação confidencial]
+  P --> P1[Chave DPoP gerada no dispositivo<br/>nada é registrado no Identra]
+  C --> C1[Chave client_auth registrada<br/>private_key_jwt]
+  C1 --> C2[Chave DPoP própria<br/>não registrada]
+  C --> Q{Usa a API de gerenciamento?}
+  Q -->|sim| H[Chave http_signature registrada<br/>assinatura RFC 9421]
+  Q -->|não| N[Só client_auth + DPoP]

@@ -69,6 +69,7 @@
   function setType(t: AttrType) {
     draft.def.type = t;
     if (!LOGIN_TYPES.includes(t)) draft.def.login_identifier = false;
+    if (!TEXT_TYPES.includes(t)) draft.def.unique = false;
     if (t !== 'email' && t !== 'phone') draft.def.verification_required = false;
   }
 
@@ -117,7 +118,7 @@
 <Modal
   bind:this={modal}
   wide
-  title={isNew ? 'Novo atributo do esquema' : `Configurar "${draft.def.label || draft.def.name}"`}
+  title={isNew ? 'Novo atributo do usuário' : `Configurar "${draft.def.label || draft.def.name}"`}
   subtitle={isNew
     ? 'Preencha os dados ou comece por um modelo rápido abaixo.'
     : draft.published
@@ -139,7 +140,7 @@
               type="button"
               disabled={alreadyUsed}
               onclick={() => applyPreset(preset.def)}
-              title={alreadyUsed ? `"${preset.def.name}" já está no esquema` : `Aplicar modelo ${preset.def.label}`}
+              title={alreadyUsed ? `"${preset.def.name}" já está definido` : `Aplicar modelo ${preset.def.label}`}
               class={`btn btn-sm min-block-size-8 py-1 px-2.5 text-xs ${
                 alreadyUsed ? 'btn-ghost text-[#656b75]' : 'btn-secondary'
               }`}
@@ -284,8 +285,12 @@
             <span>Obrigatório</span>
           </label>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.unique} disabled={draft.def.login_identifier} />
-            <span>Valor único no realm</span>
+            <input
+              type="checkbox"
+              bind:checked={draft.def.unique}
+              disabled={draft.def.login_identifier || !TEXT_TYPES.includes(draft.def.type)}
+            />
+            <span>Valor único no domínio de identidade</span>
           </label>
           <label class="check-option">
             <input
@@ -326,7 +331,15 @@
             <span>Exibir no cadastro{draft.def.required ? ' (obrigatório)' : ''}</span>
           </label>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.visible_to_user} />
+            <input
+              type="checkbox"
+              checked={draft.def.visible_to_user}
+              onchange={(e) => {
+                const visible = (e.currentTarget as HTMLInputElement).checked;
+                draft.def.visible_to_user = visible;
+                if (!visible) draft.def.editable_by_user = false;
+              }}
+            />
             <span>Exibir na página Minha Conta</span>
           </label>
           <label class="check-option">
@@ -338,7 +351,7 @@
             <span>Usuário pode editar</span>
           </label>
           <p class="pt-2 text-xs text-[#656b75] leading-relaxed">
-            Campos marcados como identificadores de login tornam-se automaticamente obrigatórios e únicos no realm.
+            Campos marcados como identificadores de login tornam-se automaticamente obrigatórios e únicos no domínio de identidade.
           </p>
         </fieldset>
       </div>
@@ -375,7 +388,7 @@
               />
             </div>
             <div>
-              <label class="field-label" for="modal-attr-pattern">Regex RE2</label>
+              <label class="field-label" for="modal-attr-pattern">Expressão regular (RE2)</label>
               <input
                 id="modal-attr-pattern"
                 class="input-field font-mono text-xs"

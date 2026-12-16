@@ -1,0 +1,10 @@
+sequenceDiagram
+  participant S as Serviço (conta de serviço)
+  participant I as Identra
+  S->>I: POST /token client_credentials<br/>client_assertion (chave client_auth) + prova DPoP
+  I-->>S: 400 use_dpop_nonce + DPoP-Nonce
+  S->>I: repete com nova asserção e nova prova com nonce
+  I-->>S: 200 access_token DPoP (aud = issuer/api/v1)
+  S->>S: assina a requisição (RFC 9421, chave http_signature)
+  S->>I: POST /api/v1/users<br/>Authorization: DPoP, DPoP, Signature-Input, Signature,<br/>Content-Digest, Idempotency-Key
+  I-->>S: 201 usuário criado (ou 4xx problem+json)

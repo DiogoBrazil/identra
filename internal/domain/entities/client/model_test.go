@@ -1,6 +1,9 @@
 package client
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestServiceAccountRequiresActiveConfidentialEnabledClient(t *testing.T) {
 	enabled := Settings{ServiceAccount: &ServiceAccount{Enabled: true, Permissions: []string{ManagementPermissions[0]}}}
@@ -21,5 +24,29 @@ func TestServiceAccountRequiresActiveConfidentialEnabledClient(t *testing.T) {
 		if c.IsServiceAccount() || c.ServiceAccountPermissions() != nil {
 			t.Fatalf("%s must not be a service account", name)
 		}
+	}
+}
+
+func TestFilterRequestedScopesEnforcesAllowedScopes(t *testing.T) {
+	disabled := false
+	c := Client{AllowedScopes: []string{"profile", "email", "offline_access", "api:read"}}
+
+	got := c.FilterRequestedScopes([]string{"openid", "profile", "phone", "address", "api:read", "admin", "profile"})
+	if want := []string{"openid", "profile", "api:read"}; !slices.Equal(got, want) {
+		t.Fatalf("standard and custom scopes outside the allowed list must be dropped: got %v, want %v", got, want)
+	}
+	if got := c.FilterRequestedScopes([]string{"openid", "offline_access"}); !slices.Equal(got, []string{"openid", "offline_access"}) {
+		t.Fatalf("offline_access must be kept when allowed and refresh tokens are enabled, got %v", got)
+	}
+
+	c.Settings.RefreshTokenEnabled = &disabled
+	if got := c.FilterRequestedScopes([]string{"openid", "offline_access"}); !slices.Equal(got, []string{"openid"}) {
+		t.Fatalf("offline_access must be dropped when refresh tokens are disabled, got %v", got)
+	}
+	if c.ScopeAllowed("offline_access") {
+		t.Fatal("ScopeAllowed must refuse offline_access when refresh tokens are disabled")
+	}
+	if got := (Client{}).FilterRequestedScopes([]string{"openid", "email"}); !slices.Equal(got, []string{"openid"}) {
+		t.Fatalf("openid is always kept, got %v", got)
 	}
 }

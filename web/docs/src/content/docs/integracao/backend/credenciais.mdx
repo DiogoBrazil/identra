@@ -1,0 +1,50 @@
+---
+title: Chaves e responsabilidades
+description: "Quais chaves cada tipo de aplicação usa, quem as gera e guarda, e como rotacioná-las."
+---
+import Diagram from '../../../../components/Diagram.astro';
+import Shot from '../../../../components/Shot.astro';
+import Snippet from '../../../../components/Snippet.astro';
+
+O Identra não usa segredos compartilhados (`client_secret`). Cada parte prova quem é assinando
+com uma chave privada que só ela tem; o Identra conhece apenas as chaves públicas.
+
+<Diagram name="chaves" alt="Decisão de chaves: pública usa só DPoP gerada no dispositivo; confidencial registra client_auth e usa DPoP própria; com API de gerenciamento registra também http_signature." />
+
+## Mecanismos
+
+| Mecanismo | Padrão | Quem assina | Prova o quê |
+|---|---|---|---|
+| **Private Key JWT** | RFC 7523 | Aplicação confidencial, com a chave `client_auth` | Que a requisição ao `/token`, `/introspect` ou `/revoke` vem da aplicação |
+| **DPoP** | RFC 9449 | Quem usa o token (navegador ou servidor), com a chave DPoP | Que quem apresenta o token é quem o recebeu |
+| **HTTP Message Signatures** | RFC 9421 | Conta de serviço, com a chave `http_signature` | Que a requisição à API de gerenciamento não foi alterada nem repetida |
+
+Todos usam ES256 (ECDSA P-256 com SHA-256).
+
+## Quem faz o quê
+
+| Tarefa | Responsável |
+|---|---|
+| Gerar o par de chaves | A aplicação (ou a equipe que a opera), no ambiente onde a chave privada vai ficar |
+| Guardar a chave privada | A aplicação: cofre de segredos, HSM/KMS, ou `CryptoKey` não exportável no navegador |
+| Registrar a chave pública | Administrador do domínio, em **Gerenciar credenciais** (`client_auth` e `http_signature`) |
+| Chave DPoP | A aplicação gera e guarda; não é registrada |
+| Chaves de assinatura dos tokens | O Identra; publicadas no JWKS do domínio e gerenciadas em **Chaves de assinatura** |
+
+<Shot name="client-keys-list" alt="Lista de chaves cadastradas da aplicação acme-sync, com kid, finalidade, status Ativa e o botão Revogar." />
+
+## Formato da chave pública
+
+Uma JWK EC P-256, com `kid`, `use: "sig"` e `alg: "ES256"`:
+
+<Snippet file="go-service-account/identra/jose.go" region="jwk" />
+
+## Rotação
+
+1. Gere a nova chave e registre a pública (com **Válida a partir de**, se quiser agendar).
+2. Troque o `kid` e o arquivo da chave na aplicação.
+3. Depois de confirmar que só a nova está em uso, **revogue** a antiga. A revogação vale
+   imediatamente.
+
+Para as chaves de assinatura do próprio Identra, as APIs não precisam fazer nada além de recarregar
+o JWKS quando aparecer um `kid` novo.

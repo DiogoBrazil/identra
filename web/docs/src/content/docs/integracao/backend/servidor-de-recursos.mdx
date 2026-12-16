@@ -1,0 +1,147 @@
+---
+title: Proteger uma API
+description: "Validar tokens de acesso DPoP do Identra em uma API: JWKS, audiência, prova DPoP, escopos e introspecção."
+---
+import { Aside } from '@astrojs/starlight/components';
+import Snippet from '../../../../components/Snippet.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+Sua API (servidor de recursos) recebe `Authorization: DPoP <token>` e `DPoP: <prova>` e decide,
+sozinha, se aceita a requisição. O código vem de
+[`examples/go-resource-server`](https://github.com/DiogoBrazil/identra/tree/main/examples/go-resource-server),
+só com a biblioteca padrão do Go, e foi validado com tokens reais emitidos para a SPA de exemplo.
+
+<Diagram name="api-call" alt="A API recebe token e prova, busca as chaves públicas do Identra quando necessário, valida token e prova e responde 200 ou 401." />
+
+## Configuração
+
+Validar tokens JWT não exige nenhum segredo: só as chaves **públicas** do domínio.
+
+<Snippet file="go-resource-server/.env.example" />
+
+No console, o identificador da API (`acme-api`) precisa estar em **Audiências adicionais** de cada
+aplicação que vai chamá-la. Sem isso, o token não traz a API no `aud` e deve ser recusado.
+
+## Chaves públicas (JWKS)
+
+<Snippet file="go-resource-server/auth/jwks.go" region="discovery" />
+
+<Snippet file="go-resource-server/auth/jwks.go" region="jwks" />
+
+O Identra assina com ES256 e identifica a chave pelo `kid`. Quando um `kid` desconhecido aparece
+(rotação de chaves), recarregue o JWKS, com um intervalo mínimo para não ser usado como
+amplificador.
+
+## Validação do token e da prova
+
+<Snippet file="go-resource-server/auth/validator.go" region="validate" />
+
+<Snippet file="go-resource-server/auth/validator.go" region="proof" />
+
+Checklist do que a API deve conferir:
+
+| Item | Regra |
+|---|---|
+| Esquema | `Authorization: DPoP`; recuse `Bearer` |
+| Assinatura | ES256 com uma chave do JWKS do emissor; recuse outros `alg` |
+| `typ` | `at+jwt`; um ID token não é token de acesso |
+| `iss` | Exatamente o emissor configurado |
+| `aud` | Contém o identificador da sua API |
+| `exp` / `nbf` | Dentro da validade (tolerância de poucos segundos) |
+| `client_id` | Opcional: só as aplicações que você espera |
+| `cnf.jkt` | Presente; igual ao thumbprint da chave da prova |
+| Prova `htm` / `htu` | Método e URL **pública** desta requisição, sem query |
+| Prova `iat` | Recente (o Identra usa 60 s de validade e 5 s de tolerância) |
+| Prova `ath` | SHA-256 do token, em base64url |
+| Prova `jti` | Nunca visto antes (cache compartilhado entre instâncias) |
+
+<Snippet file="go-resource-server/auth/validator.go" region="replay" />
+
+## Middleware e escopos
+
+<Snippet file="go-resource-server/auth/middleware.go" region="middleware" />
+
+<Snippet file="go-resource-server/main.go" region="main" />
+
+<Snippet file="go-resource-server/main.go" region="handlers" />
+
+Use o `sub` (UUID estável do usuário no domínio) como chave nos seus dados. O token de acesso traz
+`scope`, `client_id`, `aud` e `cnf`; dados de perfil só aparecem nele se a aplicação ativar
+**Incluir declarações padrão no token de acesso** ou criar declarações personalizadas.
+
+Token de acesso real recebido pela API de exemplo (valores locais):
+
+```json
+{
+  "iss": "https://sso.example.com/realms/acme",
+  "sub": "01a276ce-f599-7596-b699-da2f0ef0b8bd",
+  "aud": ["acme-web", "acme-api"],
+  "client_id": "acme-web",
+  "scope": "openid profile email offline_access orders:read",
+  "cnf": { "jkt": "7pfNMEXfzYybu9DhwOx3OHPAgiE9dqq2fu73D4YZLvg" },
+  "iat": 1797289690,
+  "nbf": 1797289690,
+  "exp": 1797289990,
+  "jti": "01a276d0-46ba-7ac0-b3ee-19fcbc383d33"
+}
+```
+
+## Casos de recusa verificados
+
+Com o token real da SPA, a API de exemplo respondeu `401` com o desafio indicado:
+
+| Tentativa | `WWW-Authenticate` |
+|---|---|
+| `Authorization: Bearer` | `DPoP error="invalid_token"` |
+| Sem cabeçalho `DPoP` | `DPoP error="invalid_dpop_proof"` |
+| Prova reutilizada | `invalid_dpop_proof` (proof already used) |
+| Prova com `htu` de outra URL | `invalid_dpop_proof` |
+| Prova sem `ath` | `invalid_dpop_proof` |
+| Prova assinada por outra chave | `invalid_dpop_proof` (cnf.jkt) |
+| Token alterado | `invalid_token` (invalid signature) |
+
+`aud` errado, emissor errado, token expirado e `typ` diferente de `at+jwt` são cobertos pelos
+testes offline do exemplo (`go test ./...`).
+
+## CORS
+
+<Snippet file="go-resource-server/main.go" region="cors" />
+
+## Tokens opacos e introspecção
+
+Se a aplicação usar **Formato do token de acesso: Opaco**, o token não é um JWT e a API precisa
+perguntar ao Identra, a cada requisição ou com cache curto, se ele está ativo:
+
+1. Cadastre a API como **aplicação confidencial** com o mesmo identificador usado na audiência
+   (por exemplo `acme-api`) e registre uma chave **client_auth**. O console exige uma URI de
+   redirecionamento mesmo que ela nunca seja usada; informe uma URI HTTPS sua.
+2. Chame `POST {emissor}/introspect` autenticando-se com `private_key_jwt`
+   ([referência](/docs/referencia/oidc/introspect/)).
+3. Aceite só `"active": true`, confira `aud`, `scope` e `token_type: "DPoP"`, e valide a prova
+   DPoP contra `cnf.jkt` exatamente como acima.
+
+Resposta real para o token da SPA, consultada como `acme-api`:
+
+```json
+{
+  "active": true,
+  "client_id": "acme-web",
+  "aud": ["acme-web", "acme-api"],
+  "scope": "openid profile email offline_access orders:read",
+  "token_type": "DPoP",
+  "cnf": { "jkt": "..." },
+  "sub": "...",
+  "exp": 1797290421,
+  "iat": 1797290121,
+  "jti": "01a276d6-d811-73c7-82bc-267a49d6d256"
+}
+```
+
+<Aside type="caution">
+O Identra responde `{"active": false}` quando quem pergunta não é a aplicação que obteve o token
+nem está no `aud` dele, e também para **tokens de conta de serviço** (`client_credentials`), que
+não são introspectáveis. A resposta é a mesma de um token inexistente, de propósito.
+</Aside>
+
+A introspecção reflete revogações (logout, reuso de refresh token) na hora. Um JWT validado
+localmente continua aceito até o `exp`; escolha validades curtas se isso importar.

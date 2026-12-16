@@ -47,6 +47,9 @@ var realmSteps = []purgeStep{
 		AND NOT EXISTS (SELECT 1 FROM issued_access_tokens a WHERE a.realm_id = x.realm_id AND a.refresh_family_id = x.id)
 		AND $2::timestamptz IS NOT NULL`, func(c outbound.RetentionCutoffs) time.Time { return c.RefreshTokens }},
 	{"action_tokens", "x.expires_at < $2 OR x.consumed_at < $2", func(c outbound.RetentionCutoffs) time.Time { return c.ActionTokens }},
+	{"replay_nonces", "x.expires_at < $2", func(c outbound.RetentionCutoffs) time.Time { return c.ReplayNonces }},
+	{"dpop_nonces", "x.expires_at < $2", func(c outbound.RetentionCutoffs) time.Time { return c.DPoPNonces }},
+	{"idempotent_operations", "x.expires_at < $2", func(c outbound.RetentionCutoffs) time.Time { return c.IdempotentOperations }},
 }
 
 func (r *MaintenanceRepository) RealmIDs(ctx context.Context) ([]uuid.UUID, error) {
@@ -91,7 +94,15 @@ func (r *MaintenanceRepository) PurgeGlobal(ctx context.Context, cutoffs outboun
 	if err != nil {
 		return sessions + jobs, fmt.Errorf("purge notification_outbox: %w", err)
 	}
-	return sessions + jobs, nil
+	buckets, err := r.purgeBatches(ctx, batchSize, func(fn func(pgx.Tx) error) error {
+		return database.WithinTx(ctx, r.pool, fn)
+	}, `DELETE FROM rate_limit_buckets WHERE ctid = ANY(ARRAY(
+		SELECT ctid FROM rate_limit_buckets
+		WHERE expires_at < $1 LIMIT $2))`, cutoffs.RateLimitBuckets, batchSize)
+	if err != nil {
+		return sessions + jobs + buckets, fmt.Errorf("purge rate_limit_buckets: %w", err)
+	}
+	return sessions + jobs + buckets, nil
 }
 
 // purgeBatches repeats one batched DELETE, each in a fresh transaction from within, until a batch

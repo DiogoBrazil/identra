@@ -29,6 +29,7 @@
   let offset = $state(0);
   let hasMore = $state(false);
   let requestVersion = 0;
+  let lastRealmID = '';
   let events: AuditEvent[] = $state([]);
   let loading = $state(false);
   let errorMsg = $state('');
@@ -62,7 +63,7 @@
       }
     } catch (err) {
       if (version === requestVersion) {
-        errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os eventos de auditoria.';
+        errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os registros de auditoria.';
       }
     } finally {
       if (version === requestVersion) loading = false;
@@ -83,7 +84,16 @@
   }
 
   $effect(() => {
-    void realmID;
+    const currentRealm = realmID;
+    if (lastRealmID && lastRealmID !== currentRealm) {
+      lastRealmID = currentRealm;
+      if (offset !== 0) {
+        offset = 0;
+        return;
+      }
+    } else {
+      lastRealmID = currentRealm;
+    }
     void scope;
     void appliedFilters;
     void offset;
@@ -103,8 +113,8 @@
 <div class="space-y-5">
   <PageHeader
     headingId="audit-heading"
-    title="Registro de auditoria"
-    description="Trilha imutável de segurança e administração com redação automática de segredos e credenciais sensíveis."
+    title="Registros de auditoria"
+    description="Registros imutáveis de segurança e administração com ocultação automática de segredos e credenciais sensíveis."
   >
     {#snippet meta()}
       <Badge tone="neutral" icon="lock" label="Somente leitura" />
@@ -124,7 +134,7 @@
         <div>
           <label for="audit-scope" class="field-label">Escopo</label>
           <select id="audit-scope" bind:value={scope} onchange={() => { offset = 0; }} class="select-field">
-            <option value="realm">Realm selecionado</option>
+            <option value="realm">Domínio de identidade selecionado</option>
             <option value="global">Plano de controle global</option>
           </select>
         </div>
@@ -171,9 +181,9 @@
           {#if scope === 'global'}
             Plano de controle global
           {:else if realmID}
-            {realmName || 'Realm selecionado'}
+            {realmName || 'Domínio de identidade selecionado'}
           {:else}
-            Nenhum realm selecionado
+            Nenhum domínio de identidade selecionado
           {/if}
         </strong>
       </span>
@@ -189,25 +199,33 @@
 
   {#if loading}
     <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando registro de auditoria…
+      Carregando registros de auditoria…
     </div>
   {:else if events.length === 0}
     <div class="surface-card">
       <EmptyState
         icon="activity"
         title={scope === 'realm' && !realmID
-          ? 'Selecione um realm para consultar eventos'
-          : hasActiveFilters
-            ? 'Nenhum evento corresponde aos filtros'
-            : 'Nenhum evento de auditoria registrado'}
+          ? 'Selecione um domínio de identidade para consultar registros'
+          : offset > 0
+            ? 'Nenhum registro nesta página'
+            : hasActiveFilters
+              ? 'Nenhum registro corresponde aos filtros'
+              : 'Nenhum registro de auditoria encontrado'}
         description={scope === 'realm' && !realmID
-          ? 'Escolha um realm no menu lateral ou altere o escopo para "Plano de controle global".'
-          : hasActiveFilters
-            ? 'Ajuste ou limpe os filtros acima para ampliar a consulta.'
-            : 'Operações administrativas, logins, rotações de chaves e eventos OIDC aparecerão aqui automaticamente.'}
+          ? 'Escolha um domínio de identidade no menu lateral ou altere o escopo para "Plano de controle global".'
+          : offset > 0
+            ? 'Esta página não possui registros. Retorne para a primeira página para visualizar o histórico.'
+            : hasActiveFilters
+              ? 'Ajuste ou limpe os filtros acima para ampliar a consulta.'
+              : 'Operações administrativas, acessos, rotações de chaves e eventos OpenID Connect aparecerão aqui automaticamente.'}
       >
         {#snippet action()}
-          {#if hasActiveFilters}
+          {#if offset > 0}
+            <button type="button" onclick={() => { offset = 0; }} class="btn btn-secondary btn-sm">
+              Voltar para a primeira página
+            </button>
+          {:else if hasActiveFilters}
             <button type="button" onclick={clearFilters} class="btn btn-secondary btn-sm">
               Limpar filtros
             </button>
@@ -219,7 +237,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div tabindex="0" role="region" aria-labelledby="audit-heading" class="table-wrapper">
       <table class="responsive-table">
-        <caption class="visually-hidden">Registro de auditoria de segurança e administração</caption>
+        <caption class="visually-hidden">Registros de auditoria de segurança e administração</caption>
         <thead>
           <tr>
             <th scope="col">Evento</th>
@@ -325,10 +343,10 @@
         </div>
         {#if selectedEvent.correlation_id}
           <div>
-            <dt class="font-medium text-[#656b75]">Correlation ID</dt>
+            <dt class="font-medium text-[#656b75]">ID de correlação</dt>
             <dd class="mt-1 flex items-center gap-1.5 font-mono text-[#141619] break-all">
               <span>{selectedEvent.correlation_id}</span>
-              <CopyButton value={selectedEvent.correlation_id} label="Copiar correlation_id" />
+              <CopyButton value={selectedEvent.correlation_id} label="Copiar ID de correlação" />
             </dd>
           </div>
         {/if}

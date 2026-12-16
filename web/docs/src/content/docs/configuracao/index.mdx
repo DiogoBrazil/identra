@@ -1,0 +1,77 @@
+---
+title: Configuração e variáveis
+description: "Mapa entre os campos do console e as variáveis de ambiente de cada tipo de aplicação."
+---
+import { Aside } from '@astrojs/starlight/components';
+import Snippet from '../../../components/Snippet.astro';
+import Shot from '../../../components/Shot.astro';
+
+Onde encontrar cada valor no console e em que variável ele entra nas **aplicações de exemplo**
+(frontend, API e conta de serviço). Os nomes de variáveis são os dos
+[exemplos executáveis](https://github.com/DiogoBrazil/identra/tree/main/examples); use os que
+fizerem sentido no seu projeto.
+
+<Aside type="note" title="Variáveis do servidor Identra">
+Esta página trata apenas das variáveis das aplicações integradas. As variáveis de operação do
+**servidor Identra** (`TRUSTED_PROXIES`, `ALLOW_UNPROXIED_PRODUCTION`, `RATE_LIMIT_*`, exigências
+de `ENV=production` e SMTP) ficam em
+[`.env.example`](https://github.com/DiogoBrazil/identra/blob/main/.env.example) e em
+[`docs/OPERATIONS.md`](https://github.com/DiogoBrazil/identra/blob/main/docs/OPERATIONS.md).
+</Aside>
+
+<Shot name="client-integration-endpoints" alt="Tela Integração OpenID Connect com o emissor e os endpoints do domínio acme." caption="Aplicações → ícone Integração OpenID Connect: o emissor e todos os endpoints." />
+
+## Frontend (aplicação pública)
+
+| Variável | Origem no console | Exemplo | Sensível |
+|---|---|---|---|
+| `VITE_IDENTRA_ISSUER` | Integração OpenID Connect → **Emissor (Issuer)** | `https://sso.example.com/realms/acme` | Não |
+| `VITE_IDENTRA_CLIENT_ID` | **Identificador da aplicação (client_id)** | `acme-web` | Não |
+| `VITE_IDENTRA_REDIRECT_URI` | Uma das **URIs de redirecionamento** | `https://app.example.com/callback` | Não |
+| `VITE_IDENTRA_POST_LOGOUT_REDIRECT_URI` | Um dos **Redirecionamento após sair (logout)** | `https://app.example.com/` | Não |
+| `VITE_IDENTRA_SCOPE` | Subconjunto de **Escopos permitidos** | `openid profile email offline_access` | Não |
+| `VITE_API_BASE_URL` | Sua API (não vem do Identra) | `https://api.example.com` | Não |
+
+<Snippet file="spa-typescript/.env.example" />
+
+<Aside type="caution">
+Variáveis de frontend vão para o código entregue ao navegador. Nunca coloque segredos nelas; o
+Identra não exige nenhum para aplicações públicas.
+</Aside>
+
+## API (servidor de recursos)
+
+| Variável | Origem | Exemplo | Sensível |
+|---|---|---|---|
+| `IDENTRA_ISSUER` | **Emissor (Issuer)** | `https://sso.example.com/realms/acme` | Não |
+| `API_AUDIENCE` | Valor que você colocou em **Audiências adicionais** das aplicações clientes | `acme-api` | Não |
+| `API_ALLOWED_CLIENTS` | **client_id** das aplicações que podem chamar a API | `acme-web` | Não |
+| `API_PUBLIC_ORIGIN` | URL pública da sua API | `https://api.example.com` | Não |
+| `API_CORS_ORIGINS` | Origens das suas SPAs | `https://app.example.com` | Não |
+
+Com tokens opacos, a API também precisa das credenciais de uma aplicação confidencial
+(`client_id`, chave `client_auth` e seu `kid`) para chamar a introspecção.
+
+<Snippet file="go-resource-server/.env.example" />
+
+## Conta de serviço
+
+| Variável | Origem | Exemplo | Sensível |
+|---|---|---|---|
+| `IDENTRA_ISSUER` | **Emissor (Issuer)** | `https://sso.example.com/realms/acme` | Não |
+| `IDENTRA_CLIENT_ID` | **client_id** da aplicação confidencial | `acme-sync` | Não |
+| `IDENTRA_CLIENT_AUTH_KEY_FILE` | Arquivo da chave **privada** `client_auth` (gerada por você) | `secrets/client_auth.pem` | **Sim** |
+| `IDENTRA_CLIENT_AUTH_KID` | `kid` registrado em **Gerenciar credenciais** | `acme-sync-client-auth-2026-12` | Não |
+| `IDENTRA_HTTP_SIGNATURE_KEY_FILE` | Arquivo da chave **privada** `http_signature` | `secrets/http_signature.pem` | **Sim** |
+| `IDENTRA_HTTP_SIGNATURE_KID` | `kid` registrado com a finalidade **http_signature** | `acme-sync-http-signature-2026-12` | Não |
+| `IDENTRA_SCOPE` | Permissões marcadas na conta de serviço | `identra:users:read identra:users:write` | Não |
+
+<Snippet file="go-service-account/.env.example" />
+
+## Boas práticas
+
+- Não versione `.env` nem chaves privadas. Em produção, use um cofre de segredos.
+- Um ambiente (desenvolvimento, homologação, produção) por domínio de identidade ou por instância:
+  emissores diferentes impedem que um token de teste valha em produção.
+- Valide a configuração na inicialização: o emissor do discovery deve ser **idêntico** ao
+  configurado (os exemplos falham se não for).

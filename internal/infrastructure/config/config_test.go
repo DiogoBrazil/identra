@@ -8,6 +8,11 @@ import (
 )
 
 func validBase64Key() string {
+	// A non-development 32-byte key: the published dev key is rejected in production.
+	return base64.StdEncoding.EncodeToString([]byte("ABCDEF0123456789ABCDEF0123456789"))
+}
+
+func devBase64Key() string {
 	return base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 }
 
@@ -70,6 +75,14 @@ func TestLoadProductionFailFast(t *testing.T) {
 		})
 	}
 
+	t.Run("rejects published development master key in production", func(t *testing.T) {
+		env := cloneMap(base)
+		env["MASTER_KEY"] = devBase64Key()
+		if _, err := Load(mapEnv(env), noFiles); err == nil {
+			t.Fatal("production accepted the published development MASTER_KEY")
+		}
+	})
+
 	t.Run("rejects short master key", func(t *testing.T) {
 		env := cloneMap(base)
 		env["MASTER_KEY"] = base64.StdEncoding.EncodeToString([]byte("too-short"))
@@ -85,6 +98,40 @@ func TestLoadProductionFailFast(t *testing.T) {
 			t.Fatal("expected error for invalid TRUSTED_PROXIES")
 		}
 	})
+
+	t.Run("rejects empty TRUSTED_PROXIES in production without explicit opt-in", func(t *testing.T) {
+		env := cloneMap(base)
+		delete(env, "TRUSTED_PROXIES")
+		if _, err := Load(mapEnv(env), noFiles); err == nil {
+			t.Fatal("expected error when TRUSTED_PROXIES is empty in production")
+		}
+		env["ALLOW_UNPROXIED_PRODUCTION"] = "true"
+		if _, err := Load(mapEnv(env), noFiles); err != nil {
+			t.Fatalf("expected ALLOW_UNPROXIED_PRODUCTION=true to succeed, got %v", err)
+		}
+	})
+
+	t.Run("rejects RATE_LIMIT_ENABLED=false in production", func(t *testing.T) {
+		env := cloneMap(base)
+		env["RATE_LIMIT_ENABLED"] = "false"
+		if _, err := Load(mapEnv(env), noFiles); err == nil {
+			t.Fatal("expected error for RATE_LIMIT_ENABLED=false in production")
+		}
+	})
+
+	t.Run("parses rate limit policy overrides", func(t *testing.T) {
+		env := cloneMap(base)
+		env["RATE_LIMIT_POLICY_OIDC_TOKEN_CLIENT_RATE"] = "1200/1m"
+		env["RATE_LIMIT_POLICY_OIDC_TOKEN_CLIENT_BURST"] = "150"
+		cfg, err := Load(mapEnv(env), noFiles)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		ov, ok := cfg.RateLimit.Overrides["oidc.token:client"]
+		if !ok || ov.RatePerSec == nil || *ov.RatePerSec != 20 || ov.Burst == nil || *ov.Burst != 150 {
+			t.Fatalf("unexpected override: %+v", ov)
+		}
+	})
 }
 
 func TestLoadFromSecretFiles(t *testing.T) {
@@ -92,6 +139,7 @@ func TestLoadFromSecretFiles(t *testing.T) {
 		"ENV":               "production",
 		"PUBLIC_BASE_URL":   "https://sso.example.com/",
 		"ADMIN_BASE_URL":    "https://admin.example.com",
+		"TRUSTED_PROXIES":   "10.0.0.1/32",
 		"DATABASE_URL_FILE": "/run/secrets/db_url",
 		"MASTER_KEY_FILE":   "/run/secrets/master_key",
 	}
@@ -134,6 +182,7 @@ func TestLoadSMTPConfig(t *testing.T) {
 		"ENV":             "production",
 		"PUBLIC_BASE_URL": "https://sso.example.com",
 		"ADMIN_BASE_URL":  "https://admin.example.com",
+		"TRUSTED_PROXIES": "10.0.0.1/32",
 		"DATABASE_URL":    "postgres://identra_app:pw@db:5432/identra",
 		"MASTER_KEY":      validBase64Key(),
 		"COOKIE_SECURE":   "true",

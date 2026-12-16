@@ -24,6 +24,7 @@ export interface LoginResponse {
 
 export interface RealmSettings {
   self_registration_enabled: boolean;
+  self_deletion_enabled?: boolean;
   mfa_policy: 'optional' | 'required';
   password_min_length: number;
   session_ttl_seconds: number;
@@ -59,17 +60,24 @@ export interface RealmTheme {
   primary_color?: string;
   background_color?: string;
   default_locale?: 'pt-BR' | 'en' | '';
-  logo_mime?: 'image/png' | 'image/webp' | '';
-  logo_base64?: string;
+}
+
+/** Identifies the realm's custom logo; the bytes are served by the logo endpoints. */
+export interface RealmLogo {
+  sha256: string;
 }
 
 export interface Realm {
   id: string;
   slug: string;
   display_name: string;
+  /** Optional plain text shown under the name on the sign-in pages ('' = none). */
+  subtitle: string;
   status: 'active' | 'disabled';
   settings: RealmSettings;
   theme: RealmTheme;
+  /** null = default Identra mark. */
+  logo: RealmLogo | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -208,6 +216,26 @@ export interface Client {
   version: number;
   created_at: string;
   updated_at: string;
+}
+
+export type ClientKeyPurpose = 'client_auth' | 'http_signature';
+
+export type ClientPublicKeyStatus = 'active' | 'pending' | 'expired' | 'revoked';
+
+export interface ClientPublicKey {
+  id: string;
+  realm_id: string;
+  client_ref_id: string;
+  purpose: ClientKeyPurpose;
+  kid: string;
+  public_jwk: Record<string, unknown>;
+  thumbprint_jkt: string;
+  description?: string;
+  not_before?: string;
+  expires_at?: string;
+  revoked_at?: string;
+  created_at: string;
+  status: ClientPublicKeyStatus;
 }
 
 export interface RealmKeyMetadata {

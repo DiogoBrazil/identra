@@ -16,9 +16,15 @@
     realmID: string;
     realmName: string;
     realmSlug?: string;
+    publicBaseURL?: string;
   }
 
-  let { realmID, realmName, realmSlug = '' }: Props = $props();
+  let {
+    realmID,
+    realmName,
+    realmSlug = '',
+    publicBaseURL = typeof window !== 'undefined' ? window.location.origin : ''
+  }: Props = $props();
 
   const PAGE_SIZE = 5;
 
@@ -60,7 +66,7 @@
     {
       label: 'Total no histórico',
       value: keys.length,
-      meta: 'Chaves geradas no realm'
+      meta: 'Chaves geradas no domínio'
     }
   ]);
 
@@ -132,7 +138,7 @@
         <span class="font-medium text-[#4a4f57]">Endpoint público JWKS:</span>
         <code class="code-pill truncate">{jwksPath}</code>
       </div>
-      <CopyButton value={`${window.location.origin}${jwksPath}`} label="Copiar URL JWKS" compact={false} />
+      <CopyButton value={`${publicBaseURL.replace(/\/+$/, '')}${jwksPath}`} label="Copiar URL JWKS" compact={false} />
     </div>
   {/if}
 
@@ -152,7 +158,7 @@
       <EmptyState
         icon="key"
         title="Nenhuma chave de assinatura encontrada"
-        description="Execute a rotação de chave para provisionar um novo par assimétrico ES256 para este realm."
+        description="Execute a rotação de chave para provisionar um novo par assimétrico ES256 para este domínio de identidade."
       >
         {#snippet action()}
           <button type="button" onclick={openRotate} class="btn btn-primary btn-sm">
@@ -166,7 +172,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div tabindex="0" role="region" aria-labelledby="keys-heading" class="table-wrapper">
       <table class="responsive-table">
-        <caption class="visually-hidden">Chaves de assinatura assimétricas do realm</caption>
+        <caption class="visually-hidden">Chaves de assinatura assimétricas do domínio de identidade</caption>
         <thead>
           <tr>
             <th scope="col">KID</th>
@@ -243,7 +249,7 @@
         <div class="min-w-0">
           <span class="block text-sm font-semibold text-[#141619]">Periódica (com janela de transição)</span>
           <span class="block text-xs text-[#4a4f57] mt-0.5">
-            Gera uma nova chave ativa e mantém as chaves anteriores em <code class="font-mono">verify_only</code> até o fim do período de transição. Sem interrupção de tokens já emitidos.
+            Gera uma nova chave ativa e mantém as chaves anteriores somente para verificação (<code class="font-mono">verify_only</code>) até o fim do período de transição. Sem interrupção de tokens já emitidos.
           </span>
         </div>
       </label>

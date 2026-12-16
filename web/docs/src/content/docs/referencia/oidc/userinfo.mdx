@@ -1,0 +1,38 @@
+---
+title: userinfo
+description: "GET {emissor}/userinfo: declarações do usuário autenticado, com token DPoP."
+---
+
+```http
+GET /realms/acme/userinfo
+Authorization: DPoP <token de acesso>
+DPoP: <prova com htm=GET, htu={emissor}/userinfo e ath>
+```
+
+Não exige nonce. A chave da prova precisa ser a do `cnf.jkt` do token.
+
+Resposta real (escopos `openid profile email`, declarações padrão mapeadas para `name` e `email`):
+
+```json
+{
+  "sub": "01a276ce-f599-7596-b699-da2f0ef0b8bd",
+  "name": "Bruno Lima",
+  "email": "bruno@example.com",
+  "email_verified": true
+}
+```
+
+`email_verified` diz se o usuário confirmou o e-mail escolhido em
+**Atributo de e-mail** do domínio. Só aparece junto com `email`, e é `false` quando a declaração `email`
+vem de outro atributo.
+
+O conteúdo depende dos escopos concedidos, do mapeamento de **Declarações padrão do token** do
+domínio e das declarações personalizadas da aplicação com destino userinfo. Atributos sensíveis
+nunca aparecem.
+
+Sem token válido ou com prova inválida, a resposta é `401` com `WWW-Authenticate: DPoP` e
+`error="invalid_token"` ou `error="invalid_dpop_proof"`.
+
+O endpoint aplica limite de taxa por prefixo de IP e por `sub` (`429 temporarily_unavailable` com
+cabeçalho `Retry-After` dinâmico em segundos) e responde `503` em indisponibilidade da persistência
+de segurança.

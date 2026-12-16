@@ -81,15 +81,20 @@ services:
       # Follows IDENTRA_PORT; set PUBLIC_BASE_URL_DOCKER only when reached through another URL.
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL_DOCKER:-http://localhost:${IDENTRA_PORT:-28080}}
       DATABASE_URL: ${DATABASE_URL_DOCKER:-postgres://identra_app:identra_app_dev_password@postgres:5432/identra?sslmode=disable}
+      # Development-only fallback key; startup in ENV=production refuses this published value.
       MASTER_KEY: ${MASTER_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32,::1/128}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_SHARED_STORE: ${RATE_LIMIT_SHARED_STORE:-postgres}
+      RATE_LIMIT_MEMORY_MAX_BUCKETS: ${RATE_LIMIT_MEMORY_MAX_BUCKETS:-65536}
+      RATE_LIMIT_PG_TIMEOUT: ${RATE_LIMIT_PG_TIMEOUT:-250ms}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # First global administrator, created at startup only when none exists yet.
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      # Password reset e-mail. Delivery stays disabled while SMTP_HOST is empty.
+      # Outbound e-mail (verification and password reset). Delivery stays disabled while SMTP_HOST is empty.
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_TLS: ${SMTP_TLS:-starttls}

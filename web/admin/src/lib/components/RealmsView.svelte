@@ -1,5 +1,20 @@
 <script lang="ts">
-  import { ApiError, createRealm, deleteRealm, disableRealm, enableRealm, getPublishedSchema, getServerInfo, updateRealm } from '../api';
+  import {
+    ApiError,
+    createRealm,
+    deleteRealm,
+    disableRealm,
+    enableRealm,
+    getPublishedSchema,
+    getServerInfo,
+    realmLogoURL,
+    removeRealmLogo,
+    updateRealm,
+    uploadRealmLogo
+  } from '../api';
+  import { SUBTITLE_MAX, logoErrorMessage, normalizeSubtitle, subtitleError, subtitleLength } from '../branding';
+  import LogoUploader, { type LogoChange } from './LogoUploader.svelte';
+  import RealmBrandingPreview from './RealmBrandingPreview.svelte';
   import type { AttributeDefinition, Realm, ServerInfo, SessionActor } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
@@ -16,11 +31,19 @@
     actor: SessionActor;
     realms: Realm[];
     selectedRealmID: string;
+    publicBaseURL?: string;
     onSelectRealm: (id: string) => void;
     onChanged: () => Promise<void>;
   }
 
-  let { actor, realms, selectedRealmID, onSelectRealm, onChanged }: Props = $props();
+  let {
+    actor,
+    realms,
+    selectedRealmID,
+    publicBaseURL = typeof window !== 'undefined' ? window.location.origin : '',
+    onSelectRealm,
+    onChanged
+  }: Props = $props();
 
   const PAGE_SIZE = 5;
 
@@ -44,17 +67,26 @@
   let newDisplayName = $state('');
   let newMfaPolicy = $state<'optional' | 'required'>('optional');
   let newMinPwLen = $state(15);
+  const newMinPwBound = $derived(newMfaPolicy === 'required' ? 8 : 15);
 
   // Edit form state
   let editing: Realm | null = $state(null);
   let editDisplayName = $state('');
+  let editSubtitle = $state('');
+  let editLogo = $state<LogoChange>({ kind: 'keep' });
   let editSelfReg = $state(false);
+  let editSelfDelete = $state(false);
   let editMfaPolicy = $state<'optional' | 'required'>('optional');
   let editMinPwLen = $state(15);
+  const editMinPwBound = $derived(editMfaPolicy === 'required' ? 8 : 15);
   let editPrimaryColor = $state('#0d5c63');
-  let editDefaultLocale = $state<'pt-BR' | 'en'>('pt-BR');
+  let editDefaultLocale = $state<'pt-BR' | 'en' | ''>('');
   let editSessionHours = $state(24);
   let editIdleMinutes = $state(120);
+  let editSessionTTLOriginal = $state(86400);
+  let editIdleOriginal = $state(7200);
+  let editSessionTTLTouched = $state(false);
+  let editIdleTouched = $state(false);
   let editClaimsMode = $state<'legacy' | 'custom'>('legacy');
   let editClaims = $state<Record<string, string>>({});
   let editResetEnabled = $state(false);
@@ -71,6 +103,14 @@
   });
   const compatibleAttrs = (types: string[]) => editSchemaAttrs.filter((a) => !a.sensitive && (types.length === 0 || types.includes(a.type)));
   const emailAttrs = $derived(editSchemaAttrs.filter((a) => a.type === 'email'));
+  const editSubtitleError = $derived(subtitleError(editSubtitle));
+  const editSavedLogoURL = $derived.by(() => {
+    const r = editing as Realm | null;
+    return r?.logo ? realmLogoURL(r.id, r.logo.sha256) : null;
+  });
+  const editPreviewLogoURL = $derived(
+    editLogo.kind === 'replace' ? editLogo.url : editLogo.kind === 'remove' ? null : editSavedLogoURL
+  );
 
   // Disable & Delete targets
   let disabling: Realm | null = $state(null);
@@ -93,12 +133,12 @@
 
   const stats = $derived([
     {
-      label: 'Realms cadastrados',
+      label: 'Domínios cadastrados',
       value: realms.length,
-      meta: 'Ambientes isolados'
+      meta: 'Domínios de identidade isolados'
     },
     {
-      label: 'Realms ativos',
+      label: 'Domínios ativos',
       value: realms.filter((r) => r.status === 'active').length,
       meta: `${realms.filter((r) => r.status !== 'active').length} desativado(s)`
     },
@@ -127,13 +167,21 @@
     modalError = '';
     editing = r;
     editDisplayName = r.display_name;
+    editSubtitle = r.subtitle ?? '';
+    if (editLogo.kind === 'replace') URL.revokeObjectURL(editLogo.url);
+    editLogo = { kind: 'keep' };
     editSelfReg = r.settings.self_registration_enabled;
+    editSelfDelete = Boolean(r.settings.self_deletion_enabled);
     editMfaPolicy = r.settings.mfa_policy || 'optional';
     editMinPwLen = r.settings.password_min_length || 15;
     editPrimaryColor = r.theme?.primary_color || '#0d5c63';
-    editDefaultLocale = (r.theme?.default_locale as 'pt-BR' | 'en') || 'pt-BR';
-    editSessionHours = Math.round((r.settings.session_ttl_seconds || 86400) / 3600);
-    editIdleMinutes = Math.round((r.settings.session_idle_seconds || 7200) / 60);
+    editDefaultLocale = (r.theme?.default_locale as 'pt-BR' | 'en' | '') || '';
+    editSessionTTLOriginal = r.settings.session_ttl_seconds || 86400;
+    editIdleOriginal = r.settings.session_idle_seconds || 7200;
+    editSessionHours = Math.max(1, Math.round(editSessionTTLOriginal / 3600));
+    editIdleMinutes = Math.max(1, Math.round(editIdleOriginal / 60));
+    editSessionTTLTouched = false;
+    editIdleTouched = false;
     editClaimsMode = r.settings.standard_claims ? 'custom' : 'legacy';
     editClaims = { ...(r.settings.standard_claims ?? {}) };
     editResetEnabled = r.settings.password_reset_enabled;
@@ -194,6 +242,7 @@
         display_name: newDisplayName.trim(),
         settings: {
           self_registration_enabled: false,
+          self_deletion_enabled: false,
           mfa_policy: newMfaPolicy,
           password_min_length: newMinPwLen,
           session_ttl_seconds: 86400,
@@ -201,11 +250,11 @@
         }
       });
       createModal?.close();
-      feedback = `Realm "${created.slug}" criado e selecionado como ambiente ativo.`;
+      feedback = `Domínio de identidade "${created.slug}" criado e selecionado como ambiente ativo.`;
       onSelectRealm(created.id);
       await onChanged();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível criar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível criar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -214,18 +263,25 @@
   async function submitEdit(e: SubmitEvent) {
     e.preventDefault();
     if (!editing) return;
+    if (editSubtitleError) {
+      modalError = editSubtitleError;
+      return;
+    }
     busy = true;
     modalError = '';
+    let saved: Realm;
     try {
-      await updateRealm(editing.id, editing.version, {
+      saved = await updateRealm(editing.id, editing.version, {
         display_name: editDisplayName.trim(),
+        subtitle: normalizeSubtitle(editSubtitle),
         settings: {
           ...editing.settings,
           self_registration_enabled: editSelfReg,
+          self_deletion_enabled: editSelfDelete,
           mfa_policy: editMfaPolicy,
           password_min_length: editMinPwLen,
-          session_ttl_seconds: editSessionHours * 3600,
-          session_idle_seconds: editIdleMinutes * 60,
+          session_ttl_seconds: editSessionTTLTouched ? editSessionHours * 3600 : editSessionTTLOriginal,
+          session_idle_seconds: editIdleTouched ? editIdleMinutes * 60 : editIdleOriginal,
           standard_claims: editClaimsMode === 'custom' ? { ...editClaims } : null,
           password_reset_enabled: editResetEnabled,
           recovery_email_attribute: editRecoveryAttr || undefined
@@ -233,18 +289,43 @@
         theme: {
           ...editing.theme,
           primary_color: editPrimaryColor,
-          default_locale: editDefaultLocale
+          default_locale: editDefaultLocale || ''
         }
       });
-      editModal?.close();
-      feedback = `Configurações do realm "${editing.slug}" atualizadas.`;
-      await onChanged();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o realm.';
-    } finally {
+      modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o domínio de identidade.';
       busy = false;
+      return;
     }
+
+    // The logo has its own endpoint and bumps the version again.
+    try {
+      if (editLogo.kind === 'replace') {
+        saved = await uploadRealmLogo(saved.id, saved.version, editLogo.file);
+        URL.revokeObjectURL(editLogo.url);
+      } else if (editLogo.kind === 'remove') {
+        saved = await removeRealmLogo(saved.id, saved.version);
+      }
+      editLogo = { kind: 'keep' };
+    } catch (err) {
+      // The other settings were saved: keep the dialog open on the new version so the logo can be retried.
+      editing = saved;
+      const fallback = err instanceof Error ? err.message : 'Não foi possível salvar o logotipo.';
+      modalError = `As demais configurações foram salvas, mas o logotipo não: ${logoErrorMessage(
+        err instanceof ApiError ? err.problem?.type : undefined,
+        fallback
+      )}`;
+      busy = false;
+      await onChanged();
+      return;
+    }
+
+    editModal?.close();
+    feedback = `Configurações do domínio de identidade "${saved.slug}" atualizadas.`;
+    busy = false;
+    await onChanged();
   }
+
 
   async function confirmDisable() {
     if (!disabling) return;
@@ -253,10 +334,10 @@
     try {
       await disableRealm(disabling.id, disabling.version);
       disableModal?.close();
-      feedback = `Realm "${disabling.slug}" desativado.`;
+      feedback = `Domínio de identidade "${disabling.slug}" desativado.`;
       await onChanged();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -267,10 +348,10 @@
     errorMsg = '';
     try {
       await enableRealm(r.id, r.version);
-      feedback = `Realm "${r.slug}" reativado.`;
+      feedback = `Domínio de identidade "${r.slug}" reativado.`;
       await onChanged();
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o realm.';
+      errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -283,10 +364,10 @@
     try {
       const updated = await disableRealm(deleting.id, deleting.version);
       deleting = updated;
-      feedback = `Realm "${updated.slug}" desativado.`;
+      feedback = `Domínio de identidade "${updated.slug}" desativado.`;
       await onChanged();
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o realm.';
+      modalError = err instanceof Error ? err.message : 'Não foi possível desativar o domínio de identidade.';
     } finally {
       busy = false;
     }
@@ -298,7 +379,7 @@
       parts.push(`${usersCount} ${usersCount === 1 ? 'usuário vinculado' : 'usuários vinculados'}`);
     }
     if (clientsCount > 0) {
-      parts.push(`${clientsCount} ${clientsCount === 1 ? 'cliente OIDC vinculado' : 'clientes OIDC vinculados'}`);
+      parts.push(`${clientsCount} ${clientsCount === 1 ? 'aplicação vinculada' : 'aplicações vinculadas'}`);
     }
     return parts.join(' e ');
   }
@@ -314,7 +395,7 @@
       const targetSlug = deleting.slug;
       await deleteRealm(deleting.id, deleting.version);
       deleteModal?.close();
-      feedback = `Realm "${targetSlug}" excluído permanentemente.`;
+      feedback = `Domínio de identidade "${targetSlug}" excluído permanentemente.`;
       await onChanged();
     } catch (err) {
       if (err instanceof ApiError && err.problem?.type?.endsWith('/realm_has_dependencies')) {
@@ -323,9 +404,9 @@
           clientsCount: err.problem.clients_count ?? 0
         };
       } else if (err instanceof ApiError && err.problem?.type?.endsWith('/realm_not_disabled')) {
-        modalError = 'Este realm ainda está ativo. Desative-o antes de prosseguir com a exclusão permanente.';
+        modalError = 'Este domínio de identidade ainda está ativo. Desative-o antes de prosseguir com a exclusão permanente.';
       } else {
-        modalError = err instanceof Error ? err.message : 'Não foi possível excluir o realm.';
+        modalError = err instanceof Error ? err.message : 'Não foi possível excluir o domínio de identidade.';
       }
     } finally {
       busy = false;
@@ -336,14 +417,14 @@
 <div class="space-y-5">
   <PageHeader
     headingId="realms-heading"
-    title="Realms"
-    description="Ambientes isolados de identidade com emissores OIDC, chaves criptográficas, políticas de sessão e esquemas de usuários próprios."
+    title="Domínios de identidade"
+    description="Ambientes isolados de identidade com emissores OpenID Connect, chaves de assinatura, políticas de sessão e atributos do usuário próprios."
   >
     {#snippet actions()}
       {#if actor.is_global_admin}
         <button type="button" onclick={openCreate} class="btn btn-primary">
           <Icon name="plus" size={16} />
-          <span>Novo realm</span>
+          <span>Novo domínio</span>
         </button>
       {/if}
     {/snippet}
@@ -368,15 +449,15 @@
           </span>
           <input
             type="search"
-            aria-label="Filtrar realms"
-            placeholder="Buscar por slug ou nome…"
+            aria-label="Filtrar domínios de identidade"
+            placeholder="Buscar por identificador ou nome…"
             bind:value={searchQuery}
             oninput={() => { currentPage = 1; }}
             class="input-field pl-9"
           />
         </div>
         <select
-          aria-label="Filtrar realms por status"
+          aria-label="Filtrar domínios de identidade por status"
           bind:value={statusFilter}
           onchange={() => { currentPage = 1; }}
           class="select-field w-auto min-w-36"
@@ -397,14 +478,14 @@
     <div class="surface-card">
       <EmptyState
         icon="layers"
-        title="Nenhum realm cadastrado"
-        description="Crie o primeiro realm para inicializar emissores OIDC, chaves ES256 e gerenciamento de identidades."
+        title="Nenhum domínio de identidade cadastrado"
+        description="Crie o primeiro domínio de identidade para inicializar emissores OpenID Connect, chaves ES256 e gerenciamento de identidades."
       >
         {#snippet action()}
           {#if actor.is_global_admin}
             <button type="button" onclick={openCreate} class="btn btn-primary btn-sm">
               <Icon name="plus" size={15} />
-              <span>Criar primeiro realm</span>
+              <span>Criar primeiro domínio</span>
             </button>
           {/if}
         {/snippet}
@@ -414,8 +495,8 @@
     <div class="surface-card">
       <EmptyState
         icon="search"
-        title="Nenhum realm corresponde à busca"
-        description={`Não encontramos realms contendo "${searchQuery}".`}
+        title="Nenhum domínio corresponde à busca"
+        description={`Não encontramos domínios de identidade contendo "${searchQuery}".`}
       >
         {#snippet action()}
           <button type="button" onclick={() => { searchQuery = ''; statusFilter = 'all'; }} class="btn btn-secondary btn-sm">
@@ -428,7 +509,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div tabindex="0" role="region" aria-labelledby="realms-heading" class="table-wrapper">
       <table class="responsive-table">
-        <caption class="visually-hidden">Realms configurados no Identra</caption>
+        <caption class="visually-hidden">Domínios de identidade configurados no Identra</caption>
         <thead>
           <tr>
             <th scope="col">Nome</th>
@@ -457,7 +538,7 @@
                   </div>
                   <div class="flex items-center justify-center gap-1 text-xs text-[#656b75]">
                     <span class="code-pill">{realmItem.slug}</span>
-                    <CopyButton value={realmItem.slug} label="Copiar slug do realm" />
+                    <CopyButton value={realmItem.slug} label="Copiar identificador do domínio" />
                   </div>
                 </div>
               </th>
@@ -492,7 +573,7 @@
                   {#if realmItem.status === 'active'}
                     <IconAction
                       icon="external"
-                      href={`/realms/${realmItem.slug}/login`}
+                      href={`${publicBaseURL.replace(/\/+$/, '')}/realms/${realmItem.slug}/login`}
                       target="_blank"
                       label="Abrir página de login"
                     />
@@ -501,7 +582,7 @@
                     <IconAction
                       icon="check-circle"
                       variant="brand"
-                      label="Selecionar realm"
+                      label="Selecionar domínio de identidade"
                       onclick={() => onSelectRealm(realmItem.id)}
                     />
                   {/if}
@@ -517,7 +598,7 @@
                         icon="ban"
                         variant="warning"
                         disabled={busy}
-                        label="Desativar realm"
+                        label="Desativar domínio de identidade"
                         onclick={() => openDisable(realmItem)}
                       />
                     {:else}
@@ -525,7 +606,7 @@
                         icon="power"
                         variant="success"
                         disabled={busy}
-                        label="Reativar realm"
+                        label="Reativar domínio de identidade"
                         onclick={() => handleEnable(realmItem)}
                       />
                     {/if}
@@ -533,7 +614,7 @@
                       icon="trash"
                       variant="danger"
                       disabled={busy}
-                      label="Excluir realm"
+                      label="Excluir domínio de identidade"
                       onclick={() => openDelete(realmItem)}
                     />
                   {/if}
@@ -558,8 +639,8 @@
 <!-- Create Realm Modal -->
 <Modal
   bind:this={createModal}
-  title="Criar novo realm"
-  subtitle="O slug define a rota do emissor OIDC e não pode ser alterado após a criação."
+  title="Criar novo domínio de identidade"
+  subtitle="O identificador (slug) define a rota do emissor OpenID Connect e não pode ser alterado após a criação."
   titleId="create-realm-title"
 >
   {#if modalError}
@@ -567,7 +648,7 @@
   {/if}
   <form id="create-realm-form" onsubmit={submitCreate} class="space-y-4">
     <div>
-      <label for="new-realm-slug" class="field-label">Slug do realm</label>
+      <label for="new-realm-slug" class="field-label">Identificador (slug)</label>
       <span class="field-hint">De 3 a 63 caracteres: letras minúsculas, números e hífens. Ex.: acme-corp.</span>
       <!-- svelte-ignore a11y_autofocus -->
       <input
@@ -576,7 +657,7 @@
         required
         autofocus
         placeholder="acme-corp"
-        pattern="^[a-z0-9][a-z0-9-]{'{1,61}'}[a-z0-9]$"
+        pattern="^[a-z0-9][a-z0-9\-]{'{1,61}'}[a-z0-9]$"
         bind:value={newSlug}
         class="form-control input-field font-mono"
       />
@@ -593,13 +674,18 @@
         bind:value={newDisplayName}
         class="form-control input-field"
       />
-      <div class="error-msg">Informe o nome de exibição do realm.</div>
+      <div class="error-msg">Informe o nome de exibição do domínio de identidade.</div>
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
       <div>
         <label for="new-realm-mfa" class="field-label">Política de MFA</label>
-        <select id="new-realm-mfa" bind:value={newMfaPolicy} class="select-field">
+        <select
+          id="new-realm-mfa"
+          bind:value={newMfaPolicy}
+          onchange={() => { if (newMfaPolicy === 'optional' && newMinPwLen < 15) newMinPwLen = 15; }}
+          class="select-field"
+        >
           <option value="optional">Opcional</option>
           <option value="required">Obrigatória</option>
         </select>
@@ -609,16 +695,17 @@
         <input
           id="new-realm-pwlen"
           type="number"
-          min="8"
+          min={newMinPwBound}
           max="128"
           bind:value={newMinPwLen}
           class="input-field tabular-nums"
         />
+        <span class="field-hint mt-1">Mínimo {newMinPwBound} caracteres ({newMfaPolicy === 'required' ? 'com MFA obrigatório' : 'com MFA opcional'}).</span>
       </div>
     </div>
 
     <p class="field-hint">
-      O autocadastro pode ser ativado depois de publicar o esquema de usuários com um atributo de e-mail:
+      O autocadastro pode ser ativado depois de publicar os atributos do usuário com um campo de e-mail:
       o novo usuário define a senha pelo link de confirmação enviado por e-mail.
     </p>
   </form>
@@ -628,7 +715,7 @@
       Cancelar
     </button>
     <button type="submit" form="create-realm-form" disabled={busy} class="btn btn-primary">
-      {busy ? 'Criando…' : 'Criar realm'}
+      {busy ? 'Criando…' : 'Criar domínio'}
     </button>
   {/snippet}
 </Modal>
@@ -637,77 +724,130 @@
 <Modal
   bind:this={editModal}
   wide
-  title={`Editar realm ${editing?.slug ?? ''}`}
-  subtitle="Ajuste políticas de autenticação, idioma padrão e cor da página de login do realm."
+  title={`Editar domínio ${editing?.slug ?? ''}`}
+  subtitle="Personalize a página de login e ajuste as políticas de autenticação do domínio de identidade."
   titleId="edit-realm-title"
 >
   {#if modalError}
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
   <form id="edit-realm-form" onsubmit={submitEdit} class="space-y-4">
-    <div>
-      <label for="edit-realm-name" class="field-label">Nome de exibição</label>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input
-        id="edit-realm-name"
-        type="text"
-        required
-        autofocus
-        bind:value={editDisplayName}
-        class="form-control input-field"
-      />
-    </div>
+    <fieldset class="space-y-3">
+      <legend class="text-sm font-semibold text-[#141619]">Personalização da página de login</legend>
+      <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,18rem)] gap-4 items-start">
+        <div class="space-y-3.5 min-w-0">
+          <div>
+            <label for="edit-realm-name" class="field-label">Nome de exibição</label>
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              id="edit-realm-name"
+              type="text"
+              required
+              maxlength="120"
+              autofocus
+              bind:value={editDisplayName}
+              class="form-control input-field"
+            />
+          </div>
 
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-      <div>
-        <label for="edit-realm-mfa" class="field-label">Política de MFA</label>
-        <select id="edit-realm-mfa" bind:value={editMfaPolicy} class="select-field">
-          <option value="optional">Opcional</option>
-          <option value="required">Obrigatória</option>
-        </select>
-      </div>
-      <div>
-        <label for="edit-realm-pwlen" class="field-label">Tamanho mínimo da senha</label>
-        <input
-          id="edit-realm-pwlen"
-          type="number"
-          min="8"
-          max="128"
-          bind:value={editMinPwLen}
-          class="input-field tabular-nums"
+          <div>
+            <div class="flex items-baseline justify-between gap-2">
+              <label for="edit-realm-subtitle" class="field-label">Subtítulo <span class="font-normal text-[#656b75]">(opcional)</span></label>
+              <span
+                class="text-xs tabular-nums {editSubtitleError ? 'text-[#b42318]' : 'text-[#656b75]'}"
+                aria-hidden="true">{subtitleLength(editSubtitle)}/{SUBTITLE_MAX}</span
+              >
+            </div>
+            <input
+              id="edit-realm-subtitle"
+              type="text"
+              maxlength={SUBTITLE_MAX + 20}
+              placeholder="Ex.: Portal do cliente"
+              autocomplete="off"
+              aria-describedby="edit-realm-subtitle-hint"
+              aria-invalid={editSubtitleError ? 'true' : undefined}
+              bind:value={editSubtitle}
+              onblur={() => (editSubtitle = normalizeSubtitle(editSubtitle))}
+              class="input-field"
+            />
+            <span id="edit-realm-subtitle-hint" class="field-hint mt-1 {editSubtitleError ? 'text-[#b42318]' : ''}">
+              {editSubtitleError || 'Texto simples exibido abaixo do nome. Deixe em branco para não exibir nada.'}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label for="edit-realm-color" class="field-label">Cor principal</label>
+              <div class="flex items-center gap-2">
+                <input
+                  type="color"
+                  aria-label="Selecionar cor principal"
+                  bind:value={editPrimaryColor}
+                  class="color-swatch-input"
+                />
+                <input
+                  id="edit-realm-color"
+                  type="text"
+                  pattern="^#[0-9a-fA-F]{'{6}'}$"
+                  bind:value={editPrimaryColor}
+                  class="form-control input-field font-mono"
+                />
+              </div>
+              <div class="error-msg">Informe uma cor hexadecimal válida (ex.: #0d5c63).</div>
+            </div>
+            <div>
+              <label for="edit-realm-locale" class="field-label">Idioma padrão</label>
+              <select id="edit-realm-locale" bind:value={editDefaultLocale} class="select-field">
+                <option value="">Automático (idioma do navegador)</option>
+                <option value="pt-BR">Português (Brasil)</option>
+                <option value="en">Inglês (EN)</option>
+              </select>
+            </div>
+          </div>
+
+          {#key editing?.id ?? 'none'}
+            <LogoUploader currentURL={editSavedLogoURL} bind:change={editLogo} disabled={busy} />
+          {/key}
+        </div>
+
+        <RealmBrandingPreview
+          name={editDisplayName}
+          subtitle={editSubtitle}
+          color={editPrimaryColor}
+          logoURL={editPreviewLogoURL}
+          locale={editDefaultLocale}
         />
       </div>
-    </div>
+    </fieldset>
 
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-      <div>
-        <label for="edit-realm-color" class="field-label">Cor principal da marca</label>
-        <div class="flex items-center gap-2">
-          <input
-            type="color"
-            aria-label="Selecionar cor principal"
-            bind:value={editPrimaryColor}
-            class="color-swatch-input"
-          />
-          <input
-            id="edit-realm-color"
-            type="text"
-            pattern="^#[0-9a-fA-F]{'{6}'}$"
-            bind:value={editPrimaryColor}
-            class="form-control input-field font-mono"
-          />
+    <fieldset class="space-y-3.5 pt-3 border-t border-[#e3e2db]">
+      <legend class="text-sm font-semibold text-[#141619]">Autenticação</legend>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div>
+          <label for="edit-realm-mfa" class="field-label">Política de MFA</label>
+          <select
+            id="edit-realm-mfa"
+            bind:value={editMfaPolicy}
+            onchange={() => { if (editMfaPolicy === 'optional' && editMinPwLen < 15) editMinPwLen = 15; }}
+            class="select-field"
+          >
+            <option value="optional">Opcional</option>
+            <option value="required">Obrigatória</option>
+          </select>
         </div>
-        <div class="error-msg">Informe uma cor hexadecimal válida (ex.: #0d5c63).</div>
+        <div>
+          <label for="edit-realm-pwlen" class="field-label">Tamanho mínimo da senha</label>
+          <input
+            id="edit-realm-pwlen"
+            type="number"
+            min={editMinPwBound}
+            max="128"
+            bind:value={editMinPwLen}
+            class="input-field tabular-nums"
+          />
+          <span class="field-hint mt-1">Mínimo {editMinPwBound} caracteres ({editMfaPolicy === 'required' ? 'com MFA obrigatório' : 'com MFA opcional'}).</span>
+        </div>
       </div>
-
-      <div>
-        <label for="edit-realm-locale" class="field-label">Idioma padrão</label>
-        <select id="edit-realm-locale" bind:value={editDefaultLocale} class="select-field">
-          <option value="pt-BR">Português (Brasil)</option>
-          <option value="en">Inglês (EN)</option>
-        </select>
-      </div>
-    </div>
 
     <label class="check-option">
       <input type="checkbox" bind:checked={editSelfReg} disabled={editSchemaLoaded && emailAttrs.length === 0} />
@@ -716,45 +856,78 @@
     {#if editSelfReg}
       <span class="field-hint -mt-1">O cadastro não pede senha: o usuário a define pelo link de confirmação enviado ao e-mail.</span>
     {:else if editSchemaLoaded && emailAttrs.length === 0}
-      <span class="field-hint -mt-1">Requer um atributo do tipo e-mail no esquema publicado.</span>
+      <span class="field-hint -mt-1">Requer um atributo do tipo e-mail publicado em Atributos do usuário.</span>
     {/if}
 
+    <label class="check-option">
+      <input type="checkbox" bind:checked={editSelfDelete} />
+      <span>Permitir que usuários excluam a própria conta</span>
+    </label>
+    <span class="field-hint -mt-1">Exibe a opção de exclusão permanente na página Minha Conta, exigindo senha atual e 2FA (quando ativo).</span>
+    </fieldset>
+
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Sessão SSO</legend>
+      <legend class="text-sm font-semibold text-[#141619]">Sessões SSO</legend>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
           <label for="edit-realm-ttl" class="field-label">Duração máxima (horas)</label>
-          <span class="field-hint">Limite absoluto da sessão e dos refresh tokens. 1 a 720.</span>
-          <input id="edit-realm-ttl" type="number" min="1" max="720" bind:value={editSessionHours} class="input-field tabular-nums" />
+          <span class="field-hint">
+            Limite absoluto das sessões e dos tokens de atualização (refresh tokens). 1 a 720.
+            {#if !editSessionTTLTouched && editSessionTTLOriginal % 3600 !== 0}
+              Valor atual exato ({editSessionTTLOriginal} s) será preservado se não for alterado.
+            {/if}
+          </span>
+          <input
+            id="edit-realm-ttl"
+            type="number"
+            min="1"
+            max="720"
+            bind:value={editSessionHours}
+            oninput={() => { editSessionTTLTouched = true; }}
+            class="input-field tabular-nums"
+          />
         </div>
         <div>
           <label for="edit-realm-idle" class="field-label">Inatividade (minutos)</label>
-          <span class="field-hint">Renovada a cada login ou uso de refresh token. 1 a 10.080.</span>
-          <input id="edit-realm-idle" type="number" min="1" max="10080" bind:value={editIdleMinutes} class="input-field tabular-nums" />
+          <span class="field-hint">
+            Renovada a cada login ou uso de token de atualização. 1 a 10.080.
+            {#if !editIdleTouched && editIdleOriginal % 60 !== 0}
+              Valor atual exato ({editIdleOriginal} s) será preservado se não for alterado.
+            {/if}
+          </span>
+          <input
+            id="edit-realm-idle"
+            type="number"
+            min="1"
+            max="10080"
+            bind:value={editIdleMinutes}
+            oninput={() => { editIdleTouched = true; }}
+            class="input-field tabular-nums"
+          />
         </div>
       </div>
     </fieldset>
 
     <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Claims padrão OIDC</legend>
+      <legend class="text-sm font-semibold text-[#141619]">Declarações padrão do token (OpenID Connect)</legend>
       <p class="text-xs text-[#656b75]">
-        Define qual atributo alimenta cada claim padrão. Atributos sensíveis nunca são enviados. Cada cliente escolhe se elas também vão no ID token ou no access token.
+        Define qual atributo do usuário alimenta cada declaração padrão do token. Atributos sensíveis nunca são enviados. Cada aplicação escolhe se elas também vão no token de identidade (ID token) ou no token de acesso (access token).
       </p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <label class="choice-card">
           <input type="radio" name="claims-mode" value="legacy" bind:group={editClaimsMode} />
-          <span><strong>Automático</strong><br /><span class="text-xs text-[#656b75]">Atributos com o mesmo nome da claim (ex.: email → email).</span></span>
+          <span><strong>Automático</strong><br /><span class="text-xs text-[#656b75]">Atributos com o mesmo nome da declaração do token (ex.: email → email).</span></span>
         </label>
         <label class="choice-card">
           <input type="radio" name="claims-mode" value="custom" checked={editClaimsMode === 'custom'} onchange={customizeClaims} />
-          <span><strong>Personalizado</strong><br /><span class="text-xs text-[#656b75]">Escolha o atributo de cada claim.</span></span>
+          <span><strong>Personalizado</strong><br /><span class="text-xs text-[#656b75]">Escolha o atributo de cada declaração do token.</span></span>
         </label>
       </div>
       {#if editClaimsMode === 'custom'}
         {#if !editSchemaLoaded}
-          <p class="text-xs text-[#656b75]">Carregando atributos…</p>
+          <p class="text-xs text-[#656b75]">Carregando atributos do usuário…</p>
         {:else if editSchemaAttrs.length === 0}
-          <Alert tone="warning" message="Publique o esquema de usuários antes de mapear claims." />
+          <Alert tone="warning" message="Publique os atributos do usuário antes de mapear declarações do token." />
         {:else}
           {#each claimGroups as [scope, claims]}
             <div class="rounded-lg border border-[#e3e2db] p-3">
@@ -788,7 +961,7 @@
           {#each emailAttrs as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
         </select>
         {#if editSchemaLoaded && emailAttrs.length === 0}
-          <span class="field-hint mt-1">Nenhum atributo do tipo e-mail no esquema publicado: sem ele não há confirmação de e-mail nem recuperação.</span>
+          <span class="field-hint mt-1">Nenhum atributo do tipo e-mail publicado: sem ele não há confirmação de e-mail nem recuperação.</span>
         {/if}
       </div>
       <label class="check-option">
@@ -811,7 +984,7 @@
 <!-- Disable Realm Confirmation Modal -->
 <Modal
   bind:this={disableModal}
-  title={`Desativar realm "${disabling?.slug ?? ''}"?`}
+  title={`Desativar domínio "${disabling?.slug ?? ''}"?`}
   titleId="disable-realm-title"
 >
   {#if modalError}
@@ -820,7 +993,7 @@
   <Alert
     tone="warning"
     title="Impacto imediato no ambiente"
-    message="Desativar este realm bloqueia imediatamente a descoberta OIDC, o login de usuários finais e a emissão de novos tokens."
+    message="Desativar este domínio de identidade bloqueia imediatamente a descoberta OpenID Connect, o login de usuários finais e a emissão de novos tokens."
   />
 
   {#snippet footer()}
@@ -838,8 +1011,8 @@
 <!-- Delete Realm Safe Confirmation Modal -->
 <Modal
   bind:this={deleteModal}
-  title={`Excluir realm "${deleting?.display_name ?? ''}"?`}
-  subtitle={deleting ? `Slug: ${deleting.slug}` : undefined}
+  title={`Excluir domínio "${deleting?.display_name ?? ''}"?`}
+  subtitle={deleting ? `Identificador (slug): ${deleting.slug}` : undefined}
   titleId="delete-realm-title"
 >
   {#if modalError}
@@ -851,22 +1024,22 @@
       <Alert
         tone="warning"
         title="Exclusão bloqueada por vinculações ativas"
-        message={`Não é possível excluir este realm porque ele ainda possui ${formatDependencySummary(deleteBlocked.usersCount, deleteBlocked.clientsCount)}.`}
+        message={`Não é possível excluir este domínio de identidade porque ele ainda possui ${formatDependencySummary(deleteBlocked.usersCount, deleteBlocked.clientsCount)}.`}
       />
       <p class="text-xs text-[#4a4f57] leading-relaxed">
-        Para proteger a integridade dos acessos e evitar perda acidental de identidades ou aplicações, mantenha o realm
-        <strong>desativado</strong> ou acesse as abas de <strong>Clientes OIDC</strong> e <strong>Usuários</strong> para remover todas as vinculações antes de tentar novamente.
+        Para proteger a integridade dos acessos e evitar perda acidental de identidades ou aplicações, mantenha o domínio
+        <strong>desativado</strong> ou acesse as seções de <strong>Aplicações</strong> e <strong>Usuários</strong> para remover todas as vinculações antes de tentar novamente.
       </p>
     </div>
   {:else if deleting?.status === 'active'}
     <div class="space-y-4">
       <Alert
         tone="warning"
-        title="Desative o realm antes de excluir"
-        message="Por segurança, um realm ativo não pode ser removido diretamente. Desative-o primeiro para interromper emissores OIDC e logins com segurança."
+        title="Desative o domínio de identidade antes de excluir"
+        message="Por segurança, um domínio de identidade ativo não pode ser removido diretamente. Desative-o primeiro para interromper emissores OpenID Connect e logins com segurança."
       />
       <p class="text-xs text-[#4a4f57]">
-        Você pode desativar o realm agora mesmo ou apenas mantê-lo desativado sem excluí-lo.
+        Você pode desativar o domínio agora mesmo ou apenas mantê-lo desativado sem excluí-lo.
       </p>
     </div>
   {:else if deleting}
@@ -874,12 +1047,12 @@
       <Alert
         tone="error"
         title="Exclusão permanente e irreversível"
-        message="Chaves criptográficas, versões de esquema de usuários e vínculos de administradores do realm serão removidos em definitivo. O histórico de auditoria será preservado no plano global."
+        message="Chaves de assinatura, versões de atributos do usuário e vínculos de administradores do domínio serão removidos em definitivo. Os registros de auditoria serão preservados no plano global."
       />
 
       <div>
         <label for="delete-realm-confirm-slug" class="field-label">
-          Para confirmar, digite o slug <code class="code-pill">{deleting.slug}</code>
+          Para confirmar, digite o identificador <code class="code-pill">{deleting.slug}</code>
         </label>
         <!-- svelte-ignore a11y_autofocus -->
         <input
@@ -902,7 +1075,7 @@
     {#if !deleteBlocked && deleting?.status === 'active'}
       <button type="button" disabled={busy} onclick={disableFromDeleteModal} class="btn btn-danger">
         <Icon name="ban" size={15} />
-        <span>{busy ? 'Desativando…' : 'Desativar realm agora'}</span>
+        <span>{busy ? 'Desativando…' : 'Desativar domínio agora'}</span>
       </button>
     {:else if !deleteBlocked && deleting?.status === 'disabled'}
       <button
@@ -912,7 +1085,7 @@
         class="btn btn-danger"
       >
         <Icon name="trash" size={15} />
-        <span>{busy ? 'Excluindo…' : 'Excluir realm permanentemente'}</span>
+        <span>{busy ? 'Excluindo…' : 'Excluir domínio permanentemente'}</span>
       </button>
     {/if}
   {/snippet}

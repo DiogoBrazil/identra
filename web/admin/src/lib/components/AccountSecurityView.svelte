@@ -157,7 +157,7 @@
           {/if}
           <form onsubmit={submitConfirm} class="space-y-2 max-w-xs">
             <label for="mfa-confirm-code" class="field-label">Código de 6 dígitos</label>
-            <input id="mfa-confirm-code" class="input-field font-mono" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required bind:value={confirmCode} />
+            <input id="mfa-confirm-code" class="input-field font-mono" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{'{6}'}" maxlength="6" required bind:value={confirmCode} />
             <button type="submit" class="btn btn-primary" disabled={busy}>Confirmar e ativar</button>
           </form>
         </div>
@@ -175,7 +175,7 @@
         <input id="mfa-enroll-pw" type="password" class="input-field" autocomplete="current-password" required bind:value={enrollPassword} />
         {#if status.enabled}
           <label for="mfa-enroll-code" class="field-label">Código de 6 dígitos do dispositivo atual</label>
-          <input id="mfa-enroll-code" class="input-field font-mono" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required bind:value={enrollCode} />
+          <input id="mfa-enroll-code" class="input-field font-mono" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{'{6}'}" maxlength="6" required bind:value={enrollCode} />
         {/if}
         <button type="submit" class="btn btn-secondary" disabled={busy}>
           {status.enabled ? 'Cadastrar novo dispositivo' : 'Iniciar cadastro'}
@@ -191,7 +191,7 @@
           <label for="mfa-disable-pw" class="field-label">Senha atual</label>
           <input id="mfa-disable-pw" type="password" class="input-field" autocomplete="current-password" required bind:value={disablePassword} />
           <label for="mfa-disable-code" class="field-label">Código de 6 dígitos</label>
-          <input id="mfa-disable-code" class="input-field font-mono" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required bind:value={disableCode} />
+          <input id="mfa-disable-code" class="input-field font-mono" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{'{6}'}" maxlength="6" required bind:value={disableCode} />
           <button type="submit" class="btn btn-danger" disabled={busy}>Desativar TOTP</button>
         </form>
       </section>

@@ -2,9 +2,10 @@
 <html lang="{{.Msg.Lang}}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
   <title>{{.PageTitle}} — {{.RealmName}}</title>
+  <link rel="icon" type="image/png" href="/realms/{{.RealmSlug}}/static/logo-mark.png">
   <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/auth.css">
   {{if .HasCustomTheme}}
   <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/theme.css">
@@ -13,34 +14,33 @@
 <body>
   {{if .IsAccountPortal}}
   <div class="portal-shell">
+    <a class="skip-link visually-hidden" href="#portal-main-heading">{{.Msg.SkipToContent}}</a>
     <header class="portal-topbar">
       <div class="portal-topbar-inner">
         <a class="brand-identity brand-link" href="/realms/{{.RealmSlug}}/account">
           {{if .HasLogo}}
-          <img src="/realms/{{.RealmSlug}}/static/logo" alt="">
+          <span class="brand-logo">
+            <img src="/realms/{{.RealmSlug}}/static/logo?v={{.LogoVersion}}" alt="">
+          </span>
           {{else}}
           <span class="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
-              <path d="M10.2 2.5H21.8L29.5 10.2V21.8L21.8 29.5H10.2L2.5 21.8V10.2L10.2 2.5Z" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/>
-              <path d="M16 8V24M11.5 11.5H20.5M12.5 20.5H19.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
-              <circle cx="16" cy="16" r="2.25" fill="currentColor"/>
-            </svg>
+            <img src="/realms/{{.RealmSlug}}/static/logo-mark.png" alt="" width="24" height="24">
           </span>
           {{end}}
           <div class="brand-meta">
             <div class="brand-name">{{.RealmName}}</div>
-            <span class="brand-realm">{{.RealmSlug}}</span>
+            {{if .RealmSubtitle}}<p class="brand-subtitle">{{.RealmSubtitle}}</p>{{end}}
           </div>
         </a>
 
         <div class="portal-topbar-actions">
-          <div class="lang-switch" aria-label="Language">
-            <a class="lang-link {{if eq .Msg.Lang "pt-BR"}}is-active{{end}}" href="?tab={{.ActiveTab}}&lang=pt-BR">PT</a>
-            <a class="lang-link {{if eq .Msg.Lang "en"}}is-active{{end}}" href="?tab={{.ActiveTab}}&lang=en">EN</a>
+          <div class="lang-switch" role="group" aria-label="Language">
+            <a class="lang-link {{if eq .Msg.Lang "pt-BR"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab={{.ActiveTab}}&lang=pt-BR" lang="pt-BR" {{if eq .Msg.Lang "pt-BR"}}aria-current="true"{{end}}>PT</a>
+            <a class="lang-link {{if eq .Msg.Lang "en"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab={{.ActiveTab}}&lang=en" lang="en" {{if eq .Msg.Lang "en"}}aria-current="true"{{end}}>EN</a>
           </div>
           <form method="post" action="/realms/{{.RealmSlug}}/account/logout">
             <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-            <button class="btn btn-secondary btn-small" type="submit">
+            <button class="btn btn-secondary btn-small portal-logout-btn" type="submit" aria-label="{{.Msg.LogoutAriaLabel}}">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
                 <path d="m16 17 5-5-5-5"/>
@@ -71,19 +71,17 @@
       <header class="brand">
         <div class="brand-identity">
           {{if .HasLogo}}
-          <img src="/realms/{{.RealmSlug}}/static/logo" alt="">
+          <span class="brand-logo">
+            <img src="/realms/{{.RealmSlug}}/static/logo?v={{.LogoVersion}}" alt="">
+          </span>
           {{else}}
           <span class="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
-              <path d="M10.2 2.5H21.8L29.5 10.2V21.8L21.8 29.5H10.2L2.5 21.8V10.2L10.2 2.5Z" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/>
-              <path d="M16 8V24M11.5 11.5H20.5M12.5 20.5H19.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
-              <circle cx="16" cy="16" r="2.25" fill="currentColor"/>
-            </svg>
+            <img src="/realms/{{.RealmSlug}}/static/logo-mark.png" alt="" width="24" height="24">
           </span>
           {{end}}
           <div class="brand-meta">
             <div class="brand-name">{{.RealmName}}</div>
-            <span class="brand-realm">{{.RealmSlug}}</span>
+            {{if .RealmSubtitle}}<p class="brand-subtitle">{{.RealmSubtitle}}</p>{{end}}
           </div>
         </div>
         <span class="brand-secure-pill" aria-hidden="true">

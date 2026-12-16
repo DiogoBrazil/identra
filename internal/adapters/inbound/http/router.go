@@ -7,16 +7,26 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"path"
 	"regexp"
 	"strings"
 	"time"
 	"uuid"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/telemetry"
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
 
 const maxRequestBodyBytes int64 = 1 << 20 // 1 MiB
+
+// RequestDeadline bounds every request context below the server WriteTimeout (30s). Database
+// operations, pool acquisition, and outbound calls honor it, so no request waits indefinitely.
+const RequestDeadline = 20 * time.Second
 
 var safeRequestIDRegexp = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
@@ -28,9 +38,15 @@ type Dependencies struct {
 	ReadyCheck     func(ctx context.Context) error
 	OIDCHandler    http.Handler
 	AdminUIHandler http.Handler
-	RegisterAPI    func(mux *http.ServeMux)
-	PublicHost     string
-	AdminHost      string
+	// DocsHandler serves the public developer portal at /docs on every host (it sets its own CSP).
+	DocsHandler http.Handler
+	RegisterAPI func(mux *http.ServeMux)
+	PublicHost  string
+	AdminHost   string
+	// TrustedProxies are the peers whose X-Forwarded-Host selects the public or admin host.
+	TrustedProxies []netip.Prefix
+	// PublicRateLimiter optionally bounds public non-realm routes such as /docs.
+	PublicRateLimiter outbound.RateLimiter
 }
 
 // NewRouter builds the root http.Handler with security headers, request IDs, payload limits,
@@ -78,6 +94,18 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.RegisterAPI != nil {
 		deps.RegisterAPI(adminMux)
 	}
+	if deps.DocsHandler != nil {
+		docsHandler := deps.DocsHandler
+		if deps.PublicRateLimiter != nil {
+			docsHandler = publicRateLimitMiddleware(deps.PublicRateLimiter, deps.TrustedProxies, docsHandler)
+		}
+		mux.Handle("/docs", docsHandler)
+		mux.Handle("/docs/", docsHandler)
+		if adminMux != mux {
+			adminMux.Handle("/docs", docsHandler)
+			adminMux.Handle("/docs/", docsHandler)
+		}
+	}
 
 	var handler http.Handler = mux
 	if deps.AdminHost != "" {
@@ -92,7 +120,7 @@ func NewRouter(deps Dependencies) http.Handler {
 				mux.ServeHTTP(w, r)
 				return
 			}
-			host := strings.TrimSuffix(r.Host, defaultPort)
+			host := strings.TrimSuffix(httpsec.EffectiveHost(r, deps.TrustedProxies), defaultPort)
 			switch {
 			case strings.EqualFold(host, adminHost):
 				adminMux.ServeHTTP(w, r)
@@ -104,19 +132,23 @@ func NewRouter(deps Dependencies) http.Handler {
 		})
 	}
 	handler = maxBodyMiddleware(maxRequestBodyBytes, handler)
+	handler = canonicalPathMiddleware(handler)
+	handler = deadlineMiddleware(RequestDeadline, handler)
 	handler = securityHeadersMiddleware(deps.CookieSecure, handler)
-	handler = requestContextAndLogMiddleware(deps.Logger, deps.Metrics, handler)
+	handler = requestContextAndLogMiddleware(deps.Logger, deps.Metrics, deps.TrustedProxies, handler)
 	return handler
 }
 
-func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metrics, next http.Handler) http.Handler {
+func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metrics, trustedProxies []netip.Prefix, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
 		if !safeRequestIDRegexp.MatchString(reqID) {
 			reqID = uuid.NewV7().String()
 		}
+		clientIP := clientip.From(r, trustedProxies)
 		ctx := correlation.WithRequestID(r.Context(), reqID)
 		ctx = correlation.WithCorrelationID(ctx, reqID)
+		ctx = correlation.WithClientIP(ctx, clientIP)
 		w.Header().Set("X-Request-ID", reqID)
 
 		start := time.Now()
@@ -135,12 +167,31 @@ func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metr
 			}
 			logger.Log(r.Context(), level, "http_request",
 				"request_id", reqID,
+				"client_ip", clientIP,
 				"method", r.Method,
 				"path", r.URL.Path,
 				"status", rw.status,
 				"duration_ms", dur.Milliseconds(),
 			)
 		}
+	})
+}
+
+func publicRateLimitMiddleware(limiter outbound.RateLimiter, trustedProxies []netip.Prefix, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dec, err := limiter.Allow(r.Context(), outbound.PolicyPublicRead, uuid.Nil(),
+			outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: clientip.From(r, trustedProxies)},
+		)
+		if err != nil {
+			http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !dec.Allowed {
+			httpapi.SetRetryAfter(w, dec.RetryAfter)
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -155,11 +206,43 @@ func securityHeadersMiddleware(hsts bool, next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
-		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		// Cross-origin isolation (R-2): keep Identra's documents out of other sites' browsing-context
+		// group and forbid no-cors embedding of its resources. CORS fetches (discovery/token from
+		// SPAs) are governed by CORS headers, not CORP, so they are unaffected.
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		// img-src allows blob: so the console can preview a logo file before uploading it.
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 		if hsts {
 			h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+// canonicalPathMiddleware rejects request paths that are not in canonical form (empty, dot or
+// repeated-slash segments). http.ServeMux would otherwise answer them with a redirect to the
+// cleaned path; Identra refuses them outright, as it does for other ambiguous encodings.
+func canonicalPathMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		clean := path.Clean(p)
+		if strings.HasSuffix(p, "/") && clean != "/" {
+			clean += "/"
+		}
+		if p == "" || p[0] != '/' || clean != p {
+			http.Error(w, "invalid request path", http.StatusBadRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func deadlineMiddleware(d time.Duration, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), d)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

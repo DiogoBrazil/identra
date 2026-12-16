@@ -1,0 +1,7 @@
+:root { font-family: system-ui, sans-serif; color: #141619; background: #f6f6f3; }
+main { max-width: 46rem; margin: 3rem auto; padding: 0 1rem; }
+section { background: #fff; border: 1px solid #e3e2db; border-radius: .75rem; padding: 1.25rem; margin-bottom: 1rem; }
+button { font: inherit; padding: .5rem .9rem; border-radius: .5rem; border: 1px solid #0d5c63; background: #0d5c63; color: #fff; cursor: pointer; margin-right: .5rem; }
+button.secondary { background: #fff; color: #0d5c63; }
+pre { background: #111315; color: #d6f5ec; padding: .75rem; border-radius: .5rem; overflow-x: auto; font-size: .8rem; }
+.error { color: #991b1b; }

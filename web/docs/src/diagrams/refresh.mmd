@@ -1,0 +1,8 @@
+sequenceDiagram
+  participant F as Frontend
+  participant I as Identra
+  F->>I: POST /token grant_type=refresh_token<br/>+ prova DPoP com a MESMA chave
+  I-->>F: novo access_token e NOVO refresh_token
+  Note over F: o refresh token anterior deixa de valer
+  F-xI: reuso do refresh token anterior
+  I-->>F: 400 invalid_grant e toda a família é revogada

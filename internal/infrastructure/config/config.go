@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/subtle"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Environment names recognized by Identra.
@@ -19,23 +22,33 @@ const (
 	EnvProduction  = "production"
 )
 
+// devMasterKey is the development MASTER_KEY published in compose.yml / .env.example
+// ("0123456789abcdef0123456789abcdef"). It is rejected in production.
+var devMasterKey = []byte("0123456789abcdef0123456789abcdef")
+
 // Config holds the runtime configuration for Identra.
 type Config struct {
-	Env                 string
-	HTTPAddr            string
-	MetricsAddr         string
-	PublicBaseURL       string
-	PublicBaseParsedURL *url.URL
-	AdminBaseURL        string
-	AdminBaseParsedURL  *url.URL
-	DatabaseURL         string
-	MigratorDatabaseURL string
-	MasterKey           []byte
-	CookieSecure        bool
-	TrustedProxies      []netip.Prefix
-	LogFormat           string
-	LogLevel            string
-	SMTP                SMTPConfig
+	Env                      string
+	HTTPAddr                 string
+	MetricsAddr              string
+	PublicBaseURL            string
+	PublicBaseParsedURL      *url.URL
+	AdminBaseURL             string
+	AdminBaseParsedURL       *url.URL
+	DatabaseURL              string
+	MigratorDatabaseURL      string
+	MasterKey                []byte
+	CookieSecure             bool
+	TrustedProxies           []netip.Prefix
+	AllowUnproxiedProduction bool
+	RateLimit                RateLimitConfig
+	LogFormat                string
+	LogLevel                 string
+	SMTP                     SMTPConfig
+	// TLSCertificate, when set from TLS_CERT_FILE and TLS_KEY_FILE, makes the HTTP listener serve
+	// TLS so the reverse proxy reaches Identra over HTTPS with certificate verification.
+	TLSCertificate *tls.Certificate
+	TLSCertFile    string
 }
 
 // SMTPConfig configures outbound e-mail (password reset). Delivery is disabled when Host is empty.
@@ -121,6 +134,20 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		return nil, err
 	}
 
+	var allowUnproxiedProd bool
+	if raw, ok := lookupEnv("ALLOW_UNPROXIED_PRODUCTION"); ok && strings.TrimSpace(raw) != "" {
+		parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("invalid ALLOW_UNPROXIED_PRODUCTION value %q: %w", raw, err)
+		}
+		allowUnproxiedProd = parsed
+	}
+
+	rateLimitCfg, err := loadRateLimitConfig(lookupEnv)
+	if err != nil {
+		return nil, err
+	}
+
 	logFormat, _ := lookupEnv("LOG_FORMAT")
 	logFormat = strings.ToLower(strings.TrimSpace(logFormat))
 	if logFormat == "" {
@@ -166,6 +193,15 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		}
 	}
 
+	tlsCertFile, tlsKeyFile := envTrim("TLS_CERT_FILE"), envTrim("TLS_KEY_FILE")
+	var tlsCert *tls.Certificate
+	if tlsCertFile != "" || tlsKeyFile != "" {
+		tlsCert, err = loadTLSCertificate(readFile, tlsCertFile, tlsKeyFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var masterKey []byte
 	if masterKeyRaw != "" {
 		masterKey, err = DecodeMasterKey(masterKeyRaw)
@@ -175,19 +211,23 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 	}
 
 	cfg := &Config{
-		Env:                 envName,
-		HTTPAddr:            httpAddr,
-		MetricsAddr:         metricsAddr,
-		PublicBaseURL:       publicBaseURL,
-		AdminBaseURL:        adminBaseURL,
-		DatabaseURL:         dbURL,
-		MigratorDatabaseURL: migratorURL,
-		MasterKey:           masterKey,
-		CookieSecure:        cookieSecure,
-		TrustedProxies:      trustedProxies,
-		LogFormat:           logFormat,
-		LogLevel:            logLevel,
-		SMTP:                smtpCfg,
+		Env:                      envName,
+		HTTPAddr:                 httpAddr,
+		MetricsAddr:              metricsAddr,
+		PublicBaseURL:            publicBaseURL,
+		AdminBaseURL:             adminBaseURL,
+		DatabaseURL:              dbURL,
+		MigratorDatabaseURL:      migratorURL,
+		MasterKey:                masterKey,
+		CookieSecure:             cookieSecure,
+		TrustedProxies:           trustedProxies,
+		AllowUnproxiedProduction: allowUnproxiedProd,
+		RateLimit:                rateLimitCfg,
+		LogFormat:                logFormat,
+		LogLevel:                 logLevel,
+		SMTP:                     smtpCfg,
+		TLSCertificate:           tlsCert,
+		TLSCertFile:              tlsCertFile,
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -263,7 +303,19 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	switch c.RateLimit.SharedStore {
+	case "postgres", "memory":
+	default:
+		return fmt.Errorf("invalid RATE_LIMIT_SHARED_STORE %q: must be postgres or memory", c.RateLimit.SharedStore)
+	}
+
 	if c.Env == EnvProduction {
+		// The development MASTER_KEY is published in the repository (compose.yml / .env.example);
+		// reusing it in production would make every envelope-encrypted secret (realm signing keys,
+		// TOTP secrets) decryptable by anyone who read the source. Refuse it (constant-time).
+		if subtle.ConstantTimeCompare(c.MasterKey, devMasterKey) == 1 {
+			return errors.New("refusing the published development MASTER_KEY in production: generate a fresh 32-byte key")
+		}
 		if c.SMTP.Enabled() && (c.SMTP.TLSMode == "none" || c.SMTP.AllowPrivateHost) {
 			return errors.New("SMTP_TLS=none and SMTP_ALLOW_PRIVATE_HOST are not allowed in production")
 		}
@@ -276,9 +328,38 @@ func (c *Config) Validate() error {
 		if c.AdminBaseParsedURL == nil || c.AdminBaseParsedURL.Scheme != "https" {
 			return errors.New("ADMIN_BASE_URL must be an HTTPS origin in production")
 		}
+		if !c.RateLimit.Enabled {
+			return errors.New("RATE_LIMIT_ENABLED must be true in production")
+		}
+		if len(c.TrustedProxies) == 0 && !c.AllowUnproxiedProduction {
+			return errors.New("TRUSTED_PROXIES is required in production (or set ALLOW_UNPROXIED_PRODUCTION=true for direct deployments)")
+		}
 	}
 
 	return nil
+}
+
+// loadTLSCertificate reads and validates the listener certificate chain and private key.
+func loadTLSCertificate(readFile func(string) ([]byte, error), certFile, keyFile string) (*tls.Certificate, error) {
+	if certFile == "" || keyFile == "" {
+		return nil, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be set together")
+	}
+	certPEM, err := readFile(certFile)
+	if err != nil {
+		return nil, fmt.Errorf("read TLS_CERT_FILE: %w", err)
+	}
+	keyPEM, err := readFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("read TLS_KEY_FILE: %w", err)
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("invalid TLS certificate or key: %w", err)
+	}
+	if cert.Leaf == nil || time.Now().After(cert.Leaf.NotAfter) {
+		return nil, errors.New("TLS certificate is expired")
+	}
+	return &cert, nil
 }
 
 // DecodeMasterKey parses a >= 32-byte Master Key from base64 or hex encoding.

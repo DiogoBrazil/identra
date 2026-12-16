@@ -27,6 +27,8 @@
 
   const registerFields = $derived(previewFields(attrs, 'register'));
   const accountFields = $derived(previewFields(attrs, 'account'));
+  const editableAccountFields = $derived(accountFields.filter((f) => f.editable_by_user));
+  const managedAccountFields = $derived(accountFields.filter((f) => !f.editable_by_user));
 
   export function open(initialTab: PreviewTab = 'register') {
     activeTab = initialTab;
@@ -53,11 +55,11 @@
   bind:this={modal}
   wide
   title="Simulação de formulários e contrato JSON"
-  subtitle="Visualize exatamente como os usuários finais enxergarão o esquema atual."
+  subtitle="Visualize exatamente como os usuários finais enxergarão os atributos atuais."
   titleId="schema-preview-modal-title"
 >
   <div class="space-y-4">
-    <div role="tablist" aria-label="Modos de visualização do esquema" class="schema-tabs">
+    <div role="tablist" aria-label="Modos de visualização dos atributos" class="schema-tabs">
       <button
         bind:this={tabEls.register}
         type="button"
@@ -145,7 +147,7 @@
                     <input
                       id={previewID}
                       class="input-field"
-                      placeholder={f.type === 'email' ? 'nome@empresa.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
+                      placeholder={f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
                     />
                   {/if}
                 {/if}
@@ -160,7 +162,7 @@
     <div role="tabpanel" aria-labelledby="preview-tab-account" hidden={activeTab !== 'account'}>
       <div class="space-y-3">
         <p class="text-xs text-[#656b75]">
-          Campos visíveis ao usuário autenticado (<code class="code-pill">/account?tab=profile</code>). Campos somente leitura ficam bloqueados para edição.
+          Campos visíveis ao usuário autenticado (<code class="code-pill">/account?tab=profile</code>), separados entre informações editáveis e dados gerenciados pela organização.
         </p>
         {#if accountFields.length === 0}
           <EmptyState
@@ -169,46 +171,79 @@
             description="Ative a opção 'Exibir na página Minha Conta' nos atributos desejados para simulá-los aqui."
           />
         {:else}
-          <div class="rounded-xl border border-[#e3e2db] bg-[#f6f6f3] p-5">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {#each accountFields as f (f.name || f.display_order)}
-                {@const previewID = `preview-account-${f.name || f.display_order}`}
-                <div class={f.type === 'boolean' ? 'sm:col-span-2' : ''}>
-                  {#if f.type === 'boolean'}
-                    <label class="check-option">
-                      <input type="checkbox" disabled={!f.editable_by_user} />
-                      <span>{f.label || f.name}</span>
-                    </label>
-                  {:else}
-                    <label class="field-label" for={previewID}>
-                      {f.label || f.name || 'Sem rótulo'}
-                      {#if !f.editable_by_user}
-                        <span class="ml-1.5 rounded-full bg-[#e3e2db] px-2 py-0.5 text-[10px] font-medium text-[#4a4f57]">
-                          Somente leitura
-                        </span>
-                      {/if}
-                    </label>
-                    {#if f.description}
-                      <span class="field-hint">{f.description}</span>
-                    {/if}
-                    {#if f.type === 'enum'}
-                      <select id={previewID} class="select-field" disabled={!f.editable_by_user}>
-                        <option value="">--</option>
-                        {#each f.validation?.enum_options ?? [] as opt}<option>{opt}</option>{/each}
-                      </select>
-                    {:else}
-                      <input
-                        id={previewID}
-                        class="input-field"
-                        readonly={!f.editable_by_user}
-                        disabled={!f.editable_by_user}
-                        placeholder={f.type === 'email' ? 'nome@empresa.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
-                      />
-                    {/if}
-                  {/if}
+          <div class="rounded-xl border border-[#e3e2db] bg-[#f6f6f3] p-4 space-y-4">
+            {#if editableAccountFields.length > 0}
+              <div class="rounded-lg border border-[#e3e2db] bg-white p-4 space-y-3.5">
+                <div class="border-b border-[#e3e2db] pb-2.5">
+                  <p class="text-xs font-semibold text-[#141619]">Informações editáveis</p>
                 </div>
-              {/each}
-            </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {#each editableAccountFields as f (f.name || f.display_order)}
+                    {@const previewID = `preview-account-${f.name || f.display_order}`}
+                    <div class={f.type === 'boolean' ? 'sm:col-span-2' : ''}>
+                      {#if f.type === 'boolean'}
+                        <div class="rounded-md border border-[#e3e2db] bg-[#f1f0eb] px-3 py-1.5">
+                          <label class="check-option">
+                            <input type="checkbox" />
+                            <span>{f.label || f.name}</span>
+                          </label>
+                          {#if f.description}
+                            <span class="field-hint pl-7">{f.description}</span>
+                          {/if}
+                        </div>
+                      {:else}
+                        <label class="field-label" for={previewID}>
+                          {f.label || f.name || 'Sem rótulo'}
+                          {#if f.required}<span class="text-[#b42318]"> *</span>{/if}
+                        </label>
+                        {#if f.type === 'enum'}
+                          <select id={previewID} class="select-field">
+                            <option value="">--</option>
+                            {#each f.validation?.enum_options ?? [] as opt}<option>{opt}</option>{/each}
+                          </select>
+                        {:else}
+                          <input
+                            id={previewID}
+                            class="input-field"
+                            placeholder={f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
+                          />
+                        {/if}
+                        {#if f.description}
+                          <span class="field-hint mt-1 mb-0">{f.description}</span>
+                        {/if}
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            {#if managedAccountFields.length > 0}
+              <div class="rounded-lg border border-[#e3e2db] bg-[#fcfcfa] p-4 space-y-3">
+                <div class="flex flex-wrap items-start justify-between gap-2 border-b border-[#e3e2db] pb-2.5">
+                  <div>
+                    <p class="text-xs font-semibold text-[#141619]">Dados gerenciados pela organização</p>
+                    <p class="text-[11px] text-[#656b75] mt-0.5">Exibidos somente para consulta na conta do usuário.</p>
+                  </div>
+                  <Badge tone="neutral" label="Campo gerenciado pelo administrador" />
+                </div>
+                <dl class="divide-y divide-[#e3e2db]">
+                  {#each managedAccountFields as f (f.name || f.display_order)}
+                    <div class="grid grid-cols-1 sm:grid-cols-[0.85fr_1.4fr] gap-1 sm:gap-3 py-2 first:pt-0 last:pb-0">
+                      <dt class="text-xs font-semibold text-[#4a4f57]">
+                        {f.label || f.name || 'Sem rótulo'}
+                        {#if f.description}
+                          <span class="block text-[11px] font-normal text-[#656b75]">{f.description}</span>
+                        {/if}
+                      </dt>
+                      <dd class="text-xs text-[#141619] font-mono">
+                        {f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : f.type === 'boolean' ? 'Sim' : 'Valor do atributo'}
+                      </dd>
+                    </div>
+                  {/each}
+                </dl>
+              </div>
+            {/if}
           </div>
         {/if}
       </div>

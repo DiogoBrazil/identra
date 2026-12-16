@@ -11,9 +11,9 @@ Implementar defesa em profundidade em 7 camadas:
 1. `slug` imutável por realm e `issuer` construído exclusivamente a partir de `PUBLIC_BASE_URL` confiável.
 2. Contexto de realm obrigatório injetado por middleware.
 3. Foreign Keys compostas `(realm_id, id)` no PostgreSQL.
-4. `ENABLE` e `FORCE ROW LEVEL SECURITY` em tabelas de realm, com `identra_app` sem `SUPERUSER` e sem `BYPASSRLS`.
+4. `ENABLE` e `FORCE ROW LEVEL SECURITY` em tabelas de realm, com `identra_app` sem `SUPERUSER` e sem `BYPASSRLS`. Na tabela global `rate_limit_buckets`, o isolamento entre realms é criptográfico via chave HMAC-SHA256 que inclui `realm_id` ([ADR-0014](0014-rate-limiting-hibrido.md)).
 5. Chaves criptográficas exclusivas por realm.
-6. Cookies SSO isolados por `Path=/realms/{slug}`.
+6. Cookies SSO e de vínculo de autorização (`identra_login_binding`) isolados por `Path=/realms/{slug}`.
 7. Domínio administrativo separado.
 
 ## Consequências

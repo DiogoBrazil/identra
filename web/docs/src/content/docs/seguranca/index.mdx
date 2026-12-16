@@ -1,0 +1,136 @@
+---
+title: Segurança e protocolos
+description: "Como o Identra aplica OAuth 2.0, OpenID Connect, PKCE, DPoP, private_key_jwt e assinaturas HTTP, e o que cabe a você."
+---
+import { Aside } from '@astrojs/starlight/components';
+
+## OAuth 2.0 e OpenID Connect
+
+OAuth 2.0 define como uma aplicação obtém **autorização** para chamar APIs (o token de acesso).
+OpenID Connect acrescenta **autenticação**: o ID token diz quem é o usuário. O Identra implementa
+o fluxo **Authorization Code** para usuários e **Client Credentials** para serviços.
+
+## Authorization Code com PKCE
+
+O `code` devolvido no navegador pode vazar (histórico, logs, extensões). O PKCE amarra o `code` a
+um segredo de uso único (`code_verifier`) que nunca passou pelo navegador como parâmetro de URL. O
+Identra exige PKCE com `S256` de todas as aplicações, inclusive confidenciais.
+
+Para impedir login CSRF e injeção de código de autorização, o `/authorize` também grava o cookie
+`HttpOnly` `identra_login_binding` (`Path=/realms/{slug}`, `SameSite=Lax`, validade de 10 min,
+persistido no servidor apenas como hash SHA-256), vinculando o pedido ao navegador que o iniciou.
+
+## JWT, JWS e JWKS
+
+Tokens JWT do Identra são assinados (JWS) com **ES256**. As chaves públicas ficam no JWKS do
+domínio (`{emissor}/jwks`), identificadas por `kid`. Uma API confere a assinatura com essas
+chaves, sem precisar de nada secreto. Os tokens não são criptografados: não coloque neles dados
+que o portador não possa ver.
+
+## Tipos de token
+
+| `typ` | Token | Observação |
+|---|---|---|
+| `at+jwt` | Token de acesso JWT | Validado pela API; nunca use o ID token no lugar dele |
+| `JWT` | ID token | Somente para a aplicação que o recebeu |
+| opaco | Token de acesso opaco | Validado por introspecção; revogação imediata |
+| `logout+jwt` | Logout token (back-channel) | Enviado pelo Identra aos backends |
+| `dpop+jwt` | Prova DPoP | Criada pelo cliente a cada requisição |
+| `client-authentication+jwt` | Asserção `private_key_jwt` | Criada pela aplicação confidencial |
+
+## DPoP (RFC 9449)
+
+Um token `Bearer` vale para quem o tiver. No Identra todo token de acesso é **DPoP**: ele traz o
+thumbprint de uma chave do cliente (`cnf.jkt`) e só é aceito junto com uma prova assinada por
+essa chave, específica para o método e a URL da requisição e de uso único. Um token roubado não
+serve sem a chave privada.
+
+Regras aplicadas pelo Identra:
+
+- Prova com `typ: dpop+jwt`, `alg: ES256` e a chave pública em `jwk` (apenas `kty`, `crv`, `x`,
+  `y`, e opcionalmente `kid`, `use: "sig"`, `alg`, `key_ops`; cabeçalhos `jku`, `x5u`, `x5c`, `crit`
+  e `kid` são recusados).
+- Corpo apenas com `jti`, `htm`, `htu`, `iat`, `nonce`, `ath`.
+- Validade de 60 s com 5 s de tolerância; `jti` de até 256 caracteres e uso único.
+- `/token` sempre exige um nonce emitido pelo servidor (`use_dpop_nonce`).
+- `/authorize` exige `dpop_jkt`, e a troca do `code` só aceita prova dessa chave.
+- Uma aplicação pública renova com a **mesma** chave; uma confidencial pode trocar de chave na
+  renovação.
+- Uma aplicação confidencial não pode usar como chave DPoP uma chave registrada nela.
+
+## Private Key JWT (RFC 7523)
+
+Em vez de um `client_secret`, a aplicação confidencial assina uma asserção curta com a sua chave
+`client_auth`. O Identra confere com a chave pública registrada, exige `typ:
+client-authentication+jwt`, `aud` igual ao emissor, validade de até 60 s e `jti` de uso único em
+`/token`, `/introspect` e `/revoke`.
+
+## HTTP Message Signatures (RFC 9421)
+
+A API de gerenciamento exige, além do token DPoP, uma assinatura da requisição inteira com a
+chave `http_signature`: método, URL, cabeçalhos de autorização, corpo (via `Content-Digest`, RFC
+9530), `Idempotency-Key` e `If-Match`. Uma requisição interceptada não pode ser alterada nem
+repetida (o `nonce` da assinatura é de uso único).
+
+## Sessões, MFA e cookies
+
+- A sessão SSO tem duração máxima e tempo de inatividade configurados no domínio (padrão: 24 h e
+  2 h).
+- MFA por TOTP, opcional ou obrigatória por domínio.
+- Senha mínima de 15 caracteres por padrão com MFA opcional, ou a partir de 8 caracteres com MFA
+  obrigatória (configurável até 128).
+- Alterações sensíveis na página da conta (`{emissor}/account`) exigem reautenticação reforçada
+  (*step-up*): alterar o identificador de login ou o e-mail de recuperação, cadastrar o primeiro
+  TOTP, alterar ou desativar o MFA e excluir a conta pedem a senha atual (e o código TOTP, quando
+  ativo).
+- A redefinição de senha por e-mail só entrega o link quando o e-mail de recuperação da conta
+  estiver **verificado**.
+- Autoexclusão opcional por domínio (`self_deletion_enabled`, desativada por padrão): quando
+  ativada, permite excluir a própria conta em `{emissor}/account`, com revogação das sessões e
+  tokens e disparo de back-channel logout.
+- Os cookies de sessão e o cookie `identra_login_binding` pertencem ao domínio do Identra; sua
+  aplicação não os lê.
+
+## Rotação e revogação
+
+| O quê | Como |
+|---|---|
+| Token de atualização | Rotativo a cada uso; reuso revoga a família inteira |
+| Sessão | Logout (`/logout`), página da conta ou console revogam a sessão e os tokens dela |
+| Token específico | `/revoke` (RFC 7009) |
+| Chaves de aplicação | Registrar nova, trocar o `kid`, revogar a antiga (efeito imediato) |
+| Chaves do Identra | Rotacionadas pelo administrador; APIs recarregam o JWKS ao ver `kid` novo |
+
+## Proteções do servidor
+
+- CORS: discovery e JWKS são abertos; os demais endpoints só respondem a origens cadastradas em
+  **Origens permitidas (CORS)** de alguma aplicação do domínio, sem credenciais. Os cabeçalhos
+  `DPoP-Nonce` e `WWW-Authenticate` são expostos ao navegador.
+- Isolamento e cache: todas as respostas trazem `Cross-Origin-Opener-Policy: same-origin` (faça o
+  login por redirecionamento completo, não em popup dependente de `window.opener`) e
+  `Cross-Origin-Resource-Policy: same-origin` (chamadas CORS de SPAs continuam funcionando
+  normalmente). Respostas JSON de APIs incluem `Cache-Control: no-store`. Na confirmação de logout
+  (`/logout/confirm`), a diretiva `form-action` da CSP só permite `post_logout_redirect_uri`
+  registrada para a aplicação.
+- Limite de taxa em todos os endpoints (OIDC, páginas de login/conta/MFA, API de gerenciamento com
+  políticas separadas de leitura e escrita, Admin API e `/docs`): orçamento pré-autenticação por
+  prefixo de IP (agregado em `/64` para IPv6) e pós-autenticação por `client_id` ou `sub`.
+  Políticas críticas de login, MFA, recuperação e cadastro são compartilhadas em PostgreSQL entre
+  réplicas. Exceder o limite responde `429` com cabeçalho `Retry-After` dinâmico em segundos; se o
+  armazenamento de segurança ficar indisponível, o servidor opera em modo *fail-closed* e responde
+  `503 temporarily_unavailable`.
+- Formulários estritos em `/token`, `/introspect` e `/revoke`: só
+  `application/x-www-form-urlencoded` no corpo, nenhum parâmetro na query string, nenhum parâmetro
+  repetido e no máximo um cabeçalho `Authorization`; o resto é recusado com `invalid_request`.
+
+## O que cabe à sua aplicação
+
+<Aside type="tip" title="Checklist">
+- Use HTTPS em todos os ambientes.
+- Gere `state`, `nonce`, PKCE e prova DPoP com um gerador criptográfico.
+- Confira `state` e verifique o ID token (assinatura, `iss`, `aud`, `exp`, `nonce`).
+- Na API, valide token **e** prova em toda requisição, com cache de `jti` compartilhado.
+- Peça só os escopos e permissões necessários.
+- Guarde chaves privadas em cofre; no navegador, use `CryptoKey` não exportável.
+- Use CSP na sua SPA para reduzir o risco de XSS.
+</Aside>

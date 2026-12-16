@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	zitadel "github.com/zitadel/oidc/v3/pkg/oidc"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	inboundoidc "github.com/DiogoBrazil/identra/internal/adapters/inbound/oidc"
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
@@ -35,6 +37,7 @@ import (
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
+	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
 
 const (
@@ -72,6 +75,7 @@ type lifecycleFixture struct {
 	realmSvc    *realmusecase.Service
 	clientSvc   *clientusecase.Service
 	identitySvc *identityusecase.Service
+	dpopPriv    *ecdsa.PrivateKey
 }
 
 func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, realmSettings realmentity.Settings, slugs ...string) *lifecycleFixture {
@@ -101,7 +105,7 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	events := auditusecase.NewService(postgres.NewAuditRepository(pool))
 	realms := realmusecase.NewService(postgres.NewRealmRepository(pool), keyGen, txManager, events, nil)
-	clients := clientusecase.NewService(postgres.NewClientRepository(pool), txManager, events, nil)
+	clients := clientusecase.NewService(postgres.NewClientRepository(pool), postgres.NewClientPublicKeyRepository(pool), cryptoadapter.NewClientPublicKeyValidator(), txManager, events, nil)
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
 	identities := identityusecase.NewService(
 		postgres.NewIdentityRepository(pool),
@@ -113,7 +117,11 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 		nil,
 	)
 
-	f := &lifecycleFixture{t: t, ctx: ctx, pool: pool, realms: map[string]*lifecycleRealm{}, realmSvc: realms, clientSvc: clients, identitySvc: identities}
+	dpopPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &lifecycleFixture{t: t, ctx: ctx, pool: pool, realms: map[string]*lifecycleRealm{}, realmSvc: realms, clientSvc: clients, identitySvc: identities, dpopPriv: dpopPriv}
 	lookup := multiRealmLookup{}
 	for _, prefix := range slugs {
 		rl, err := realms.Create(ctx, nil, inbound.CreateRealmParams{Slug: prefix + "-" + uuid.NewV4().String()[:8], DisplayName: "Lifecycle " + prefix})
@@ -164,8 +172,15 @@ func newLifecycleFixture(t *testing.T, clientSettings cliententity.Settings, rea
 		Clients: clients,
 		Audit:   events,
 	})
+	secStore := postgres.NewSecurityStoreRepository(pool)
 	f.handler, err = inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
-		PublicBaseURL: "https://sso.example.test", Lookup: lookup, Repository: f.repo, Tx: txManager,
+		PublicBaseURL: "https://sso.example.test",
+		Lookup:        lookup,
+		Repository:    f.repo,
+		Tx:            txManager,
+		ClientKeys:    postgres.NewClientPublicKeyRepository(pool),
+		Replay:        secStore,
+		DPoPNonces:    secStore,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -209,10 +224,10 @@ func (f *lifecycleFixture) issueTokens(lr *lifecycleRealm, sessionID uuid.UUID, 
 	if err := database.WithinRealmTx(f.ctx, f.pool, lr.realm.ID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(f.ctx, `
 			INSERT INTO auth_requests (id, realm_id, client_ref_id, client_id, redirect_uri, code_challenge, code_challenge_method,
-			    scopes, response_type, nonce, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, 'S256', $7, 'code', 'nonce-1', NOW() + interval '5 minutes')`,
+			    scopes, response_type, nonce, dpop_jkt, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'S256', $7, 'code', 'nonce-1', $8, NOW() + interval '5 minutes')`,
 			requestID, lr.realm.ID, lr.client.ID, lr.client.ClientID, lifecycleRedirect,
-			base64.RawURLEncoding.EncodeToString(challenge[:]), scopes)
+			base64.RawURLEncoding.EncodeToString(challenge[:]), scopes, fakes.DPoPJKT(&f.dpopPriv.PublicKey))
 		return err
 	}); err != nil {
 		f.t.Fatal(err)
@@ -237,10 +252,25 @@ func (f *lifecycleFixture) issueTokens(lr *lifecycleRealm, sessionID uuid.UUID, 
 }
 
 func (f *lifecycleFixture) post(lr *lifecycleRealm, path string, form url.Values) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "https://sso.example.test/realms/"+lr.realm.Slug+path, strings.NewReader(form.Encode())).WithContext(f.ctx)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	f.handler.ServeHTTP(rec, req)
+	targetURL := "https://sso.example.test/realms/" + lr.realm.Slug + path
+	send := func(nonce string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, targetURL, strings.NewReader(form.Encode())).WithContext(f.ctx)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if path == "/token" && f.dpopPriv != nil {
+			proof, err := fakes.SignDPoPProof(f.dpopPriv, http.MethodPost, targetURL, nonce, "", uuid.NewV7().String(), time.Now())
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			req.Header.Set("DPoP", proof)
+		}
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := send("")
+	if path == "/token" && rec.Code == http.StatusBadRequest && rec.Header().Get("DPoP-Nonce") != "" {
+		rec = send(rec.Header().Get("DPoP-Nonce"))
+	}
 	return rec
 }
 
@@ -267,9 +297,21 @@ func (f *lifecycleFixture) postWithCookie(lr *lifecycleRealm, path string, form 
 }
 
 func (f *lifecycleFixture) get(lr *lifecycleRealm, pathAndQuery, bearer, cookie string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, "https://sso.example.test/realms/"+lr.realm.Slug+pathAndQuery, nil).WithContext(f.ctx)
+	fullURL := "https://sso.example.test/realms/" + lr.realm.Slug + pathAndQuery
+	req := httptest.NewRequest(http.MethodGet, fullURL, nil).WithContext(f.ctx)
 	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header.Set("Authorization", "DPoP "+bearer)
+		if f.dpopPriv != nil {
+			htu := fullURL
+			if q := strings.IndexByte(htu, '?'); q >= 0 {
+				htu = htu[:q]
+			}
+			proof, err := fakes.SignDPoPProof(f.dpopPriv, http.MethodGet, htu, "", httpsec.ComputeATH(bearer), uuid.NewV7().String(), time.Now())
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			req.Header.Set("DPoP", proof)
+		}
 	}
 	if cookie != "" {
 		req.AddCookie(&http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: cookie})

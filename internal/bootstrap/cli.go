@@ -1,11 +1,17 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
+	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -98,6 +104,7 @@ func RunBootstrapAdmin(args []string) error {
 func RunRotateMasterKey(args []string) error {
 	fs := flag.NewFlagSet("rotate-master-key", flag.ContinueOnError)
 	oldKeyFile := fs.String("old-key-file", "", "Path to current MASTER_KEY file")
+	timeout := fs.Duration("timeout", 30*time.Minute, "Maximum offline rotation duration")
 	newKeyFile := fs.String("new-key-file", "", "Path to new MASTER_KEY file")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -123,6 +130,9 @@ func RunRotateMasterKey(args []string) error {
 		return fmt.Errorf("invalid new master key: %w", err)
 	}
 
+	if *timeout <= 0 || bytes.Equal(oldKey, newKey) {
+		return errors.New("rotation requires distinct keys and a positive timeout")
+	}
 	oldCipher, err := cryptoadapter.NewEnvelopeCipher(oldKey)
 	if err != nil {
 		return err
@@ -136,25 +146,24 @@ func RunRotateMasterKey(args []string) error {
 	if dsn == "" {
 		return errors.New("DATABASE_URL is required")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-
 	pool, err := database.NewPool(ctx, dsn)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-
 	keyRepo := postgres.NewKeyStoreRepository(pool)
 	keyUC := keyusecase.NewService(keyRepo, keyRepo, nil, postgres.NewTxManager(pool), nil)
-	if err := keyUC.RotateMasterKey(ctx, oldCipher, newCipher); err != nil {
+	if err := keyUC.RotateMasterKey(ctx, oldCipher, newCipher, cryptoadapter.NewHKDFIndexHasher(newKey)); err != nil {
 		return err
 	}
 	fmt.Println("master key rotation completed successfully")
 	return nil
 }
 
-// RunHealthcheck probes the local /healthz endpoint.
+// RunHealthcheck probes the local /healthz endpoint. With TLS_CERT_FILE set it uses HTTPS and
+// trusts only the configured certificate, verified for the first name it was issued to.
 func RunHealthcheck() error {
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {
@@ -163,8 +172,11 @@ func RunHealthcheck() error {
 	if strings.HasPrefix(addr, ":") {
 		addr = "127.0.0.1" + addr
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://" + addr + "/healthz")
+	client, scheme, err := healthcheckClient(strings.TrimSpace(os.Getenv("TLS_CERT_FILE")), addr)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Get(scheme + "://" + addr + "/healthz")
 	if err != nil {
 		return err
 	}
@@ -173,6 +185,45 @@ func RunHealthcheck() error {
 		return fmt.Errorf("unexpected healthz status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func healthcheckClient(certFile, addr string) (*http.Client, string, error) {
+	client := &http.Client{Timeout: 3 * time.Second}
+	if certFile == "" {
+		return client, "http", nil
+	}
+	pemBytes, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, "", fmt.Errorf("read TLS_CERT_FILE: %w", err)
+	}
+	block, _ := pem.Decode(pemBytes)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, "", errors.New("TLS_CERT_FILE holds no certificate")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, "", fmt.Errorf("parse TLS_CERT_FILE: %w", err)
+	}
+	serverName := ""
+	switch {
+	case len(leaf.DNSNames) > 0:
+		serverName = leaf.DNSNames[0]
+	case len(leaf.IPAddresses) > 0:
+		serverName = leaf.IPAddresses[0].String()
+	default:
+		return nil, "", errors.New("TLS certificate has no DNS or IP subject alternative name")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	// Dial the local listener but verify the chain and name exactly as for its configured identity.
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	client.Transport = &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, addr)
+		},
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: serverName},
+	}
+	return client, "https", nil
 }
 
 // GlobalAdminBootstrapper is the minimal subset of AdminUseCase used by startup seeding.
@@ -193,6 +244,12 @@ func EnsureBootstrapAdmin(ctx context.Context, svc GlobalAdminBootstrapper, logg
 	}
 	if email == "" || password == "" {
 		return errors.New("startup admin bootstrap requires both ADMIN_EMAIL and ADMIN_PASSWORD (or ADMIN_PASSWORD_FILE)")
+	}
+	// The development ADMIN_PASSWORD is published in the repository (.env.example); refuse it in
+	// production so a copied dev configuration cannot ship a publicly known administrator password.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "production") &&
+		subtle.ConstantTimeCompare([]byte(password), []byte("AdminIdentra@123")) == 1 {
+		return errors.New("refusing the published development ADMIN_PASSWORD in production: set a unique strong password")
 	}
 
 	created, err := svc.BootstrapGlobalAdmin(ctx, email, password)

@@ -62,6 +62,17 @@ func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+// Reader returns the transaction bound to ctx for pool, whatever its scope, or pool itself when
+// none is bound. Use it only for reads of tables outside row-level security (such as realms), so
+// that a read made inside a bound transaction reuses that connection instead of taking a second
+// one from the pool.
+func Reader(ctx context.Context, pool *pgxpool.Pool) DBTX {
+	if bound, ok := ctx.Value(boundTxKey{}).(boundTx); ok && bound.pool == pool {
+		return bound.tx
+	}
+	return pool
+}
+
 // WithinRealmTx starts a transaction scoped strictly to realmID using PostgreSQL
 // transaction-local configuration (`set_config(..., true)`), preventing context leakage across pooled connections.
 func WithinRealmTx(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, fn func(tx pgx.Tx) error) error {
@@ -73,6 +84,16 @@ func WithinRealmTx(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, f
 			return errors.New("cannot change connection pool, scope, or realm within a bound transaction")
 		}
 		return fn(bound.tx)
+	}
+	return withinTxWithSetting(ctx, pool, "identra.realm_id", realmID.String(), fn)
+}
+
+// WithinIndependentRealmTx always starts a new realm-scoped transaction independent of any
+// outer bound transaction on ctx, ensuring commits (such as anti-replay inserts) persist even
+// when an outer business transaction rolls back.
+func WithinIndependentRealmTx(ctx context.Context, pool *pgxpool.Pool, realmID uuid.UUID, fn func(tx pgx.Tx) error) error {
+	if realmID == uuid.Nil() {
+		return errors.New("realmID must not be nil")
 	}
 	return withinTxWithSetting(ctx, pool, "identra.realm_id", realmID.String(), fn)
 }

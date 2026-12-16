@@ -44,30 +44,30 @@
 <main class="login-stage">
   <aside class="login-brand-pane obsidian-grid obsidian-panel" aria-label="Sobre o Identra">
     <div class="flex items-center gap-3">
-      <div class="flex items-center justify-center size-10 rounded-xl bg-[#0d5c63] text-white border border-white/15">
-        <BrandMark size={22} />
+      <div class="flex items-center justify-center size-11 rounded-xl bg-[#16191d] border border-white/12 p-1.5 shrink-0">
+        <BrandMark size={30} />
       </div>
       <div>
         <div class="flex items-center gap-2">
           <span class="text-base font-semibold tracking-tight text-white">Identra</span>
-          <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]">
+          <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]" title="Provedor de identidade">
             IdP
           </span>
         </div>
-        <p class="text-xs text-[#9aa0aa]">Plano de Controle Administrativo</p>
+        <p class="text-xs text-[#9aa0aa]">Provedor de Identidade</p>
       </div>
     </div>
 
     <div class="my-auto py-10 max-w-md space-y-8">
       <div class="space-y-3">
         <p class="font-mono text-xs uppercase tracking-[0.14em] text-[#7cc9ce]">
-          Identidade &amp; Federação
+          Identidade e Segurança
         </p>
         <h2 class="text-3xl font-semibold tracking-[-0.03em] text-white leading-[1.18]">
-          Controle criptográfico de acesso em um único plano operacional.
+          Autenticação segura. Identidades centralizadas. Acessos sob controle.
         </h2>
         <p class="text-sm text-[#a6acb6] leading-relaxed">
-          Gerencie realms isolados, clientes OAuth 2.0 / OIDC, esquemas dinâmicos de usuários, rotação de chaves JWKS e trilhas imutáveis de auditoria.
+          Gerencie domínios de identidade isolados, usuários, aplicações, sessões e políticas de autenticação, com suporte a OAuth 2.0, OpenID Connect, proteção criptográfica e rastreabilidade das operações.
         </p>
       </div>
 
@@ -77,8 +77,8 @@
             <Icon name="layers" size={14} />
           </span>
           <div>
-            <dt class="text-xs font-semibold text-white">Isolamento multi-realm com RLS</dt>
-            <dd class="text-xs text-[#9aa0aa] mt-0.5">Emissores OIDC, políticas de MFA e sessões estritamente segregados por ambiente.</dd>
+            <dt class="text-xs font-semibold text-white">Isolamento por domínio de identidade com RLS</dt>
+            <dd class="text-xs text-[#9aa0aa] mt-0.5">Dados, emissores OpenID Connect, políticas de autenticação multifator e sessões isolados por domínio de identidade.</dd>
           </div>
         </div>
         <div class="flex items-start gap-3">
@@ -86,8 +86,8 @@
             <Icon name="key" size={14} />
           </span>
           <div>
-            <dt class="text-xs font-semibold text-white">Assinatura assimétrica ES256 &amp; Envelope</dt>
-            <dd class="text-xs text-[#9aa0aa] mt-0.5">Rotação periódica com transição segura ou revogação emergencial imediata.</dd>
+            <dt class="text-xs font-semibold text-white">Chaves de assinatura ES256 e criptografia com proteção de chaves</dt>
+            <dd class="text-xs text-[#9aa0aa] mt-0.5">Rotação de chaves com transição segura e suporte à revogação emergencial imediata.</dd>
           </div>
         </div>
         <div class="flex items-start gap-3">
@@ -95,8 +95,8 @@
             <Icon name="shield" size={14} />
           </span>
           <div>
-            <dt class="text-xs font-semibold text-white">Sessão protegida com CSRF &amp; MFA</dt>
-            <dd class="text-xs text-[#9aa0aa] mt-0.5">Cookies seguros, cabeçalhos CSP restritivos e verificação em dois fatores TOTP.</dd>
+            <dt class="text-xs font-semibold text-white">Proteção de sessões e autenticação multifator</dt>
+            <dd class="text-xs text-[#9aa0aa] mt-0.5">Cookies seguros, proteção contra CSRF, políticas de segurança de conteúdo (CSP) restritivas e autenticação multifator baseada em TOTP.</dd>
           </div>
         </div>
       </dl>
@@ -111,25 +111,22 @@
   <section class="login-form-pane">
     <div class="login-card">
       <!-- Compact brand header on mobile/tablet where side panel is hidden -->
-      <div class="flex items-center gap-2.5 mb-8 lg:hidden">
-        <div class="flex items-center justify-center size-9 rounded-lg bg-[#111315] text-white">
-          <BrandMark size={20} />
+      <div class="flex items-center gap-2.5 mb-8 min-[960px]:hidden">
+        <div class="flex items-center justify-center size-10 rounded-xl bg-[#111315] border border-[#262a30] p-1.5 shrink-0">
+          <BrandMark size={26} />
         </div>
         <div>
           <span class="text-sm font-semibold text-[#141619] block leading-tight">Identra</span>
-          <span class="text-xs text-[#656b75]">Console Administrativo</span>
+          <span class="text-xs text-[#656b75]">Painel administrativo</span>
         </div>
       </div>
 
       <div class="mb-7">
-        <p class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-[#0d5c63]">
-          Autenticação do operador
-        </p>
-        <h1 class="mt-1.5 text-[1.625rem] font-semibold tracking-[-0.03em] text-[#141619] leading-tight">
-          Entrar no console
+        <h1 class="text-[1.625rem] font-semibold tracking-[-0.03em] text-[#141619] leading-tight">
+          Acessar o painel administrativo
         </h1>
-        <p class="mt-1.5 text-sm text-[#4a4f57]">
-          Informe suas credenciais administrativas para gerenciar o provedor de identidade.
+        <p class="mt-2 text-sm text-[#4a4f57]">
+          Informe suas credenciais para acessar e gerenciar o Identra.
         </p>
       </div>
 
@@ -142,14 +139,12 @@
       <div class="surface-card p-6 sm:p-7">
         <form onsubmit={handleSubmit} class="space-y-4">
           <div>
-            <label for="admin-email" class="field-label">E-mail do administrador</label>
-            <span id="admin-email-hint" class="field-hint">Ex.: admin@example.com</span>
+            <label for="admin-email" class="field-label">E-mail</label>
             <input
               id="admin-email"
               type="email"
               required
               autocomplete="username"
-              aria-describedby="admin-email-hint"
               placeholder="admin@organizacao.com"
               bind:value={email}
               class="form-control input-field"
@@ -209,7 +204,7 @@
           <div class="pt-1">
             <button type="submit" disabled={loading} class="btn btn-primary w-full">
               <Icon name="lock" size={15} />
-              <span>{loading ? 'Verificando credenciais…' : 'Entrar no console'}</span>
+              <span>{loading ? 'Verificando credenciais…' : 'Entrar'}</span>
             </button>
           </div>
         </form>
@@ -217,7 +212,7 @@
 
       <p class="mt-5 flex items-center justify-center gap-1.5 text-xs text-[#656b75]">
         <Icon name="shield" size={13} class="text-[#0d5c63]" />
-        <span>Conexão administrativa isolada com proteção CSRF</span>
+        <span>Acesso administrativo protegido</span>
       </p>
     </div>
   </section>

@@ -32,6 +32,7 @@ func (h *Handler) getRealm(w http.ResponseWriter, r *http.Request, p Principal) 
 type updateRealmRequest struct {
 	Version     *int                  `json:"version"`
 	DisplayName *string               `json:"display_name"`
+	Subtitle    *string               `json:"subtitle"`
 	Settings    *realmentity.Settings `json:"settings"`
 	Theme       *realmentity.Theme    `json:"theme"`
 }
@@ -51,6 +52,7 @@ func (h *Handler) updateRealm(w http.ResponseWriter, r *http.Request, p Principa
 		ID:              p.RealmID,
 		ExpectedVersion: expectedVersion,
 		DisplayName:     req.DisplayName,
+		Subtitle:        req.Subtitle,
 		Settings:        req.Settings,
 		Theme:           req.Theme,
 	})

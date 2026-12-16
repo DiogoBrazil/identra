@@ -1,0 +1,44 @@
+---
+title: Chamando sua API
+description: "Enviar o token de acesso com uma prova DPoP por requisição, tratar 401 e 403 e renovar."
+---
+import Shot from '../../../../components/Shot.astro';
+import Snippet from '../../../../components/Snippet.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+Cada chamada à sua API leva dois cabeçalhos:
+
+```http
+GET /api/me HTTP/1.1
+Host: api.example.com
+Authorization: DPoP eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6ImF0K2p3dCJ9...
+DPoP: eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Li4ufX0...
+```
+
+- O esquema é **`DPoP`**, não `Bearer`. Uma API protegida corretamente recusa `Bearer`.
+- A prova é **nova a cada requisição** (`jti` de uso único), com `htm` e `htu` desta chamada e
+  `ath` igual ao hash do token.
+
+<Diagram name="api-call" alt="O frontend cria uma prova e chama a API; a API busca as chaves públicas do Identra quando necessário, valida o token e a prova e responde 200, ou 401 com WWW-Authenticate, caso em que o frontend renova o token e repete." />
+
+<Snippet file="spa-typescript/src/api.ts" region="api-fetch" />
+
+<Shot name="spa-api-call" alt="SPA de exemplo com as declarações do ID token verificado e, abaixo, a resposta da API com as declarações do token de acesso, incluindo aud com acme-web e acme-api e o cnf." caption="O exemplo chamando a API Go de exemplo (/api/me) com token e prova DPoP." />
+
+## Respostas da API
+
+| Status | Significado | O que fazer |
+|---|---|---|
+| `401` com `WWW-Authenticate: DPoP error="invalid_token"` | Token ausente, expirado, revogado ou de outra audiência | Renovar uma vez e repetir com token e prova novos; se falhar, novo login |
+| `401` com `error="invalid_dpop_proof"` | Prova ausente, reutilizada, de outra chave, com `htu`/`htm`/`ath` errados ou relógio fora | Corrigir a prova (é erro da aplicação, não do usuário) |
+| `403` com `error="insufficient_scope"` | Usuário autenticado sem permissão para esta operação | Não repetir; informar o usuário |
+
+As mensagens acima são as da [API de exemplo](/docs/integracao/backend/servidor-de-recursos/);
+a sua API pode usar outras, desde que siga o formato do desafio DPoP (RFC 9449, seção 7.1).
+
+## CORS
+
+Se a API está em outra origem, ela precisa responder ao preflight aceitando os cabeçalhos
+`Authorization` e `DPoP` e expor `WWW-Authenticate` para a SPA conseguir ler o desafio. Isso é
+configurado **na sua API**; o campo **Origens permitidas (CORS)** do console vale só para os
+endpoints do Identra.

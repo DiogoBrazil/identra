@@ -1,0 +1,54 @@
+---
+title: introspect
+description: "POST {emissor}/introspect: estado de um token de acesso de usuário (RFC 7662), apenas para aplicações confidenciais."
+---
+
+```http
+POST /realms/acme/introspect
+Content-Type: application/x-www-form-urlencoded
+
+token=<token de acesso>
+&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+&client_assertion=<asserção private_key_jwt>
+```
+
+Apenas aplicações confidenciais, autenticadas com `private_key_jwt`. Parâmetros aceitos: `token`,
+`token_type_hint`, `client_id`, `client_assertion_type`, `client_assertion`.
+
+## Quem recebe a resposta completa
+
+A resposta é `active: true` somente se **todas** as condições valerem:
+
+- o token é um token de acesso **de usuário** (JWT ou opaco) ativo;
+- quem pergunta é a aplicação que obteve o token, ou está no `aud` dele.
+
+Caso contrário, inclusive para tokens de conta de serviço, a resposta é só:
+
+```json
+{"active": false}
+```
+
+Resposta real, consultada pela aplicação `acme-api`, que está no `aud` do token de `acme-web`:
+
+```json
+{
+  "active": true,
+  "client_id": "acme-web",
+  "aud": ["acme-web", "acme-api"],
+  "scope": "openid profile email offline_access orders:read",
+  "token_type": "DPoP",
+  "cnf": { "jkt": "…" },
+  "sub": "…",
+  "exp": 1797290421,
+  "iat": 1797290121,
+  "jti": "01a276d6-d811-73c7-82bc-267a49d6d256"
+}
+```
+
+`cnf.jkt` permite à API validar a prova DPoP de quem apresentou o token. Exemplo de cliente:
+[`go-service-account`](https://github.com/DiogoBrazil/identra/tree/main/examples/go-service-account),
+comando `introspect`.
+
+O endpoint aplica limite de taxa por prefixo de IP e por `client_id` (`429 temporarily_unavailable`
+com cabeçalho `Retry-After` dinâmico em segundos) e responde `503` em indisponibilidade da
+persistência de segurança.

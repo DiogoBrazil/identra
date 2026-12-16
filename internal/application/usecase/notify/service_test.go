@@ -30,34 +30,40 @@ func (m *memOutboxRepo) Enqueue(_ context.Context, item notifyentity.OutboxItem)
 	return nil
 }
 
-func (m *memOutboxRepo) ClaimPendingBatch(_ context.Context, now time.Time, limit int) ([]notifyentity.OutboxItem, error) {
+func (m *memOutboxRepo) ClaimPending(_ context.Context, now time.Time) (*notifyentity.OutboxItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []notifyentity.OutboxItem
 	for _, it := range m.items {
-		if it.Status == "pending" && !it.NextAttemptAt.After(now) {
-			out = append(out, it)
-			if len(out) >= limit {
-				break
-			}
+		if it.Status == "pending" && !it.NextAttemptAt.After(now) && it.ClaimToken == uuid.Nil() {
+			it.ClaimToken = uuid.NewV7()
+			m.items[it.ID] = it
+			return &it, nil
 		}
 	}
-	return out, nil
+	return nil, nil
 }
 
-func (m *memOutboxRepo) MarkSent(_ context.Context, id uuid.UUID, _ time.Time) error {
+func (m *memOutboxRepo) MarkSent(_ context.Context, id, token uuid.UUID, _ time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it := m.items[id]
+	if it.ClaimToken != token {
+		return errors.New("lost claim")
+	}
+	it.ClaimToken = uuid.Nil()
 	it.Status = "sent"
 	m.items[id] = it
 	return nil
 }
 
-func (m *memOutboxRepo) MarkRetryOrFailed(_ context.Context, id uuid.UUID, attempts int, nextAttemptAt time.Time, status, lastErr string) error {
+func (m *memOutboxRepo) MarkRetryOrFailed(_ context.Context, id, token uuid.UUID, attempts int, nextAttemptAt time.Time, status, lastErr string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it := m.items[id]
+	if it.ClaimToken != token {
+		return errors.New("lost claim")
+	}
+	it.ClaimToken = uuid.Nil()
 	it.Attempts = attempts
 	it.NextAttemptAt = nextAttemptAt
 	it.Status = status
@@ -151,5 +157,50 @@ func TestRenderTemplatesLocalizeAndHeaderSafe(t *testing.T) {
 	subject, body = notifyentity.RenderTemplate("email_verification", map[string]any{"link": link, "realm": "Acme", "locale": "en", "set_password": true})
 	if !strings.Contains(subject, "Confirm your e-mail") || !strings.Contains(body, "choose your password") {
 		t.Fatalf("unexpected en template: %q / %q", subject, body)
+	}
+}
+
+type slowDelivery func(string) error
+
+func (f slowDelivery) SendSMTP(_ context.Context, recipient, _, _ string) error { return f(recipient) }
+
+func TestSlowBatchLeavesUnsentJobsForOtherWorker(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemOutboxRepo()
+	cipher, err := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	delivered := make(map[string]int)
+	other := NewService(repo, cipher, slowDelivery(func(recipient string) error { delivered[recipient]++; return nil }))
+	slow := NewService(repo, cipher, slowDelivery(func(recipient string) error {
+		delivered[recipient]++
+		now = now.Add(25 * time.Second)
+		if len(delivered) == 5 {
+			// 125 seconds into the batch. The current job must still be exclusive,
+			// while the remaining two are free for another worker.
+			n, err := other.ProcessBatch(ctx, 25)
+			if err != nil || n != 2 {
+				t.Fatalf("second worker got %d jobs: %v", n, err)
+			}
+		}
+		return nil
+	}))
+	slow.now = func() time.Time { return now }
+	other.now = slow.now
+	for _, r := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		if _, err := slow.Enqueue(ctx, nil, "smtp", r+"@example.test", "email_verification", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := slow.ProcessBatch(ctx, 25)
+	if n != 5 || err != nil || len(delivered) != 7 {
+		t.Fatalf("first worker %d, deliveries %v, error %v", n, delivered, err)
+	}
+	for _, count := range delivered {
+		if count != 1 {
+			t.Fatal("duplicate delivery")
+		}
 	}
 }

@@ -1,8 +1,6 @@
 package realm
 
 import (
-	"bytes"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
@@ -26,11 +24,6 @@ const (
 	MFAPolicyRequired = "required"
 )
 
-const (
-	// MaxLogoBytes enforces a 256 KiB cap on realm logos.
-	MaxLogoBytes = 256 * 1024
-)
-
 var (
 	slugRegexp     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 	hexColorRegexp = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -39,7 +32,6 @@ var (
 	ErrInvalidSlug          = errors.New("invalid realm slug")
 	ErrSlugReserved         = errors.New("realm slug is reserved")
 	ErrInvalidTheme         = errors.New("invalid realm theme")
-	ErrInvalidLogo          = errors.New("invalid realm logo: must be PNG or WebP <= 256 KiB")
 	ErrInvalidSettings      = errors.New("invalid realm settings")
 	ErrRealmNotFound        = errors.New("realm not found")
 	ErrRealmConflict        = errors.New("realm version conflict or duplicate slug")
@@ -66,6 +58,7 @@ func (e *DependencyError) Unwrap() error {
 // Settings holds validated per-realm authentication and security defaults.
 type Settings struct {
 	SelfRegistrationEnabled bool   `json:"self_registration_enabled"`
+	SelfDeletionEnabled     bool   `json:"self_deletion_enabled"`
 	MFAPolicy               string `json:"mfa_policy"` // "optional" | "required"
 	PasswordMinLength       int    `json:"password_min_length"`
 	SessionTTLSeconds       int    `json:"session_ttl_seconds"`
@@ -84,6 +77,7 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		SelfRegistrationEnabled: false,
+		SelfDeletionEnabled:     false,
 		MFAPolicy:               MFAPolicyOptional,
 		PasswordMinLength:       15,
 		SessionTTLSeconds:       86400, // 24h
@@ -154,16 +148,15 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// Theme holds declarative, XSS-safe UI customization options for a realm.
+// Theme holds declarative, XSS-safe UI customization options for a realm. The logo is not part of
+// the theme: it is stored apart (see Logo) and changed only through its own endpoints.
 type Theme struct {
 	PrimaryColor    string `json:"primary_color,omitempty"`
 	BackgroundColor string `json:"background_color,omitempty"`
 	DefaultLocale   string `json:"default_locale,omitempty"` // "pt-BR" | "en"
-	LogoMIME        string `json:"logo_mime,omitempty"`      // "image/png" | "image/webp"
-	LogoBase64      string `json:"logo_base64,omitempty"`
 }
 
-// Validate ensures theme colors, locale, and logo format/size are safe (never SVG/HTML/JS).
+// Validate ensures theme colors and locale are safe.
 func (t Theme) Validate() error {
 	if t.PrimaryColor != "" && !hexColorRegexp.MatchString(t.PrimaryColor) {
 		return fmtError(ErrInvalidTheme, "primary_color must be a 6-digit hex color")
@@ -176,39 +169,7 @@ func (t Theme) Validate() error {
 	default:
 		return fmtError(ErrInvalidTheme, "default_locale must be pt-BR or en")
 	}
-	if t.HasLogo() || t.LogoMIME != "" {
-		if _, err := t.LogoBytes(); err != nil {
-			return err
-		}
-	}
 	return nil
-}
-
-// HasLogo reports whether the theme carries a logo.
-func (t Theme) HasLogo() bool { return t.LogoBase64 != "" }
-
-// LogoBytes decodes the logo and checks it is a PNG or WebP of at most MaxLogoBytes.
-func (t Theme) LogoBytes() ([]byte, error) {
-	if t.LogoBase64 == "" || (t.LogoMIME != "image/png" && t.LogoMIME != "image/webp") {
-		return nil, ErrInvalidLogo
-	}
-	raw, err := base64.StdEncoding.DecodeString(t.LogoBase64)
-	if err != nil || len(raw) == 0 || len(raw) > MaxLogoBytes || !matchesMagicBytes(t.LogoMIME, raw) {
-		return nil, ErrInvalidLogo
-	}
-	return raw, nil
-}
-
-func matchesMagicBytes(mime string, data []byte) bool {
-	switch mime {
-	case "image/png":
-		pngSig := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
-		return len(data) >= len(pngSig) && bytes.Equal(data[:len(pngSig)], pngSig)
-	case "image/webp":
-		return len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP"))
-	default:
-		return false
-	}
 }
 
 func fmtError(sentinel error, msg string) error {
@@ -231,10 +192,14 @@ type Realm struct {
 	ID          uuid.UUID `json:"id"`
 	Slug        string    `json:"slug"`
 	DisplayName string    `json:"display_name"`
-	Status      Status    `json:"status"`
-	Settings    Settings  `json:"settings"`
-	Theme       Theme     `json:"theme"`
-	Version     int       `json:"version"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// Subtitle is optional plain text shown under the name on the sign-in pages; "" shows nothing.
+	Subtitle string   `json:"subtitle"`
+	Status   Status   `json:"status"`
+	Settings Settings `json:"settings"`
+	Theme    Theme    `json:"theme"`
+	// Logo identifies the realm's custom logo; nil means the default Identra mark.
+	Logo      *LogoRef  `json:"logo"`
+	Version   int       `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
