@@ -35,8 +35,8 @@
 
         <div class="portal-topbar-actions">
           <div class="lang-switch" role="group" aria-label="Language">
-            <a class="lang-link {{if eq .Msg.Lang "pt-BR"}}is-active{{end}}" href="?tab={{.ActiveTab}}&lang=pt-BR" lang="pt-BR" {{if eq .Msg.Lang "pt-BR"}}aria-current="true"{{end}}>PT</a>
-            <a class="lang-link {{if eq .Msg.Lang "en"}}is-active{{end}}" href="?tab={{.ActiveTab}}&lang=en" lang="en" {{if eq .Msg.Lang "en"}}aria-current="true"{{end}}>EN</a>
+            <a class="lang-link {{if eq .Msg.Lang "pt-BR"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab={{.ActiveTab}}&lang=pt-BR" lang="pt-BR" {{if eq .Msg.Lang "pt-BR"}}aria-current="true"{{end}}>PT</a>
+            <a class="lang-link {{if eq .Msg.Lang "en"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab={{.ActiveTab}}&lang=en" lang="en" {{if eq .Msg.Lang "en"}}aria-current="true"{{end}}>EN</a>
           </div>
           <form method="post" action="/realms/{{.RealmSlug}}/account/logout">
             <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
