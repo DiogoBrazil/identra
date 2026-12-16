@@ -37,7 +37,10 @@ info:
     client_id already in use answers 412 client_conflict) is not recorded, so a later request with
     the same key runs again. Other client errors, such as 403, are recorded and replayed. Server
     errors (5xx) are never recorded. Every request has a 20-second deadline; past it, or when
-    persistence is unavailable, the answer is 503 and nothing is recorded.
+    persistence or rate-limit storage is unavailable, the answer is 503 temporarily_unavailable
+    and nothing is recorded. Separate read (GET) and write (POST, PATCH, DELETE) rate-limit
+    policies apply per IP prefix and per authenticated service account; exceeding them answers
+    429 rate_limited with a dynamic Retry-After header (in seconds).
 
     On every call the client, service account, keys and permission are checked again. A disabled
     client, revoked key or withdrawn permission is refused at once. Service accounts cannot manage
@@ -85,6 +88,8 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
     post:
       tags: [Users]
       summary: Create a user
@@ -127,6 +132,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
   /users/{user_id}:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -145,6 +152,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
     patch:
       tags: [Users]
       summary: Update a user's attributes or e-mail verification
@@ -176,6 +185,8 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "412": { $ref: "#/components/responses/Problem" }
         "428": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
     delete:
       tags: [Users]
       summary: Delete a user
@@ -189,6 +200,8 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "412": { $ref: "#/components/responses/Problem" }
         "428": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
 
   /clients:
     get:
@@ -210,6 +223,8 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
     post:
       tags: [Clients]
       summary: Create a client
@@ -238,6 +253,8 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Problem" }
         "412": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
   /clients/{client_id}:
     parameters:
       - $ref: "#/components/parameters/ClientRefID"
@@ -250,6 +267,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
     patch:
       tags: [Clients]
       summary: Update a client
@@ -272,6 +291,8 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/Problem" }
         "412": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
     delete:
       tags: [Clients]
       summary: Delete a client
@@ -283,6 +304,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
   /clients/{client_id}/disable:
     parameters:
       - $ref: "#/components/parameters/ClientRefID"
@@ -297,6 +320,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
   /realm:
     get:
       tags: [Realm]
@@ -306,6 +331,8 @@ paths:
         "200": { description: "The realm, in the Admin API format." }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
     patch:
       tags: [Realm]
       summary: Update the realm's display name, subtitle, settings or theme
@@ -337,6 +364,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "412": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
 
 components:
   securitySchemes:
@@ -451,6 +480,26 @@ components:
       description: >
         The permission is missing from the token or no longer granted (insufficient_scope), or
         the action is not allowed to service accounts.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    RateLimited:
+      description: >
+        Too many requests (rate_limited) for this IP prefix or service account under separate
+        read (GET) and write (POST, PATCH, DELETE) policies. Wait at least the dynamic
+        Retry-After delay (in seconds) before retrying.
+      headers:
+        Retry-After:
+          description: Minimum delay in seconds before retrying.
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    TemporarilyUnavailable:
+      description: >
+        Service temporarily unavailable (temporarily_unavailable) because the 20-second request
+        deadline expired or persistence/rate-limit storage is unavailable. Nothing is recorded for
+        idempotency; retry later.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
