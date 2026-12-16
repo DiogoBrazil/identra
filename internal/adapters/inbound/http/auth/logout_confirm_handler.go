@@ -3,7 +3,9 @@ package authhttp
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"uuid"
 
 	authweb "github.com/DiogoBrazil/identra/web/auth"
 )
@@ -29,7 +31,32 @@ func (h *Handler) handleLogoutConfirmPage(w http.ResponseWriter, r *http.Request
 			data.LogoutParams = append(data.LogoutParams, hiddenParam{Name: name, Value: v})
 		}
 	}
-	h.renderWithFormAction(w, http.StatusOK, "logout_confirm.html", data, redirectOrigin(q.Get("post_logout_redirect_uri")))
+	// Reflect the redirect origin into the CSP form-action only when it is actually registered for
+	// the client (R-1): the provider validates it again before redirecting, but we avoid widening
+	// form-action to an attacker-chosen origin on this page in the first place.
+	formActionOrigin := h.allowedLogoutRedirectOrigin(r, rl.ID, q.Get("client_id"), q.Get("post_logout_redirect_uri"))
+	h.renderWithFormAction(w, http.StatusOK, "logout_confirm.html", data, formActionOrigin)
+}
+
+// allowedLogoutRedirectOrigin returns scheme://host of postLogout only when it is a registered
+// post_logout_redirect_uri of the named client; otherwise "". When no client reader is wired it
+// falls back to a well-formed-origin check to preserve prior behavior.
+func (h *Handler) allowedLogoutRedirectOrigin(r *http.Request, realmID uuid.UUID, clientID, postLogout string) string {
+	origin := redirectOrigin(postLogout)
+	if origin == "" {
+		return ""
+	}
+	if h.clients == nil || clientID == "" {
+		return origin
+	}
+	c, err := h.clients.GetByClientID(r.Context(), realmID, clientID)
+	if err != nil {
+		return ""
+	}
+	if slices.Contains(c.PostLogoutRedirectURIs, postLogout) {
+		return origin
+	}
+	return ""
 }
 
 // redirectOrigin returns scheme://host of an absolute http(s) URI, or "" when it is not one. The

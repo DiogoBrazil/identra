@@ -11,9 +11,11 @@ import (
 	"uuid"
 
 	"github.com/pquerna/otp/totp"
+	"golang.org/x/time/rate"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
@@ -256,19 +258,42 @@ func TestAdminLoginIsRateLimitedPerAccountAndIP(t *testing.T) {
 	ctx := context.Background()
 	repo := newMemoryAdminRepo()
 	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 2)
-	limiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{MaxAttempts: 3, Window: 5 * time.Minute})
+	cat := ratelimit.DefaultCatalog()
+	cat.Policies[outbound.PolicyAdminLoginFail] = ratelimit.PolicySpec{
+		Scope: ratelimit.ScopeLocal,
+		Rules: map[string]ratelimit.Rule{
+			outbound.DimIPID: {Rate: rate.Limit(1.0 / 300.0), Burst: 2},
+			outbound.DimID:   {Rate: rate.Limit(1.0 / 300.0), Burst: 3},
+		},
+	}
+	limiter, err := ratelimit.NewMemoryLimiter(ratelimit.MemoryOptions{Catalog: cat})
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc := NewService(repo, hasher, nil, nil, nil, auditusecase.NewService(&fakes.AuditRepository{}), limiter)
 	if _, err := svc.BootstrapGlobalAdmin(ctx, "root@example.com", "very-strong-admin-passphrase-123"); err != nil {
 		t.Fatal(err)
 	}
 
-	for i, email := range []string{"root@example.com", "ROOT@example.com", " Root@Example.com "} {
+	// Attacker exhausts (ip, email)=2 from 203.0.113.4; 3rd from same IP is blocked,
+	// while the legitimate admin on a clean IP (198.51.100.1) is NOT locked out!
+	for i, email := range []string{"root@example.com", "ROOT@example.com"} {
 		if _, err := svc.Authenticate(ctx, email, "wrong-passphrase-0000", "", "203.0.113.4"); !errors.Is(err, adminentity.ErrInvalidCredentials) {
 			t.Fatalf("attempt %d: expected ErrInvalidCredentials, got %v", i+1, err)
 		}
 	}
-	if _, err := svc.Authenticate(ctx, "root@example.com", "very-strong-admin-passphrase-123", "", "198.51.100.1"); !errors.Is(err, adminentity.ErrRateLimited) {
-		t.Fatalf("expected ErrRateLimited once the account budget is spent (case variants count together), got %v", err)
+	if _, err := svc.Authenticate(ctx, "root@example.com", "wrong-passphrase-0000", "", "203.0.113.4"); !errors.Is(err, adminentity.ErrRateLimited) {
+		t.Fatalf("expected attacker IP to be blocked after ip_id burst=2, got %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, "root@example.com", "very-strong-admin-passphrase-123", "", "198.51.100.1"); err != nil {
+		t.Fatalf("legitimate admin on clean IP must succeed (refunded), got %v", err)
+	}
+	// 3rd distributed failure exhausts DimID=3 -> now blocked across IPs.
+	if _, err := svc.Authenticate(ctx, " Root@Example.com ", "wrong-passphrase-0000", "", "198.51.100.2"); !errors.Is(err, adminentity.ErrInvalidCredentials) {
+		t.Fatalf("expected 3rd distributed failure to return ErrInvalidCredentials, got %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, "root@example.com", "very-strong-admin-passphrase-123", "", "198.51.100.3"); !errors.Is(err, adminentity.ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited once the distributed account budget is spent, got %v", err)
 	}
 }
 

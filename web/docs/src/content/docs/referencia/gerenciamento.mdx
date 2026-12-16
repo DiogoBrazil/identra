@@ -1,0 +1,59 @@
+---
+title: API de gerenciamento
+description: "Referência da API REST das contas de serviço, gerada de api/management-openapi.yaml."
+tableOfContents:
+  maxHeadingLevel: 2
+---
+import { Aside } from '@astrojs/starlight/components';
+import ManagementReference from '../../../components/ManagementReference.astro';
+
+API REST para contas de serviço administrarem o **próprio** domínio de identidade. Cada domínio
+tem a sua cópia em:
+
+```text
+{emissor}/api/v1      por exemplo https://sso.example.com/realms/acme/api/v1
+```
+
+Esta página é gerada a partir de `api/management-openapi.yaml`, a especificação OpenAPI mantida
+junto ao código. As descrições técnicas estão em inglês, como no arquivo.
+
+## Autenticação em toda operação
+
+Toda chamada, inclusive `GET`, exige:
+
+1. Token de conta de serviço obtido com `client_credentials` e `private_key_jwt`
+   ([como obter](/docs/integracao/backend/conta-de-servico/#obter-o-token)).
+2. `Authorization: DPoP <token>` e `DPoP: <prova com ath>`.
+3. Assinatura RFC 9421 (`Signature-Input` e `Signature`) com a chave `http_signature`, cobrindo
+   `@method`, `@scheme`, `@authority`, `@path`, `@query`, `authorization`, `dpop` e, quando
+   presentes, `idempotency-key`, `if-match`, `content-type` e `content-digest`
+   ([detalhes](/docs/integracao/backend/conta-de-servico/#assinar-as-requisições-rfc-9421)).
+
+<Aside type="caution" title="Sem exemplos genéricos de cURL">
+Esta referência não traz comandos `curl` prontos: uma chamada válida exige prova DPoP e assinatura
+calculadas na hora, e um comando estático não funcionaria. Use o cliente do exemplo
+[`go-service-account`](https://github.com/DiogoBrazil/identra/tree/main/examples/go-service-account),
+validado contra o Identra, como base.
+</Aside>
+
+## Regras comuns
+
+- **Idempotência:** `POST /users` e `POST /clients` exigem `Idempotency-Key` (1 a 128 caracteres
+  `A-Za-z0-9._-`). A mesma chave com o mesmo conteúdo devolve a resposta original; com conteúdo
+  diferente, `409 idempotency_conflict`. Conflitos de dados (e-mail em uso, `client_id` em uso) não
+  ficam registrados, e a mesma chave pode ser tentada de novo.
+- **Concorrência:** atualizações e remoções exigem `If-Match` com a versão atual (o `ETag`, por
+  exemplo `"3"`). Versão desatualizada: `412`; ausente: `428`.
+- **Prazo:** cada requisição tem 20 s; depois disso, ou com o armazenamento indisponível, `503`
+  e nada é registrado.
+- **Limite de taxa:** políticas separadas de leitura (`GET`) e escrita (`POST`, `PATCH`, `DELETE`),
+  aplicadas por prefixo de IP pré-autenticação e por conta de serviço (`client_id`)
+  pós-autenticação. Exceder o limite responde `429 rate_limited` com cabeçalho `Retry-After`
+  dinâmico em segundos; em indisponibilidade do armazenamento de limite de taxa, `503`.
+- **Paginação:** em `GET /users` e `GET /clients`, `limit` vazio, repetido ou fora de `1..100`
+  retorna `400`.
+- **Atributos sensíveis** voltam como `"[SENSITIVE]"`.
+- **Auditoria:** escritas são registradas com o tipo de ator `client`.
+- Erros seguem RFC 9457 (`application/problem+json`); veja [Erros](/docs/referencia/erros/).
+
+<ManagementReference />

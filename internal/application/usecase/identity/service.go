@@ -168,7 +168,8 @@ func (s *Service) PublishSchema(ctx context.Context, realmID uuid.UUID, actorID 
 }
 
 func (s *Service) GetPublishedSchema(ctx context.Context, realmID uuid.UUID) (identityentity.SchemaVersion, error) {
-	return s.repo.GetPublishedSchema(ctx, realmID)
+	sv, _, err := s.loadCompiledPublishedSchema(ctx, realmID)
+	return sv, err
 }
 
 func (s *Service) CreateUser(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, attrs map[string]any, password string) (identityentity.User, error) {
@@ -257,7 +258,7 @@ func (s *Service) GetUser(ctx context.Context, realmID, userID uuid.UUID) (ident
 
 func (s *Service) ListUsers(ctx context.Context, realmID uuid.UUID, limit, offset int, maskSensitive bool) ([]identityentity.User, error) {
 	if limit <= 0 || limit > 100 {
-		limit = 25
+		return nil, errors.New("limit must be between 1 and 100")
 	}
 	if offset < 0 {
 		offset = 0
@@ -266,35 +267,15 @@ func (s *Service) ListUsers(ctx context.Context, realmID uuid.UUID, limit, offse
 	if err != nil {
 		return nil, err
 	}
-	if !maskSensitive {
+	if !maskSensitive || len(users) == 0 {
 		return users, nil
 	}
-
 	_, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
 	if err != nil {
-		return users, nil
+		return nil, err
 	}
-	sensitiveNames := make([]string, 0)
-	for _, attr := range compiled.Definition.Attributes {
-		if attr.Sensitive {
-			sensitiveNames = append(sensitiveNames, attr.Name)
-		}
-	}
-	if len(sensitiveNames) == 0 {
-		return users, nil
-	}
-
 	for i := range users {
-		if users[i].Attributes == nil {
-			continue
-		}
-		masked := maps.Clone(users[i].Attributes)
-		for _, name := range sensitiveNames {
-			if _, present := masked[name]; present {
-				masked[name] = "[SENSITIVE]"
-			}
-		}
-		users[i].Attributes = masked
+		users[i] = users[i].Masked(compiled.Definition)
 	}
 	return users, nil
 }
@@ -560,33 +541,9 @@ func (s *Service) buildUniqueEntries(realmID uuid.UUID, def identityentity.Schem
 }
 
 func (s *Service) normalizeUniqueValue(realmID uuid.UUID, attr identityentity.AttributeDefinition, rawVal any) (string, error) {
-	if !attr.Sensitive {
-		return identityentity.NormalizeUniqueValue(nil, realmID, attr, rawVal)
+	var derive func(uuid.UUID, uuid.UUID, string) (string, error)
+	if s.indexHasher != nil {
+		derive = s.indexHasher.DeriveIndexValue
 	}
-	str, ok := rawVal.(string)
-	if !ok {
-		return "", fmt.Errorf("%w: attribute %q must be a string", identityentity.ErrInvalidUserAttributes, attr.Name)
-	}
-	var norm string
-	var err error
-	switch attr.Type {
-	case identityentity.TypeEmail:
-		norm, err = identityentity.NormalizeEmail(str)
-	case identityentity.TypeCPF:
-		norm, err = identityentity.NormalizeCPF(str)
-	case identityentity.TypePhone:
-		norm, err = identityentity.NormalizePhone(str)
-	case identityentity.TypeString:
-		caseSensitive := attr.Validation.CaseSensitive != nil && *attr.Validation.CaseSensitive
-		norm, err = identityentity.NormalizeStringIdentifier(str, caseSensitive)
-	default:
-		return "", fmt.Errorf("%w: type %q cannot be unique", identityentity.ErrInvalidSchemaDefinition, attr.Type)
-	}
-	if err != nil {
-		return "", fmt.Errorf("%w: %s: %v", identityentity.ErrInvalidUserAttributes, attr.Name, err)
-	}
-	if s.indexHasher == nil {
-		return "", errors.New("sensitive index hasher is required for sensitive unique attributes")
-	}
-	return s.indexHasher.DeriveIndexValue(realmID, attr.ID, norm)
+	return identityentity.IndexValue(realmID, attr, rawVal, derive)
 }

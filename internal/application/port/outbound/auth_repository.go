@@ -12,7 +12,7 @@ import (
 // AuthRepository defines realm-isolated persistence for user credentials and SSO sessions.
 type AuthRepository interface {
 	GetPasswordCredential(ctx context.Context, realmID, userID uuid.UUID) (string, error)
-	UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, newHash string) error
+	UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, verifiedHash, newHash string) error
 	CreateSession(ctx context.Context, realmID uuid.UUID, session authentity.Session, verifiedHash, rehash string) error
 	GetSessionByTokenHash(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (authentity.Session, identityentity.User, error)
 	TouchSession(ctx context.Context, realmID, sessionID uuid.UUID, newIdleExpiry time.Time) error
@@ -20,6 +20,7 @@ type AuthRepository interface {
 	RevokeSession(ctx context.Context, realmID, sessionID, userID uuid.UUID) ([]authentity.LogoutTarget, error)
 	ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string) ([]authentity.LogoutTarget, error)
 	RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]authentity.LogoutTarget, error)
+	DeleteUserAccount(ctx context.Context, realmID, userID, sessionID uuid.UUID, verifiedHash string) ([]authentity.LogoutTarget, error)
 }
 
 // MFARepository defines realm-isolated persistence for TOTP credentials and recovery codes.

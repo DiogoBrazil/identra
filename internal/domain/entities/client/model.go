@@ -47,7 +47,6 @@ var (
 	ErrInvalidClientConfig = errors.New("invalid client configuration")
 	ErrReservedClaim       = errors.New("target claim is reserved by OIDC/JWT specifications")
 	ErrInvalidRedirectURI  = errors.New("invalid redirect_uri")
-	ErrInvalidClientSecret = errors.New("invalid client credentials")
 )
 
 // Token destinations a claim mapping can target.
@@ -184,9 +183,6 @@ func (s Settings) ValidateServiceAccount(clientType ClientType) error {
 	return nil
 }
 
-// MaxSecretGracePeriod bounds how long a rotated client secret stays valid.
-const MaxSecretGracePeriod = 7 * 24 * time.Hour
-
 // DefaultSettings returns Secure-by-Default token TTLs (5m access/ID, 7d refresh).
 func DefaultSettings() Settings {
 	enabled := true
@@ -322,6 +318,27 @@ type Client struct {
 	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
+// ScopeAllowed reports whether the client may be granted scope: it must be one of the
+// allowed scopes, and offline_access also needs refresh tokens enabled.
+func (c Client) ScopeAllowed(scope string) bool {
+	if scope == "offline_access" && !c.Settings.RefreshTokensAllowed() {
+		return false
+	}
+	return slices.Contains(c.AllowedScopes, scope)
+}
+
+// FilterRequestedScopes keeps the requested scopes the client may be granted, dropping the
+// others silently. openid is always kept: it marks the request as OpenID Connect.
+func (c Client) FilterRequestedScopes(scopes []string) []string {
+	out := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if (s == "openid" || c.ScopeAllowed(s)) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // IsServiceAccount reports whether the client may act through the management API: active,
 // confidential and with its service account enabled. An enabled account may hold no permission.
 func (c Client) IsServiceAccount() bool {
@@ -335,18 +352,6 @@ func (c Client) ServiceAccountPermissions() []string {
 		return nil
 	}
 	return c.Settings.GrantedPermissions()
-}
-
-// ClientSecret represents a hashed secret belonging to a confidential client.
-type ClientSecret struct {
-	ID          uuid.UUID
-	RealmID     uuid.UUID
-	ClientRefID uuid.UUID
-	SecretHash  string
-	Description string
-	ExpiresAt   *time.Time
-	RevokedAt   *time.Time
-	CreatedAt   time.Time
 }
 
 // ValidateClientID verifies client_id format.

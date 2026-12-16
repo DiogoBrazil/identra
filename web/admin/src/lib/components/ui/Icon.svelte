@@ -37,7 +37,9 @@
     | 'link'
     | 'power'
     | 'monitor'
-    | 'mail';
+    | 'mail'
+    | 'upload'
+    | 'image';
 
   interface Props {
     name: IconName;
@@ -88,6 +90,14 @@
     <path d="M12 5v14M5 12h14" />
   {:else if name === 'edit'}
     <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+  {:else if name === 'upload'}
+    <path d="M12 15V4" />
+    <path d="m7 9 5-5 5 5" />
+    <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" />
+  {:else if name === 'image'}
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+    <circle cx="9" cy="10" r="1.75" />
+    <path d="m20.5 16-4.5-4.5L6.5 19.5" />
   {:else if name === 'trash'}
     <path d="M3 6h18" />
     <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />

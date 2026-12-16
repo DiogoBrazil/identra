@@ -17,5 +17,5 @@ type KeyStoreRepository interface {
 // MasterKeyRotator re-encrypts all envelope-encrypted secrets across realms and administrators
 // when rotating the instance Master Key offline.
 type MasterKeyRotator interface {
-	RotateMasterKey(ctx context.Context, oldCipher, newCipher EnvelopeCipher) error
+	RotateMasterKey(ctx context.Context, oldCipher, newCipher EnvelopeCipher, hasher SensitiveIndexHasher) error
 }

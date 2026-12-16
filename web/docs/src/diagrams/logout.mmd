@@ -1,0 +1,12 @@
+sequenceDiagram
+  actor U as Usuário
+  participant F as Frontend
+  participant I as Identra
+  participant B as Backend com back-channel logout
+  U->>F: Sair
+  F->>I: POST /revoke (refresh_token, client_id)
+  F->>F: apaga sessão local e chave DPoP
+  F->>I: GET /logout?id_token_hint&post_logout_redirect_uri
+  I->>I: encerra a sessão SSO
+  I--)B: POST logout_token (se configurado)
+  I-->>F: 302 para post_logout_redirect_uri

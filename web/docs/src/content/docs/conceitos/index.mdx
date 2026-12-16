@@ -1,0 +1,114 @@
+---
+title: Conceitos
+description: "Domínios, aplicações, usuários, atributos, declarações, sessões, tipos de aplicação e protocolos do Identra."
+---
+import Diagram from '../../../components/Diagram.astro';
+
+## Domínio de identidade (realm)
+
+Unidade de isolamento. Cada domínio tem os próprios usuários, atributos, aplicações, chaves de
+assinatura, políticas de autenticação, sessões e registros de auditoria. Nada é compartilhado entre
+domínios: um usuário do domínio `acme` não existe em outro domínio.
+
+Cada domínio é um emissor OpenID Connect independente:
+
+```text
+emissor (issuer)   https://sso.example.com/realms/acme
+discovery          https://sso.example.com/realms/acme/.well-known/openid-configuration
+```
+
+Todos os endpoints ficam logo abaixo do emissor (`/authorize`, `/token`, `/jwks`...). A API de
+gerenciamento fica em `{emissor}/api/v1`.
+
+## Usuários e atributos do usuário
+
+O perfil do usuário é definido pelos **atributos do usuário** do domínio, configurados e
+publicados em versões no console. Um atributo pode ser identificador de login (como o e-mail),
+único, obrigatório ou sensível. Atributos sensíveis nunca são enviados em tokens.
+
+O identificador estável de um usuário é o `sub`: um UUID gerado pelo Identra. Use-o como chave
+nos seus sistemas. O e-mail pode mudar; o `sub`, não.
+
+## Aplicações (clients)
+
+Tudo o que pede tokens ao Identra é uma aplicação. Há dois tipos:
+
+| Tipo no console | Onde roda | Como se autentica | Fluxos |
+|---|---|---|---|
+| **Pública** (SPA ou aplicativo móvel) | Navegador, celular | Não guarda segredo (`none`); PKCE e DPoP protegem o fluxo | `authorization_code`, `refresh_token` |
+| **Confidencial** (backend) | Servidor | `private_key_jwt` com uma chave `client_auth` registrada | `authorization_code`, `refresh_token` e, se for conta de serviço, `client_credentials` |
+
+Uma **conta de serviço** é uma aplicação confidencial autorizada a usar `client_credentials` e
+a API de gerenciamento do próprio domínio, com permissões `identra:*` escolhidas no console.
+
+<Diagram name="chaves" alt="Árvore de decisão: aplicação pública usa só uma chave DPoP gerada no dispositivo; aplicação confidencial registra uma chave client_auth e usa uma chave DPoP própria; se usar a API de gerenciamento, registra também uma chave http_signature." />
+
+## Tokens
+
+| Token | Para quê | Quem lê |
+|---|---|---|
+| **Token de acesso** (access token) | Autorizar chamadas a APIs. Sempre `token_type: DPoP`. JWT (`typ: at+jwt`, ES256) ou opaco, conforme **Formato do token de acesso** | A API (servidor de recursos) |
+| **ID token** | Informar à aplicação quem entrou (`sub`, `auth_time`, `amr`, `nonce`...) | Somente a aplicação que o recebeu; nunca é enviado a APIs |
+| **Token de atualização** (refresh token) | Obter novos tokens sem novo login. Exige o escopo `offline_access`. É rotativo: cada uso devolve um novo | A aplicação, no endpoint `/token` |
+
+Validades configuráveis por aplicação: token de acesso e ID token de 60 a 900 segundos; token de
+atualização de 300 a 2.592.000 segundos, limitado pela sessão SSO.
+
+## Declarações do token (claims)
+
+Os dados do usuário chegam como declarações:
+
+- **Declarações padrão** do OpenID Connect (`name`, `email`, `phone_number`...), associadas aos
+  atributos do usuário em **Declarações padrão do token** no domínio e liberadas conforme os
+  escopos (`profile`, `email`, `phone`, `address`). Elas aparecem sempre em `/userinfo`; no ID
+  token e no token de acesso, só se a aplicação ativar **Incluir declarações padrão no ID token**
+  ou **...no token de acesso**.
+- **Declarações personalizadas**, definidas por aplicação, com o escopo que as libera e os
+  destinos (token de acesso, ID token, userinfo).
+
+## Escopos
+
+`openid` é obrigatório para OpenID Connect. Os escopos padrão do protocolo são `profile`,
+`email`, `phone`, `address` e `offline_access`. Você pode cadastrar escopos próprios da sua API
+(como `orders:read`) em **Escopos permitidos** da aplicação; o Identra os coloca em `scope` do token
+de acesso e sua API decide o que cada um permite.
+
+## Audiência
+
+O `aud` do token de acesso lista a própria aplicação e as **Audiências adicionais** configuradas.
+Uma API só deve aceitar tokens cujo `aud` contenha o identificador dela.
+
+## Sessões
+
+Ao entrar, o usuário ganha uma **sessão SSO** no Identra (cookie no domínio do Identra), com
+duração máxima e tempo de inatividade definidos no domínio. Enquanto ela vale, outro login, na
+mesma ou em outra aplicação do domínio, não pede senha de novo. Encerrar a sessão (logout)
+revoga os tokens de atualização e os tokens de acesso emitidos nela. Um token de acesso JWT
+validado localmente pela API continua aceito até expirar; por isso a validade dele é curta.
+
+O usuário gerencia perfil, senha, MFA, sessões ativas e, quando ativada no domínio, a autoexclusão
+da conta em `{emissor}/account`. Alterações sensíveis exigem reautenticação reforçada (senha atual
+e código TOTP, se ativo).
+
+## Autenticação multifator (MFA)
+
+A **Política de MFA** do domínio é **Opcional** (o usuário pode ativar TOTP na página da conta) ou
+**Obrigatória** (todos cadastram um aplicativo autenticador no primeiro login). O segundo fator é
+pedido pelo Identra durante o login; sua aplicação não precisa fazer nada. O ID token informa como
+o usuário entrou: `amr: ["pwd"]` e `acr: "1"` com senha, ou `amr: ["pwd", "otp"]` e
+`acr: "urn:identra:acr:mfa"` com o segundo fator.
+
+## Protocolos
+
+| Protocolo | Uso no Identra |
+|---|---|
+| OAuth 2.0 (RFC 6749) | Base dos fluxos de autorização |
+| OpenID Connect Core 1.0 | Login, ID token, userinfo, discovery |
+| PKCE (RFC 7636) | Obrigatório, apenas `S256` |
+| DPoP (RFC 9449) | Obrigatório em todo token de acesso |
+| JWT, JWS, JWK (RFC 7519, 7515, 7517) | Tokens e chaves, apenas ES256 / P-256 |
+| `private_key_jwt` (RFC 7523) | Autenticação de aplicações confidenciais |
+| Revogação (RFC 7009) e introspecção (RFC 7662) | `/revoke` e `/introspect` |
+| RP-Initiated e Back-Channel Logout | `/logout` e notificação de backends |
+| HTTP Message Signatures (RFC 9421) e Digest (RFC 9530) | API de gerenciamento |
+| Problem Details (RFC 9457) | Erros da API de gerenciamento |

@@ -162,6 +162,15 @@ func (r *IdentityRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 				return err
 			}
 
+			if expectedPublished != 0 {
+				var prev identityentity.SchemaDefinition
+				if err := tx.QueryRow(ctx, "SELECT definition FROM user_schema_versions WHERE realm_id=$1 AND version_number=$2", realmID, expectedPublished).Scan(&prev); err != nil {
+					return err
+				}
+				if err := identityentity.CheckRemovedAttributes(prev, current.Definition, existing); err != nil {
+					return err
+				}
+			}
 			for _, u := range existing {
 				entries, err := reindex(u)
 				if err != nil {

@@ -1,0 +1,131 @@
+---
+// Management API reference rendered from api/management-openapi.yaml at build time. The YAML is
+// the single source of truth; descriptions stay in English, as written in the spec.
+import { parse } from 'yaml';
+import spec from '../../../../api/management-openapi.yaml?raw';
+
+type Any = Record<string, any>;
+const doc: Any = parse(spec);
+const deref = (node: Any | undefined): Any | undefined => {
+	if (!node || typeof node.$ref !== 'string') return node;
+	const target = node.$ref.replace(/^#\//, '').split('/').reduce((o: Any, k: string) => o?.[k], doc);
+	return deref(target);
+};
+
+const METHODS = ['get', 'post', 'patch', 'put', 'delete'];
+interface Op {
+	method: string;
+	path: string;
+	id: string;
+	op: Any;
+	params: Any[];
+}
+const ops: Op[] = [];
+for (const [path, item] of Object.entries<Any>(doc.paths)) {
+	for (const method of METHODS) {
+		const op = item[method];
+		if (!op) continue;
+		const params = [...(item.parameters ?? []), ...(op.parameters ?? [])].map((p: Any) => deref(p)!);
+		ops.push({ method, path, op, params, id: `${method}-${path.replace(/[{}]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}` });
+	}
+}
+const tags: string[] = doc.tags.map((t: Any) => t.name);
+const tagLabel: Record<string, string> = { Users: 'Usuários', Clients: 'Aplicações', Realm: 'Domínio de identidade' };
+const scopes: Record<string, string> = doc.components.securitySchemes.serviceAccount.flows.clientCredentials.scopes;
+
+function schemaText(s: Any | undefined, depth = 0): string {
+	s = deref(s);
+	if (!s) return '';
+	if (s.allOf) return s.allOf.map((x: Any) => schemaText(x, depth)).join('\n');
+	if (s.type === 'array') return `array of ${schemaText(s.items, depth).trim() || 'items'}`;
+	if (s.properties) {
+		const pad = '  '.repeat(depth);
+		const req: string[] = s.required ?? [];
+		return Object.entries<Any>(s.properties)
+			.map(([k, v]) => {
+				const d = deref(v)!;
+				const type = d.properties ? 'object' : d.type === 'array' ? 'array' : Array.isArray(d.type) ? d.type.join(' | ') : d.type ?? 'object';
+				const extra = [d.format, d.maxLength && `max ${d.maxLength}`, d.default !== undefined && `default ${JSON.stringify(d.default)}`].filter(Boolean).join(', ');
+				const line = `${pad}${k}${req.includes(k) ? ' (required)' : ''}: ${type}${extra ? ` (${extra})` : ''}${d.description ? ` — ${d.description}` : ''}`;
+				return d.properties && depth < 2 ? `${line}\n${schemaText(d, depth + 1)}` : line;
+			})
+			.join('\n');
+	}
+	return s.type ?? '';
+}
+---
+
+<h2 id="permissoes">Permissões (escopos)</h2>
+<table tabindex="0">
+	<thead><tr><th>Escopo</th><th>Permite</th></tr></thead>
+	<tbody>{Object.entries(scopes).map(([k, v]) => <tr><td><code>{k}</code></td><td>{v}</td></tr>)}</tbody>
+</table>
+
+<h2 id="operacoes">Operações</h2>
+<table tabindex="0">
+	<thead><tr><th>Método</th><th>Caminho</th><th>Resumo</th></tr></thead>
+	<tbody>
+		{ops.map((o) => (
+			<tr>
+				<td><code>{o.method.toUpperCase()}</code></td>
+				<td><a href={`#${o.id}`}><code>{o.path}</code></a></td>
+				<td>{o.op.summary}</td>
+			</tr>
+		))}
+	</tbody>
+</table>
+
+{
+	tags.map((tag) => (
+		<>
+			<h2 id={`tag-${tag.toLowerCase()}`}>{tagLabel[tag] ?? tag}</h2>
+			{ops
+				.filter((o) => o.op.tags?.includes(tag))
+				.map((o) => {
+					const body = o.op.requestBody?.content?.['application/json']?.schema;
+					return (
+						<section class="idt-op">
+							<h3 id={o.id}>
+								<code>{o.method.toUpperCase()} {o.path}</code>
+							</h3>
+							<p><strong>{o.op.summary}.</strong> {o.op.description}</p>
+							{o.params.length > 0 && (
+								<table tabindex="0">
+									<thead><tr><th>Parâmetro</th><th>Em</th><th></th><th>Descrição</th></tr></thead>
+									<tbody>
+										{o.params.map((p) => (
+											<tr>
+												<td><code>{p.name}</code></td>
+												<td>{({ header: 'cabeçalho', query: 'query', path: 'caminho' } as Record<string, string>)[p.in] ?? p.in}</td>
+												<td>{p.required ? <span class="idt-badge req">obrigatório</span> : <span class="idt-badge opt">opcional</span>}</td>
+												<td>{p.description ?? ''} {p.schema?.default !== undefined && <span>Padrão: <code>{JSON.stringify(p.schema.default)}</code>.</span>} {p.schema?.maximum !== undefined && <span>Máximo: <code>{p.schema.maximum}</code>.</span>}</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+							)}
+							{body && (
+								<>
+									<p>Corpo (<code>application/json</code>):</p>
+									<pre tabindex="0"><code>{schemaText(body)}</code></pre>
+								</>
+							)}
+							<p>Respostas:</p>
+							<ul>
+								{Object.entries<Any>(o.op.responses).map(([code, r]) => {
+									const res = deref(r)!;
+									const schema = res.content?.['application/json']?.schema;
+									return (
+										<li>
+											<code>{code}</code> {res.description}
+											{schema && code.startsWith('2') && <pre tabindex="0"><code>{schemaText(schema)}</code></pre>}
+										</li>
+									);
+								})}
+							</ul>
+						</section>
+					);
+				})}
+		</>
+	))
+}

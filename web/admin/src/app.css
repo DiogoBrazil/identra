@@ -236,7 +236,7 @@ code, pre, kbd, .font-mono {
 @media (min-width: 1024px) {
   .admin-shell {
     display: grid;
-    grid-template-columns: 16.75rem minmax(0, 1fr);
+    grid-template-columns: 17.75rem minmax(0, 1fr);
     align-items: start;
   }
 

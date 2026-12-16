@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"crypto/ecdsa"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,12 +9,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	zitadel "github.com/zitadel/oidc/v3/pkg/oidc"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
 
 // TestPostgreSQL19IntrospectionOnlyForOwnerOrAudience checks that a confidential client can learn
@@ -21,9 +25,15 @@ import (
 // of the realm is told the token is inactive.
 func TestPostgreSQL19IntrospectionOnlyForOwnerOrAudience(t *testing.T) {
 	f := newLifecycleFixture(t, cliententity.DefaultSettings(), realmentity.DefaultSettings(), "introspect")
+	custodian := credentialTestAdmin(t, f.ctx, f.pool, true)
 	lr := f.realms["introspect"]
 
-	confidential := func(clientID string) inbound.CreateClientResult {
+	type confidentialClient struct {
+		res  inbound.CreateClientResult
+		priv *ecdsa.PrivateKey
+		kid  string
+	}
+	confidential := func(clientID string) confidentialClient {
 		t.Helper()
 		res, err := f.clientSvc.Create(f.ctx, lr.realm.ID, "administrator", nil, inbound.CreateClientParams{
 			ClientID: clientID, Name: clientID, ClientType: cliententity.TypeConfidential,
@@ -32,7 +42,20 @@ func TestPostgreSQL19IntrospectionOnlyForOwnerOrAudience(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res
+		priv, err := fakes.GenerateTestP256Key()
+		if err != nil {
+			t.Fatal(err)
+		}
+		kid := clientID + "-k1"
+		if _, err := f.clientSvc.RegisterPublicKey(f.ctx, lr.realm.ID, "administrator", &custodian, inbound.RegisterClientKeyParams{
+			ClientRefID: res.Client.ID,
+			Purpose:     cliententity.KeyPurposeClientAuth,
+			KID:         kid,
+			PublicJWK:   fakes.PublicJWKBytes(&priv.PublicKey, kid),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return confidentialClient{res: res, priv: priv, kid: kid}
 	}
 	api := confidential("orders-api")
 	stranger := confidential("unrelated-app")
@@ -44,22 +67,41 @@ func TestPostgreSQL19IntrospectionOnlyForOwnerOrAudience(t *testing.T) {
 	sessionID, _ := f.newSession(lr, 20*time.Minute, 10*time.Minute)
 	tokens := f.issueTokens(lr, sessionID, "openid")
 
-	introspect := func(caller inbound.CreateClientResult) zitadel.IntrospectionResponse {
+	issuer := "https://sso.example.test/realms/" + lr.realm.Slug
+	introspect := func(caller confidentialClient) zitadel.IntrospectionResponse {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "https://sso.example.test/realms/"+lr.realm.Slug+"/introspect",
-			strings.NewReader(url.Values{"token": {tokens.AccessToken}}.Encode())).WithContext(f.ctx)
+		assertion, err := fakes.SignClientAssertion(caller.priv, caller.kid, caller.res.Client.ClientID, issuer, uuid.NewV7().String(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, issuer+"/introspect",
+			strings.NewReader(url.Values{
+				"token":                 {tokens.AccessToken},
+				"client_assertion_type": {httpsec.ClientAssertionTypeJWTBearer},
+				"client_assertion":      {assertion},
+			}.Encode())).WithContext(f.ctx)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.SetBasicAuth(caller.Client.ClientID, caller.PlainSecret)
 		rec := httptest.NewRecorder()
 		f.handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("introspection by %s: HTTP %d %s", caller.Client.ClientID, rec.Code, rec.Body.String())
+			t.Fatalf("introspection by %s: HTTP %d %s", caller.res.Client.ClientID, rec.Code, rec.Body.String())
 		}
 		var resp zitadel.IntrospectionResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
 		return resp
+	}
+
+	// Legacy HTTP Basic on /introspect must be rejected.
+	basicReq := httptest.NewRequest(http.MethodPost, issuer+"/introspect",
+		strings.NewReader(url.Values{"token": {tokens.AccessToken}}.Encode())).WithContext(f.ctx)
+	basicReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	basicReq.SetBasicAuth("orders-api", "legacy-secret")
+	basicRec := httptest.NewRecorder()
+	f.handler.ServeHTTP(basicRec, basicReq)
+	if basicRec.Code != http.StatusUnauthorized || !strings.Contains(basicRec.Body.String(), "invalid_client") {
+		t.Fatalf("expected 401 invalid_client for Basic auth on /introspect, got %d %s", basicRec.Code, basicRec.Body.String())
 	}
 
 	if got := introspect(api); !got.Active || got.ClientID != lr.client.ClientID {

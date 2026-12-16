@@ -1,0 +1,117 @@
+---
+title: Início rápido
+description: "Do console à primeira chamada autenticada: domínio, atributos, aplicação, SPA e API de exemplo."
+---
+import { Steps, Aside } from '@astrojs/starlight/components';
+import Shot from '../../../components/Shot.astro';
+
+Ao final você terá um usuário entrando em uma SPA, que chama uma API protegida com um token DPoP.
+Todos os passos foram executados em um Identra local com os valores mostrados aqui (domínio
+`acme`, aplicação `acme-web`, API `acme-api`). Troque-os pelos seus.
+
+**Você vai precisar de:** acesso ao console do Identra como administrador, Node.js 22+ e Go 1.24+
+para os exemplos, e uma cópia da pasta [`examples/`](https://github.com/DiogoBrazil/identra/tree/main/examples)
+do repositório.
+
+<Steps>
+
+1. **Entre no console.** Abra `https://<seu-identra>/admin/` e entre com sua conta de
+   administrador.
+
+   <Shot name="console-login" alt="Tela de login do painel administrativo do Identra, com campos de e-mail e senha." />
+
+2. **Crie o domínio de identidade.** Em **Domínios de identidade → Novo domínio**, informe o
+   **Identificador (slug)** e o **Nome de exibição**. O slug forma o endereço do emissor e não pode
+   ser alterado depois: com `acme`, o emissor é `https://<seu-identra>/realms/acme`.
+
+   <Shot name="realm-create" alt="Diálogo Criar novo domínio de identidade com identificador acme, nome Acme Corp, política de MFA e tamanho mínimo da senha." />
+
+3. **Publique os atributos do usuário.** Em **Atributos do usuário**, o rascunho inicial já traz
+   **E-mail** (identificador de login) e **Nome completo**. Clique em **Revisar e publicar** e em
+   **Publicar versão v1**. Sem uma versão publicada não é possível cadastrar usuários.
+
+   <Shot name="schema-draft" alt="Tela de atributos do usuário com rascunho pendente contendo E-mail e Nome completo." />
+   <Shot name="schema-publish" alt="Diálogo de revisão mostrando dois atributos adicionados e o botão Publicar versão v1." />
+
+4. **Ajuste a autenticação do domínio.** Em **Domínios de identidade → Editar**:
+   - **Permitir autocadastro de novos usuários** liga o link "Criar conta" na página de login. O
+     cadastro não pede senha: o usuário a define pelo link de confirmação enviado por e-mail, então
+     o envio de e-mail do Identra precisa estar configurado.
+   - Em **Declarações padrão do token**, escolha **Personalizado** e associe `name` ao atributo
+     **Nome completo** e `email` ao atributo **E-mail**.
+
+   <Shot name="realm-edit-auth" alt="Seção Autenticação com política de MFA, tamanho mínimo da senha, autocadastro ativado e opção de autoexclusão da conta." />
+   <Shot name="realm-edit-claims" alt="Mapeamento personalizado das declarações padrão: name ligado a Nome completo." />
+
+5. **Cadastre a aplicação do frontend.** Em **Aplicações → Nova aplicação**:
+   - **Identificador da aplicação (client_id):** `acme-web`
+   - **Tipo de aplicação:** Pública (SPA ou aplicativo móvel)
+   - **URIs de redirecionamento:** `https://localhost:5173/callback`
+   - **Escopos permitidos:** `openid profile email offline_access`
+
+   <Shot name="client-create-public" alt="Diálogo Cadastrar aplicação preenchido com acme-web, tipo pública, URI https://localhost:5173/callback e escopos." />
+
+   <Aside type="caution" title="HTTPS também em localhost">
+   O console aceita cadastrar `http://localhost`, mas o Identra recusa o redirecionamento para
+   URIs HTTP no login ("This client's redirect_uri is http and is not allowed"). Use HTTPS desde o
+   desenvolvimento; o exemplo de SPA já sobe com um certificado local.
+   </Aside>
+
+6. **Complete a configuração da aplicação.** Em **Editar aplicação** (ícone de lápis):
+   - **Redirecionamento após sair (logout):** `https://localhost:5173/`
+   - **Origens permitidas (CORS):** `https://localhost:5173`
+   - **Audiências adicionais:** `acme-api`, o identificador da sua API
+   - **Escopos permitidos:** acrescente `orders:read`, o escopo que a API de exemplo exige
+
+   <Shot name="client-edit-urls" alt="Seção URLs: redirecionamento após login e após logout, origens CORS e back-channel logout." />
+   <Shot name="client-edit-scopes" alt="Seção Escopos e audiência com escopos permitidos, escopos padrão e audiência acme-api." />
+
+7. **Revise os tokens.** Na mesma tela, **Tokens** define a validade do token de acesso (60 a 900
+   s), do ID token e do token de atualização, se ele é emitido e o **Formato do token de acesso**.
+   Mantenha **JWT**: é o formato que a API de exemplo valida localmente.
+
+   <Shot name="client-edit-tokens" alt="Seção Tokens: token de acesso 300 s, ID token 300 s, token de atualização 604800 s, formato JWT selecionado." />
+
+8. **Copie os endpoints.** O ícone **Integração OpenID Connect** mostra o emissor e os endpoints
+   da aplicação. Para configurar uma biblioteca ou os exemplos, basta o **Emissor (Issuer)**.
+
+   <Shot name="client-integration-endpoints" alt="Lista de endpoints OpenID Connect do domínio acme: emissor, descoberta, autorização, token, userinfo, logout, revogação, introspecção e JWKS." />
+
+9. **Rode a SPA de exemplo.**
+
+   ```sh
+   cd examples/spa-typescript
+   cp .env.example .env    # ajuste VITE_IDENTRA_ISSUER para o seu emissor
+   npm install
+   npm run dev             # https://localhost:5173
+   ```
+
+10. **Rode a API de exemplo.** Em outro terminal:
+
+    ```sh
+    cd examples/go-resource-server
+    cp .env.example .env    # mesmo emissor; API_AUDIENCE=acme-api
+    go run .                # http://localhost:8090
+    ```
+
+11. **Teste.** Abra `https://localhost:5173`, clique em **Entrar** e depois em **Criar conta**.
+    Confirme o e-mail, defina a senha, entre e autorize o acesso. De volta à SPA, clique em
+    **Chamar a API**: a resposta traz o `user_id` e as declarações que a API validou.
+
+    <Shot name="auth-consent" alt="Página Autorizar acesso do domínio Acme Corp, listando os escopos pedidos pela aplicação Acme Web." />
+    <Shot name="spa-signed-in" alt="SPA de exemplo após o login, mostrando os dados de /userinfo e as declarações do ID token." />
+
+</Steps>
+
+## O que aconteceu
+
+1. A SPA criou uma chave DPoP no navegador e enviou o usuário ao Identra com PKCE e o thumbprint
+   dessa chave (`dpop_jkt`).
+2. O Identra mostrou login, cadastro e consentimento, e devolveu um `code` para a SPA.
+3. A SPA trocou o `code` por tokens. O primeiro `POST /token` respondeu `use_dpop_nonce`, e a
+   SPA repetiu a troca com o nonce recebido.
+4. A API conferiu o token (assinatura, emissor, audiência `acme-api`) e a prova DPoP, sem chamar
+   o Identra a cada requisição.
+
+Continue em [Frontend](/docs/integracao/frontend/) para entender cada parte do código, ou em
+[Proteger uma API](/docs/integracao/backend/servidor-de-recursos/).

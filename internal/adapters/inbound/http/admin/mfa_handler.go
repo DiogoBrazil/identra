@@ -98,8 +98,9 @@ func writeMFAError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, adminentity.ErrMFANotPending):
 		httpapi.WriteProblem(w, r, http.StatusConflict, "mfa_not_pending", "No matching TOTP enrollment or active factor")
 	case errors.Is(err, adminentity.ErrRateLimited):
-		w.Header().Set("Retry-After", "300")
-		httpapi.WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many attempts; try again later")
+		httpapi.WriteRateLimited(w, r, adminentity.RetryAfterFrom(err), "Too many attempts; try again later")
+	case errors.Is(err, adminentity.ErrRateLimitUnavailable):
+		httpapi.WriteRateLimitUnavailable(w, r)
 	default:
 		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "MFA operation failed")
 	}

@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	authweb "github.com/DiogoBrazil/identra/web/auth"
@@ -19,6 +21,11 @@ func (h *Handler) handleForgotPasswordPage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyPublicRead,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if !h.recoveryAvailable(rl) {
 		data := h.basePageData(rl, msg, msg.ForgotUnavailableTitle, false, "")
 		data.PasswordResetUnavailable = true
@@ -61,9 +68,14 @@ func (h *Handler) handleForgotPasswordSubmit(w http.ResponseWriter, r *http.Requ
 
 	err := h.recovery.RequestPasswordReset(r.Context(), rl, identifier, h.clientIP(r), authReqID)
 	if errors.Is(err, authentity.ErrRateLimited) {
+		httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
 		data.Error = msg.RateLimited
 		data.PrefillIdentifier = identifier
 		h.render(w, r, http.StatusTooManyRequests, "forgot_password.html", data)
+		return
+	}
+	if errors.Is(err, authentity.ErrRateLimitUnavailable) {
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.FormUnavailable)
 		return
 	}
 	if err != nil {
@@ -81,6 +93,11 @@ func (h *Handler) handleResetPasswordPage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthRecoveryComplete,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if !h.recoveryAvailable(rl) {
 		h.renderError(w, r, rl, msg, http.StatusNotFound, msg.ResetInvalid)
 		return
@@ -108,6 +125,11 @@ func (h *Handler) handleResetPasswordSubmit(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthRecoveryComplete,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if !h.verifyFormCSRF(r, nil) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
@@ -140,7 +162,7 @@ func (h *Handler) handleResetPasswordSubmit(w http.ResponseWriter, r *http.Reque
 
 	// Every session ended with the reset, including one this browser may hold.
 	h.clearRealmSessionCookies(w, rl.Slug)
-	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
+	csrfToken := h.issueFreshCSRFCookie(w, rl.Slug)
 	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
 	data.Success = msg.ResetDone
 	h.render(w, r, http.StatusOK, "login.html", data)

@@ -26,6 +26,7 @@ import (
 
 	inboundhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http"
 	authhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http/auth"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	idoidc "github.com/DiogoBrazil/identra/internal/adapters/inbound/oidc"
 	outcrypto "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
@@ -48,7 +49,6 @@ type ssoHarness struct {
 	realms       map[string]realmentity.Realm
 	keys         map[uuid.UUID]*idoidc.ECDSASigningKey
 	clients      map[uuid.UUID]map[string]cliententity.Client
-	clientSecs   map[uuid.UUID]map[uuid.UUID]string
 	schemas      map[uuid.UUID][]identityentity.SchemaVersion
 	users        map[uuid.UUID]map[uuid.UUID]identityentity.User
 	uniques      map[uuid.UUID]map[uuid.UUID][]identityentity.UniqueAttributeEntry
@@ -63,6 +63,7 @@ type ssoHarness struct {
 type ssoTokenMeta struct {
 	clientRefID uuid.UUID
 	scopes      []string
+	dpopJKT     string
 }
 
 type ssoAuthReq struct {
@@ -89,6 +90,7 @@ type ssoAuthReq struct {
 	authenticated bool
 	consented     bool
 	createdAt     time.Time
+	dpopJKT       string
 }
 
 func (a *ssoAuthReq) GetID() string                          { return a.id }
@@ -106,13 +108,13 @@ func (a *ssoAuthReq) GetScopes() []string                    { return a.scopes }
 func (a *ssoAuthReq) GetState() string                       { return a.state }
 func (a *ssoAuthReq) GetSubject() string                     { return a.userID.String() }
 func (a *ssoAuthReq) Done() bool                             { return a.authenticated && a.consented }
+func (a *ssoAuthReq) DPoPJKT() string                        { return a.dpopJKT }
 
 func newSSOHarness() *ssoHarness {
 	return &ssoHarness{
 		realms:       make(map[string]realmentity.Realm),
 		keys:         make(map[uuid.UUID]*idoidc.ECDSASigningKey),
 		clients:      make(map[uuid.UUID]map[string]cliententity.Client),
-		clientSecs:   make(map[uuid.UUID]map[uuid.UUID]string),
 		schemas:      make(map[uuid.UUID][]identityentity.SchemaVersion),
 		users:        make(map[uuid.UUID]map[uuid.UUID]identityentity.User),
 		uniques:      make(map[uuid.UUID]map[uuid.UUID][]identityentity.UniqueAttributeEntry),
@@ -265,7 +267,7 @@ func (h *ssoHarness) GetPasswordCredential(_ context.Context, realmID, userID uu
 	}
 	return pw, nil
 }
-func (h *ssoHarness) UpdatePasswordCredential(context.Context, uuid.UUID, uuid.UUID, string) error {
+func (h *ssoHarness) UpdatePasswordCredential(context.Context, uuid.UUID, uuid.UUID, string, string) error {
 	return nil
 }
 func (h *ssoHarness) CreateSession(_ context.Context, realmID uuid.UUID, s authentity.Session, verifiedHash, rehash string) error {
@@ -308,19 +310,18 @@ func (h *ssoHarness) ChangePassword(context.Context, uuid.UUID, uuid.UUID, uuid.
 func (h *ssoHarness) RevokeAllUserSessions(context.Context, uuid.UUID, uuid.UUID) ([]authentity.LogoutTarget, error) {
 	return nil, nil
 }
+func (h *ssoHarness) DeleteUserAccount(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) ([]authentity.LogoutTarget, error) {
+	return nil, nil
+}
 
 // ClientRepository
-func (h *ssoHarness) Create(_ context.Context, c cliententity.Client, secretHash string) (cliententity.Client, error) {
+func (h *ssoHarness) Create(_ context.Context, c cliententity.Client) (cliententity.Client, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.clients[c.RealmID] == nil {
 		h.clients[c.RealmID] = make(map[string]cliententity.Client)
-		h.clientSecs[c.RealmID] = make(map[uuid.UUID]string)
 	}
 	h.clients[c.RealmID][c.ClientID] = c
-	if secretHash != "" {
-		h.clientSecs[c.RealmID][c.ID] = secretHash
-	}
 	return c, nil
 }
 func (h *ssoHarness) GetByID(_ context.Context, realmID, id uuid.UUID) (cliententity.Client, error) {
@@ -354,18 +355,6 @@ func (h *ssoHarness) Disable(context.Context, uuid.UUID, uuid.UUID, int) (client
 func (h *ssoHarness) Delete(context.Context, uuid.UUID, uuid.UUID, int) error {
 	return nil
 }
-func (h *ssoHarness) RotateSecret(context.Context, uuid.UUID, uuid.UUID, string, string, *time.Time) error {
-	return nil
-}
-func (h *ssoHarness) ListActiveSecretHashes(_ context.Context, realmID uuid.UUID, clientID string) ([]string, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	c, ok := h.clients[realmID][clientID]
-	if !ok {
-		return nil, nil
-	}
-	return []string{h.clientSecs[realmID][c.ID]}, nil
-}
 
 // OIDC RealmRepository + AuthFlowStore
 func (h *ssoHarness) Health(context.Context) error { return nil }
@@ -376,23 +365,6 @@ func (h *ssoHarness) GetClient(ctx context.Context, realmID uuid.UUID, clientID 
 	}
 	rc, _ := oidcentity.RealmFromContext(ctx)
 	return postgres.NewClientAdapter(c, rc.Slug), nil
-}
-func (h *ssoHarness) VerifyClientSecret(ctx context.Context, realmID uuid.UUID, clientID, secret string) error {
-	hashes, _ := h.ListActiveSecretHashes(ctx, realmID, clientID)
-	if len(hashes) == 0 || hashes[0] != hashClientSecretHex(secret) {
-		return errors.New("invalid secret")
-	}
-	return nil
-}
-func hashClientSecretHex(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	const hextable = "0123456789abcdef"
-	out := make([]byte, 64)
-	for i, b := range sum {
-		out[i*2] = hextable[b>>4]
-		out[i*2+1] = hextable[b&0x0f]
-	}
-	return string(out)
 }
 func (h *ssoHarness) ActiveSigningKey(_ context.Context, realmID uuid.UUID) (op.SigningKey, error) {
 	h.mu.Lock()
@@ -408,7 +380,7 @@ func (h *ssoHarness) RealmKeySet(_ context.Context, realmID uuid.UUID) ([]op.Key
 func (h *ssoHarness) SignatureAlgorithms(context.Context, uuid.UUID) ([]jose.SignatureAlgorithm, error) {
 	return []jose.SignatureAlgorithm{jose.ES256}, nil
 }
-func (h *ssoHarness) CreateAuthRequest(_ context.Context, realmID uuid.UUID, req *zoidc.AuthRequest, _ string) (op.AuthRequest, error) {
+func (h *ssoHarness) CreateAuthRequest(ctx context.Context, realmID uuid.UUID, req *zoidc.AuthRequest, _ string) (op.AuthRequest, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	c := h.clients[realmID][req.ClientID]
@@ -437,6 +409,7 @@ func (h *ssoHarness) CreateAuthRequest(_ context.Context, realmID uuid.UUID, req
 		responseMode: req.ResponseMode,
 		challenge:    &zoidc.CodeChallenge{Challenge: req.CodeChallenge, Method: req.CodeChallengeMethod},
 		createdAt:    time.Now().UTC(),
+		dpopJKT:      func() string { j, _ := oidcentity.DPoPJKTFromContext(ctx); return j }(),
 	}
 	h.authReqs[realmID][ar.id] = ar
 	return ar, nil
@@ -469,13 +442,34 @@ func (h *ssoHarness) ConsumeAuthRequestByCode(_ context.Context, realmID uuid.UU
 	delete(h.codes[realmID], code)
 	return h.authReqs[realmID][reqID], nil
 }
+func (h *ssoHarness) LockPendingCode(_ context.Context, realmID uuid.UUID, code string) (op.AuthRequest, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	reqID, ok := h.codes[realmID][code]
+	if !ok {
+		return nil, errors.New("consumed or invalid code")
+	}
+	return h.authReqs[realmID][reqID], nil
+}
+func (h *ssoHarness) MarkCodeConsumed(_ context.Context, realmID uuid.UUID, code string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.codes[realmID][code]; !ok {
+		return errors.New("consumed or invalid code")
+	}
+	delete(h.codes[realmID], code)
+	return nil
+}
+func (h *ssoHarness) LockRefreshGrant(context.Context, uuid.UUID, string) (op.RefreshTokenRequest, error) {
+	return nil, op.ErrInvalidRefreshToken
+}
 func (h *ssoHarness) DeleteAuthRequest(_ context.Context, realmID uuid.UUID, id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.authReqs[realmID], id)
 	return nil
 }
-func (h *ssoHarness) CreateAccessToken(_ context.Context, realmID uuid.UUID, req op.TokenRequest) (string, time.Time, error) {
+func (h *ssoHarness) CreateAccessToken(ctx context.Context, realmID uuid.UUID, req op.TokenRequest) (string, time.Time, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ar := req.(*ssoAuthReq)
@@ -483,7 +477,8 @@ func (h *ssoHarness) CreateAccessToken(_ context.Context, realmID uuid.UUID, req
 	if h.accessTokens[realmID] == nil {
 		h.accessTokens[realmID] = make(map[string]ssoTokenMeta)
 	}
-	h.accessTokens[realmID][tokID] = ssoTokenMeta{clientRefID: ar.clientRefID, scopes: slices.Clone(req.GetScopes())}
+	jkt, _ := oidcentity.DPoPJKTFromContext(ctx)
+	h.accessTokens[realmID][tokID] = ssoTokenMeta{clientRefID: ar.clientRefID, scopes: slices.Clone(req.GetScopes()), dpopJKT: jkt}
 	return tokID, time.Now().UTC().Add(5 * time.Minute), nil
 }
 func (h *ssoHarness) RotateRefreshToken(context.Context, uuid.UUID, op.TokenRequest, string) (string, string, time.Time, error) {
@@ -522,6 +517,15 @@ func (h *ssoHarness) SetUserinfoFromToken(_ context.Context, realmID uuid.UUID, 
 	}
 	populateTestUserInfo(userinfo, h.claimSubjectLocked(realmID, u), cl, meta.scopes, cliententity.DestinationUserInfo)
 	return nil
+}
+func (h *ssoHarness) GetAccessTokenDPoPJKT(_ context.Context, realmID uuid.UUID, tokenID, _ string) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	meta, ok := h.accessTokens[realmID][tokenID]
+	if !ok || meta.dpopJKT == "" {
+		return "", errors.New("token not found or unbound")
+	}
+	return meta.dpopJKT, nil
 }
 func (h *ssoHarness) SetUserinfoFromRequest(_ context.Context, realmID uuid.UUID, userinfo *zoidc.UserInfo, subject, clientID string, scopes []string) error {
 	h.mu.Lock()
@@ -637,7 +641,7 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 	auditSvc := auditusecase.NewService(&fakes.AuditRepository{})
 
 	idSvc := identityusecase.NewService(h, hasher, outcrypto.NewHKDFIndexHasher(masterKey), tx, auditSvc, nil, nil)
-	clientSvc := clientusecase.NewService(h, tx, auditSvc, nil)
+	clientSvc := clientusecase.NewService(h, nil, nil, tx, auditSvc, nil)
 	authSvc := authusecase.NewService(authusecase.ServiceDeps{
 		Repo:     h,
 		Identity: idSvc,
@@ -697,6 +701,13 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create app1: %v", err)
 	}
+	secStore := fakes.NewMemorySecurityStore()
+	app1Priv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatalf("GenerateTestP256Key: %v", err)
+	}
+	const app1KID = "app1-k1"
+	secStore.RegisterKey(realmA.ID, "app-1", app1Res.Client.ID, cliententity.KeyPurposeClientAuth, app1KID, &app1Priv.PublicKey)
 	_, err = clientSvc.Create(ctx, realmA.ID, "administrator", nil, inbound.CreateClientParams{
 		ClientID:     "app-2",
 		Name:         "App Two",
@@ -747,6 +758,10 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 		PublicBaseURL: srv.URL,
 		Lookup:        h,
 		Repository:    h,
+		Tx:            tx,
+		ClientKeys:    secStore,
+		Replay:        secStore,
+		DPoPNonces:    secStore,
 	})
 	if err != nil {
 		t.Fatalf("NewMultiRealmHandler: %v", err)
@@ -779,6 +794,10 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 	verifier1 := "verifier-app-1-with-sufficient-entropy-1234567890"
 	chalSum1 := sha256.Sum256([]byte(verifier1))
 	chal1 := base64.RawURLEncoding.EncodeToString(chalSum1[:])
+	dpop1Priv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatalf("GenerateTestP256Key dpop1: %v", err)
+	}
 
 	authURL1 := srv.URL + "/realms/realm-a/authorize?" + url.Values{
 		"client_id":             {"app-1"},
@@ -789,6 +808,7 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 		"nonce":                 {"nc-app1"},
 		"code_challenge":        {chal1},
 		"code_challenge_method": {"S256"},
+		"dpop_jkt":              {fakes.DPoPJKT(&dpop1Priv.PublicKey)},
 	}.Encode()
 
 	respLogin, err := browser.Get(authURL1)
@@ -838,26 +858,55 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 		t.Fatalf("unexpected callback URL for app1: %s", cb1.String())
 	}
 
-	// Exchange code1 for tokens
-	tokenReq1, _ := http.NewRequest(http.MethodPost, srv.URL+"/realms/realm-a/token", strings.NewReader(url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code1},
-		"redirect_uri":  {"https://app1.example.com/cb"},
-		"code_verifier": {verifier1},
-	}.Encode()))
-	tokenReq1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	tokenReq1.SetBasicAuth("app-1", app1Res.PlainSecret)
-	tokResp1, err := srv.Client().Do(tokenReq1)
-	if err != nil || tokResp1.StatusCode != http.StatusOK {
-		t.Fatalf("token exchange app1 failed: status=%v err=%v", tokResp1.StatusCode, err)
+	// Exchange code1 for tokens via private_key_jwt + DPoP (with use_dpop_nonce retry)
+	tokenURLA := srv.URL + "/realms/realm-a/token"
+	sendApp1Token := func(nonce string) *http.Response {
+		app1Assertion, err := fakes.SignClientAssertion(app1Priv, app1KID, "app-1", srv.URL+"/realms/realm-a", uuid.NewV7().String(), time.Now())
+		if err != nil {
+			t.Fatalf("SignClientAssertion: %v", err)
+		}
+		proof, err := fakes.SignDPoPProof(dpop1Priv, http.MethodPost, tokenURLA, nonce, "", uuid.NewV7().String(), time.Now())
+		if err != nil {
+			t.Fatalf("SignDPoPProof: %v", err)
+		}
+		req, _ := http.NewRequest(http.MethodPost, tokenURLA, strings.NewReader(url.Values{
+			"grant_type":            {"authorization_code"},
+			"code":                  {code1},
+			"redirect_uri":          {"https://app1.example.com/cb"},
+			"code_verifier":         {verifier1},
+			"client_assertion_type": {httpsec.ClientAssertionTypeJWTBearer},
+			"client_assertion":      {app1Assertion},
+		}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("DPoP", proof)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("token do: %v", err)
+		}
+		return resp
+	}
+	tokResp1 := sendApp1Token("")
+	if tokResp1.StatusCode == http.StatusBadRequest && tokResp1.Header.Get("DPoP-Nonce") != "" {
+		n := tokResp1.Header.Get("DPoP-Nonce")
+		tokResp1.Body.Close()
+		tokResp1 = sendApp1Token(n)
+	}
+	if tokResp1.StatusCode != http.StatusOK {
+		t.Fatalf("token exchange app1 failed: status=%v", tokResp1.StatusCode)
 	}
 	var tok1 zoidc.AccessTokenResponse
 	_ = json.NewDecoder(tokResp1.Body).Decode(&tok1)
 	tokResp1.Body.Close()
 
-	// Call /userinfo and verify explicit claims + absence of unmapped internal_note
-	uiReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/realms/realm-a/userinfo", nil)
-	uiReq.Header.Set("Authorization", "Bearer "+tok1.AccessToken)
+	// Call /userinfo with DPoP and verify explicit claims + absence of unmapped internal_note
+	userinfoURLA := srv.URL + "/realms/realm-a/userinfo"
+	uiProof, err := fakes.SignDPoPProof(dpop1Priv, http.MethodGet, userinfoURLA, "", httpsec.ComputeATH(tok1.AccessToken), uuid.NewV7().String(), time.Now())
+	if err != nil {
+		t.Fatalf("SignDPoPProof userinfo: %v", err)
+	}
+	uiReq, _ := http.NewRequest(http.MethodGet, userinfoURLA, nil)
+	uiReq.Header.Set("Authorization", "DPoP "+tok1.AccessToken)
+	uiReq.Header.Set("DPoP", uiProof)
 	uiResp, err := srv.Client().Do(uiReq)
 	if err != nil || uiResp.StatusCode != http.StatusOK {
 		t.Fatalf("userinfo failed: status=%v err=%v", uiResp.StatusCode, err)
@@ -877,6 +926,11 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 	verifier2 := "verifier-app-2-with-sufficient-entropy-1234567890"
 	chalSum2 := sha256.Sum256([]byte(verifier2))
 	chal2 := base64.RawURLEncoding.EncodeToString(chalSum2[:])
+	dpop2Priv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatalf("GenerateTestP256Key dpop2: %v", err)
+	}
+	dpop2JKT := fakes.DPoPJKT(&dpop2Priv.PublicKey)
 
 	authURL2 := srv.URL + "/realms/realm-a/authorize?" + url.Values{
 		"client_id":             {"app-2"},
@@ -887,6 +941,7 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 		"nonce":                 {"nc-app2"},
 		"code_challenge":        {chal2},
 		"code_challenge_method": {"S256"},
+		"dpop_jkt":              {dpop2JKT},
 	}.Encode()
 
 	respSSO, err := browser.Get(authURL2)
@@ -903,15 +958,34 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 		t.Fatalf("unexpected callback URL for app2 SSO: %s", cb2.String())
 	}
 
-	tokResp2, err := srv.Client().PostForm(srv.URL+"/realms/realm-a/token", url.Values{
-		"grant_type":    {"authorization_code"},
-		"client_id":     {"app-2"},
-		"code":          {code2},
-		"redirect_uri":  {"https://app2.example.com/cb"},
-		"code_verifier": {verifier2},
-	})
-	if err != nil || tokResp2.StatusCode != http.StatusOK {
-		t.Fatalf("token exchange app2 failed: err=%v", err)
+	sendApp2Token := func(nonce string) *http.Response {
+		proof, err := fakes.SignDPoPProof(dpop2Priv, http.MethodPost, tokenURLA, nonce, "", uuid.NewV7().String(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequest(http.MethodPost, tokenURLA, strings.NewReader(url.Values{
+			"grant_type":    {"authorization_code"},
+			"client_id":     {"app-2"},
+			"code":          {code2},
+			"redirect_uri":  {"https://app2.example.com/cb"},
+			"code_verifier": {verifier2},
+		}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("DPoP", proof)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	tokResp2 := sendApp2Token("")
+	if tokResp2.StatusCode == http.StatusBadRequest && tokResp2.Header.Get("DPoP-Nonce") != "" {
+		n := tokResp2.Header.Get("DPoP-Nonce")
+		tokResp2.Body.Close()
+		tokResp2 = sendApp2Token(n)
+	}
+	if tokResp2.StatusCode != http.StatusOK {
+		t.Fatalf("token exchange app2 failed: status=%v", tokResp2.StatusCode)
 	}
 	var tok2 zoidc.AccessTokenResponse
 	_ = json.NewDecoder(tokResp2.Body).Decode(&tok2)
@@ -942,6 +1016,7 @@ func TestMultiClientSSOAndCrossRealmIsolation(t *testing.T) {
 		"nonce":                 {"nc-appb"},
 		"code_challenge":        {chal2},
 		"code_challenge_method": {"S256"},
+		"dpop_jkt":              {dpop2JKT},
 	}.Encode()
 
 	respB, err := browser.Get(authURLB)

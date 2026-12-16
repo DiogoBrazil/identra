@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 	"uuid"
 
@@ -410,6 +411,11 @@ func (cs *CompiledSchema) validateSpecializedValue(attr AttributeDefinition, val
 // NormalizeUniqueValue returns the normalized index value for a unique attribute,
 // applying HMAC-SHA256 when the attribute is marked sensitive.
 func NormalizeUniqueValue(masterKey []byte, realmID uuid.UUID, attr AttributeDefinition, raw any) (string, error) {
+	return IndexValue(realmID, attr, raw, func(r, id uuid.UUID, n string) (string, error) { return DeriveSensitiveIndexValue(masterKey, r, id, n) })
+}
+
+// IndexValue shares canonicalization across login, profile writes and offline key rotation.
+func IndexValue(realmID uuid.UUID, attr AttributeDefinition, raw any, derive func(uuid.UUID, uuid.UUID, string) (string, error)) (string, error) {
 	strVal, ok := raw.(string)
 	if !ok {
 		return "", fmt.Errorf("%w: unique attribute %q must be a string", ErrInvalidUserAttributes, attr.Name)
@@ -433,10 +439,21 @@ func NormalizeUniqueValue(masterKey []byte, realmID uuid.UUID, attr AttributeDef
 		return "", fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
 	}
 	if attr.Sensitive {
-		return DeriveSensitiveIndexValue(masterKey, realmID, attr.ID, normalized)
+		if derive == nil {
+			return "", fmt.Errorf("sensitive index hasher is required")
+		}
+		return derive(realmID, attr.ID, normalized)
 	}
 	return normalized, nil
 }
+
+// BlockingAttributesError contains schema names only, never stored values or user IDs.
+type BlockingAttributesError struct{ Names []string }
+
+func (e *BlockingAttributesError) Error() string {
+	return "clear stored attributes before removal: " + strings.Join(e.Names, ", ")
+}
+func (e *BlockingAttributesError) Unwrap() error { return ErrIncompatibleSchemaChange }
 
 // ValidateSchemaTransition checks compatibility between prev and next schema definitions,
 // rejecting destructive type changes on existing attributes and summarizing impact.
@@ -508,4 +525,28 @@ func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (A
 		return a, nil
 	}
 	return AttributeDefinition{}, fmt.Errorf("%w: attribute %q does not exist in the published schema", ErrInvalidClaimSource, attrName)
+}
+
+// CheckRemovedAttributes runs against the locked profiles during publication.
+func CheckRemovedAttributes(prev, next SchemaDefinition, users []User) error {
+	retained := make(map[string]bool, len(next.Attributes))
+	for _, a := range next.Attributes {
+		retained[a.Name] = true
+	}
+	var names []string
+	for _, a := range prev.Attributes {
+		if retained[a.Name] {
+			continue
+		}
+		for _, u := range users {
+			if _, ok := u.Attributes[a.Name]; ok {
+				names = append(names, a.Name)
+				break
+			}
+		}
+	}
+	if len(names) > 0 {
+		return &BlockingAttributesError{Names: names}
+	}
+	return nil
 }

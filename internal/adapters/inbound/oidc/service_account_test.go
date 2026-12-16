@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
+	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
@@ -26,21 +29,47 @@ const (
 	saBaseURL = "https://sso.example.com"
 	saIssuerA = saBaseURL + "/realms/realm-a"
 	saIssuerB = saBaseURL + "/realms/realm-b"
-	saSecret  = "service-account-secret"
 )
 
 type serviceAccountHarness struct {
-	handler  *MultiRealmHandler
-	repo     *fakes.MemoryPoCRepository
-	realmA   uuid.UUID
-	realmB   uuid.UUID
-	keyA     *fakes.ECDSASigningKey
-	verifier *ServiceAccountVerifier
+	handler   *MultiRealmHandler
+	repo      *fakes.MemoryPoCRepository
+	secStore  *fakes.MemorySecurityStore
+	svcPriv   *ecdsa.PrivateKey
+	webPriv   *ecdsa.PrivateKey
+	realmBKey *ecdsa.PrivateKey
+	dpopPriv  *ecdsa.PrivateKey
+	realmA    uuid.UUID
+	realmB    uuid.UUID
+	keyA      *fakes.ECDSASigningKey
+	verifier  *ServiceAccountVerifier
 }
 
 func newServiceAccountHarness(t *testing.T) *serviceAccountHarness {
 	t.Helper()
-	h := &serviceAccountHarness{repo: fakes.NewMemoryPoCRepository(), realmA: uuid.NewV7(), realmB: uuid.NewV7()}
+	h := &serviceAccountHarness{
+		repo:     fakes.NewMemoryPoCRepository(),
+		secStore: fakes.NewMemorySecurityStore(),
+		realmA:   uuid.NewV7(),
+		realmB:   uuid.NewV7(),
+	}
+	var err error
+	h.svcPriv, err = fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.webPriv, err = fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.realmBKey, err = fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.dpopPriv, err = fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatal(err)
+	}
 	h.keyA = generateTestES256Key(t, "kid-a")
 	h.repo.RegisterRealmKey(h.realmA, h.keyA)
 	h.repo.RegisterRealmKey(h.realmB, generateTestES256Key(t, "kid-b"))
@@ -50,16 +79,20 @@ func newServiceAccountHarness(t *testing.T) *serviceAccountHarness {
 		{ID: "spa", Type: op.ApplicationTypeUserAgent, Auth: zoidc.AuthMethodNone, Redirects: []string{"https://app.example.com/cb"}},
 	} {
 		if c.Auth == "" {
-			c.Type, c.Auth, c.SecretHash = op.ApplicationTypeWeb, zoidc.AuthMethodBasic, fakes.HashClientSecret(saSecret)
+			c.Type, c.Auth = op.ApplicationTypeWeb, zoidc.AuthMethodPrivateKeyJWT
 		}
 		c.AllowedScopes = []string{"openid"}
 		h.repo.RegisterClient(h.realmA, c)
 	}
+	h.secStore.RegisterKey(h.realmA, "svc", uuid.NewV7(), cliententity.KeyPurposeClientAuth, "svc-k1", &h.svcPriv.PublicKey)
+	h.secStore.RegisterKey(h.realmA, "web-app", uuid.NewV7(), cliententity.KeyPurposeClientAuth, "web-k1", &h.webPriv.PublicKey)
+
 	h.repo.RegisterClient(h.realmB, &fakes.MemoryClient{
-		ID: "svc", Type: op.ApplicationTypeWeb, Auth: zoidc.AuthMethodBasic, SecretHash: fakes.HashClientSecret(saSecret),
+		ID: "svc", Type: op.ApplicationTypeWeb, Auth: zoidc.AuthMethodPrivateKeyJWT,
 		Permissions: []string{"identra:users:read"},
 	})
-	var err error
+	h.secStore.RegisterKey(h.realmB, "svc", uuid.NewV7(), cliententity.KeyPurposeClientAuth, "svc-b-k1", &h.realmBKey.PublicKey)
+
 	h.handler, err = NewMultiRealmHandler(ProviderConfig{
 		PublicBaseURL: saBaseURL,
 		Lookup: memoryRealmLookup{
@@ -67,6 +100,10 @@ func newServiceAccountHarness(t *testing.T) *serviceAccountHarness {
 			"realm-b": {ID: h.realmB, Slug: "realm-b"},
 		},
 		Repository: h.repo,
+		Tx:         &fakes.TxManager{},
+		ClientKeys: h.secStore,
+		Replay:     h.secStore,
+		DPoPNonces: h.secStore,
 	})
 	if err != nil {
 		t.Fatalf("NewMultiRealmHandler: %v", err)
@@ -75,20 +112,56 @@ func newServiceAccountHarness(t *testing.T) *serviceAccountHarness {
 	return h
 }
 
-func (h *serviceAccountHarness) token(t *testing.T, realm string, form url.Values, user, pass string) *httptest.ResponseRecorder {
+func (h *serviceAccountHarness) tokenWithAssertion(t *testing.T, realm string, form url.Values, priv *ecdsa.PrivateKey, kid, clientID, issuer string) *httptest.ResponseRecorder {
 	t.Helper()
-	if form == nil {
-		form = url.Values{}
+	tokenURL := saBaseURL + "/realms/" + realm + "/token"
+	send := func(nonce string) *httptest.ResponseRecorder {
+		f := url.Values{}
+		for k, v := range form {
+			f[k] = slices.Clone(v)
+		}
+		f.Set("grant_type", string(zoidc.GrantTypeClientCredentials))
+		if priv != nil {
+			assertion, err := fakes.SignClientAssertion(priv, kid, clientID, issuer, uuid.NewV7().String(), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Set("client_assertion_type", httpsec.ClientAssertionTypeJWTBearer)
+			f.Set("client_assertion", assertion)
+		}
+		req := httptest.NewRequest(http.MethodPost, tokenURL, strings.NewReader(f.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if h.dpopPriv != nil {
+			proof, err := fakes.SignDPoPProof(h.dpopPriv, http.MethodPost, tokenURL, nonce, "", uuid.NewV7().String(), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("DPoP", proof)
+		}
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		return rec
 	}
-	form.Set("grant_type", string(zoidc.GrantTypeClientCredentials))
-	req := httptest.NewRequest(http.MethodPost, saBaseURL+"/realms/"+realm+"/token", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if user != "" {
-		req.SetBasicAuth(user, pass)
+	rec := send("")
+	if rec.Code == http.StatusBadRequest && rec.Header().Get("DPoP-Nonce") != "" {
+		rec = send(rec.Header().Get("DPoP-Nonce"))
 	}
-	rec := httptest.NewRecorder()
-	h.handler.ServeHTTP(rec, req)
 	return rec
+}
+
+func (h *serviceAccountHarness) token(t *testing.T, realm string, form url.Values, clientID string) *httptest.ResponseRecorder {
+	t.Helper()
+	switch clientID {
+	case "svc":
+		if realm == "realm-b" {
+			return h.tokenWithAssertion(t, realm, form, h.realmBKey, "svc-b-k1", "svc", saIssuerB)
+		}
+		return h.tokenWithAssertion(t, realm, form, h.svcPriv, "svc-k1", "svc", saIssuerA)
+	case "web-app":
+		return h.tokenWithAssertion(t, realm, form, h.webPriv, "web-k1", "web-app", saIssuerA)
+	default:
+		return h.tokenWithAssertion(t, realm, form, nil, "", clientID, "")
+	}
 }
 
 func realmCtx(id uuid.UUID, slug string) context.Context {
@@ -109,8 +182,8 @@ func decodeTokenResponse(t *testing.T, rec *httptest.ResponseRecorder) zoidc.Acc
 
 func TestClientCredentialsIssuesManagementToken(t *testing.T) {
 	h := newServiceAccountHarness(t)
-	resp := decodeTokenResponse(t, h.token(t, "realm-a", nil, "svc", saSecret))
-	if resp.RefreshToken != "" || resp.IDToken != "" || !strings.EqualFold(resp.TokenType, "bearer") || resp.ExpiresIn == 0 {
+	resp := decodeTokenResponse(t, h.token(t, "realm-a", nil, "svc"))
+	if resp.RefreshToken != "" || resp.IDToken != "" || resp.TokenType != "DPoP" || resp.ExpiresIn == 0 {
 		t.Fatalf("unexpected token response: %+v", resp)
 	}
 
@@ -150,13 +223,13 @@ func TestClientCredentialsIssuesManagementToken(t *testing.T) {
 
 func TestClientCredentialsScopeSelection(t *testing.T) {
 	h := newServiceAccountHarness(t)
-	resp := decodeTokenResponse(t, h.token(t, "realm-a", url.Values{"scope": {"identra:users:read"}}, "svc", saSecret))
+	resp := decodeTokenResponse(t, h.token(t, "realm-a", url.Values{"scope": {"identra:users:read"}}, "svc"))
 	tok, err := h.verifier.Verify(realmCtx(h.realmA, "realm-a"), resp.AccessToken)
 	if err != nil || !slices.Equal(tok.Scopes, []string{"identra:users:read"}) {
 		t.Fatalf("requested subset: scopes=%v err=%v", tok.Scopes, err)
 	}
 
-	rec := h.token(t, "realm-a", url.Values{"scope": {"identra:clients:write"}}, "svc", saSecret)
+	rec := h.token(t, "realm-a", url.Values{"scope": {"identra:clients:write"}}, "svc")
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_scope") {
 		t.Fatalf("ungranted scope: %d %s", rec.Code, rec.Body.String())
 	}
@@ -164,27 +237,85 @@ func TestClientCredentialsScopeSelection(t *testing.T) {
 
 func TestClientCredentialsRejections(t *testing.T) {
 	h := newServiceAccountHarness(t)
-	cases := []struct {
-		name       string
-		form       url.Values
-		user, pass string
-		wantError  string
-	}{
-		{"wrong secret", nil, "svc", "nope", "invalid_client"},
-		{"unknown client", nil, "ghost", saSecret, "invalid_client"},
-		{"no basic auth", url.Values{"client_id": {"svc"}, "client_secret": {saSecret}}, "", "", "invalid_client"},
-		{"secret also in body", url.Values{"client_secret": {saSecret}}, "svc", saSecret, "invalid_client"},
-		{"public client", nil, "spa", "", "invalid_client"},
-		{"client without service account", nil, "web-app", saSecret, "unauthorized_client"},
+	unregisteredPriv, err := fakes.GenerateTestP256Key()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := h.token(t, "realm-a", tc.form, tc.user, tc.pass)
-			if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), tc.wantError) {
-				t.Fatalf("got %d %s, want %s", rec.Code, rec.Body.String(), tc.wantError)
-			}
-		})
-	}
+
+	t.Run("unregistered key", func(t *testing.T) {
+		rec := h.tokenWithAssertion(t, "realm-a", nil, unregisteredPriv, "svc-k1", "svc", saIssuerA)
+		if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "invalid_client") {
+			t.Fatalf("got %d %s, want invalid_client", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("unknown client", func(t *testing.T) {
+		rec := h.tokenWithAssertion(t, "realm-a", nil, h.svcPriv, "svc-k1", "ghost", saIssuerA)
+		if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "invalid_client") {
+			t.Fatalf("got %d %s, want invalid_client", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("basic auth rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, saIssuerA+"/token", strings.NewReader("grant_type=client_credentials"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth("svc", "legacy-secret")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "invalid_client") {
+			t.Fatalf("got %d %s, want invalid_client", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("client_secret in body rejected", func(t *testing.T) {
+		rec := h.tokenWithAssertion(t, "realm-a", url.Values{"client_secret": {"legacy"}}, h.svcPriv, "svc-k1", "svc", saIssuerA)
+		if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "invalid_client") {
+			t.Fatalf("got %d %s, want invalid_client", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("public client rejected", func(t *testing.T) {
+		rec := h.tokenWithAssertion(t, "realm-a", url.Values{"client_id": {"spa"}}, nil, "", "spa", saIssuerA)
+		if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "invalid_client") {
+			t.Fatalf("got %d %s, want invalid_client", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("client without service account", func(t *testing.T) {
+		rec := h.token(t, "realm-a", nil, "web-app")
+		if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "unauthorized_client") {
+			t.Fatalf("got %d %s, want unauthorized_client", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("cross-endpoint jti replay rejected", func(t *testing.T) {
+		jti := uuid.NewV7().String()
+		assertion, err := fakes.SignClientAssertion(h.svcPriv, "svc-k1", "svc", saIssuerA, jti, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		form1 := url.Values{
+			"grant_type":            {"client_credentials"},
+			"client_assertion_type": {httpsec.ClientAssertionTypeJWTBearer},
+			"client_assertion":      {assertion},
+		}
+		req1 := httptest.NewRequest(http.MethodPost, saIssuerA+"/token", strings.NewReader(form1.Encode()))
+		req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec1 := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusBadRequest {
+			// Still consumed client_assertion jti before rejecting missing DPoP proof!
+			t.Fatalf("first token attempt unexpected code: %d %s", rec1.Code, rec1.Body.String())
+		}
+
+		// Reusing the same assertion jti on /introspect must fail authentication.
+		form2 := url.Values{
+			"token":                 {"dummy-token"},
+			"client_assertion_type": {httpsec.ClientAssertionTypeJWTBearer},
+			"client_assertion":      {assertion},
+		}
+		req2 := httptest.NewRequest(http.MethodPost, saIssuerA+"/introspect", strings.NewReader(form2.Encode()))
+		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec2 := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusUnauthorized || !strings.Contains(rec2.Body.String(), "invalid_client") {
+			t.Fatalf("cross-endpoint replay got %d %s, want 401 invalid_client", rec2.Code, rec2.Body.String())
+		}
+	})
 }
 
 // signTestJWT signs claims with key, with the given JWS typ.
@@ -211,9 +342,11 @@ func TestServiceAccountVerifierRejections(t *testing.T) {
 			"iss": saIssuerA, "sub": "svc", "client_id": "svc", "aud": []string{saIssuerA + "/api/v1"},
 			"exp": now.Add(time.Minute).Unix(), "iat": now.Unix(), "nbf": now.Unix(), "jti": uuid.NewV7().String(),
 			"scope": "identra:users:read",
+			"cnf":   map[string]string{"jkt": fakes.DPoPJKT(&h.dpopPriv.PublicKey)},
 		}
 	}
 	with := func(k string, v any) map[string]any { c := valid(); c[k] = v; return c }
+	without := func(k string) map[string]any { c := valid(); delete(c, k); return c }
 	otherKey := generateTestES256Key(t, "kid-a") // same kid, different key: forged signature
 
 	if _, err := h.verifier.Verify(ctx, signTestJWT(t, h.keyA, accessTokenJWTType, valid())); err != nil {
@@ -225,6 +358,7 @@ func TestServiceAccountVerifierRejections(t *testing.T) {
 		"other issuer":                       signTestJWT(t, h.keyA, accessTokenJWTType, with("iss", saIssuerB)),
 		"expired":                            signTestJWT(t, h.keyA, accessTokenJWTType, with("exp", now.Add(-time.Minute).Unix())),
 		"not yet valid":                      signTestJWT(t, h.keyA, accessTokenJWTType, with("nbf", now.Add(time.Hour).Unix())),
+		"missing cnf.jkt":                    signTestJWT(t, h.keyA, accessTokenJWTType, without("cnf")),
 		"ID token type":                      signTestJWT(t, h.keyA, "JWT", valid()),
 		"forged signature":                   signTestJWT(t, otherKey, accessTokenJWTType, valid()),
 		"malformed":                          "not.a.jwt",
@@ -245,10 +379,15 @@ func TestManagementPathsReachManagementHandler(t *testing.T) {
 	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid"))
 	var gotPath string
 	var gotRealm oidcentity.RealmContext
+	secStore := fakes.NewMemorySecurityStore()
 	handler, err := NewMultiRealmHandler(ProviderConfig{
 		PublicBaseURL: saBaseURL,
 		Lookup:        memoryRealmLookup{"realm-a": {ID: realmID, Slug: "realm-a"}},
 		Repository:    repo,
+		Tx:            &fakes.TxManager{},
+		ClientKeys:    secStore,
+		Replay:        secStore,
+		DPoPNonces:    secStore,
 		Management: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotPath = r.URL.Path
 			gotRealm, _ = oidcentity.RealmFromContext(r.Context())

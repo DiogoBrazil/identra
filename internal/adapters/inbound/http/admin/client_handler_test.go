@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
@@ -50,7 +51,7 @@ func TestAdminClientEndpointsSecretRotationAndCrossRealm(t *testing.T) {
 		return rec
 	}
 
-	// 1. Create confidential client -> returns one-time secret
+	// 1. Create confidential client without generating a shared secret.
 	recCreate := doReq(http.MethodPost, "/api/v1/admin/realms/"+realmA.ID.String()+"/clients",
 		`{"client_id":"portal-web","name":"Portal Web","client_type":"confidential","redirect_uris":["https://portal.example.com/cb"]}`,
 		cookie, loginRes.RawCSRFToken, "")
@@ -59,8 +60,8 @@ func TestAdminClientEndpointsSecretRotationAndCrossRealm(t *testing.T) {
 	}
 	var createResp inbound.CreateClientResult
 	_ = json.Unmarshal(recCreate.Body.Bytes(), &createResp)
-	if createResp.PlainSecret == "" {
-		t.Fatal("expected one-time client_secret on creation")
+	if strings.Contains(recCreate.Body.String(), "client_secret") {
+		t.Fatal("confidential client creation must not return client_secret")
 	}
 
 	// 2. Reject reserved claim mapping
@@ -78,13 +79,12 @@ func TestAdminClientEndpointsSecretRotationAndCrossRealm(t *testing.T) {
 		t.Fatalf("expected 412 on stale If-Match, got %d", recStale.Code)
 	}
 
-	// 4. Rotate secret returns new secret
+	// 4. Legacy secret rotation is removed.
 	recRot := doReq(http.MethodPost, "/api/v1/admin/realms/"+realmA.ID.String()+"/clients/"+createResp.Client.ID.String()+"/secrets/rotate",
 		`{"grace_period_seconds":60}`, cookie, loginRes.RawCSRFToken, "")
-	if recRot.Code != http.StatusOK {
-		t.Fatalf("expected 200 rotating secret, got %d: %s", recRot.Code, recRot.Body.String())
+	if recRot.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed secret rotation, got %d", recRot.Code)
 	}
-
 	// 5. Cross-realm 403 for realm_admin
 	adminUC.AddRealmAdmin("ra-cl@example.com", "realm-admin-strong-password-1", realmA.ID)
 	raLogin, _ := adminUC.Authenticate(ctx, "ra-cl@example.com", "realm-admin-strong-password-1", "", "")
@@ -110,6 +110,26 @@ func TestAdminClientEndpointsSecretRotationAndCrossRealm(t *testing.T) {
 	recEnable := doReq(http.MethodPatch, clientPath, `{"status":"active"}`, cookie, loginRes.RawCSRFToken, `"2"`)
 	if recEnable.Code != http.StatusOK {
 		t.Fatalf("expected 200 reactivating client, got %d: %s", recEnable.Code, recEnable.Body.String())
+	}
+
+	// 8. Client public key endpoints (register, list, revoke)
+	recAddKey := doReq(http.MethodPost, "/api/v1/admin/realms/"+realmA.ID.String()+"/clients/"+createResp.Client.ID.String()+"/keys",
+		`{"purpose":"client_auth","kid":"k1","public_jwk":{"kty":"EC","crv":"P-256","x":"1","y":"2"}}`,
+		cookie, loginRes.RawCSRFToken, "")
+	if recAddKey.Code != http.StatusCreated {
+		t.Fatalf("expected 201 registering client key, got %d: %s", recAddKey.Code, recAddKey.Body.String())
+	}
+	var regKey cliententity.ClientPublicKey
+	_ = json.Unmarshal(recAddKey.Body.Bytes(), &regKey)
+	recListKeys := doReq(http.MethodGet, "/api/v1/admin/realms/"+realmA.ID.String()+"/clients/"+createResp.Client.ID.String()+"/keys",
+		"", cookie, "", "")
+	if recListKeys.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing client keys, got %d", recListKeys.Code)
+	}
+	recRevokeKey := doReq(http.MethodPost, "/api/v1/admin/realms/"+realmA.ID.String()+"/clients/"+createResp.Client.ID.String()+"/keys/"+regKey.ID.String()+"/revoke",
+		"", cookie, loginRes.RawCSRFToken, "")
+	if recRevokeKey.Code != http.StatusOK {
+		t.Fatalf("expected 200 revoking client key, got %d", recRevokeKey.Code)
 	}
 
 	// 7. Cross-realm DELETE -> 403; stale If-Match DELETE -> 412; valid DELETE -> 204 & GET -> 404

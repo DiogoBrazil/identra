@@ -294,7 +294,8 @@ func TestMFATOTPAntiReplayRecoveryCodesAndPasswordReset(t *testing.T) {
 	tokRepo := newMemActionTokenRepo()
 	memRepo := authSvc.repo.(*memAuthRepo)
 	tokRepo.onReset = func(realmID, userID uuid.UUID, newHash string) {
-		_ = memRepo.UpdatePasswordCredential(ctx, realmID, userID, newHash)
+		old, _ := memRepo.GetPasswordCredential(ctx, realmID, userID)
+		_ = memRepo.UpdatePasswordCredential(ctx, realmID, userID, old, newHash)
 		_, _ = memRepo.RevokeAllUserSessions(ctx, realmID, userID)
 	}
 	notifier := &captureNotifier{}
@@ -350,7 +351,10 @@ func TestMFAVerificationAttemptsAreRateLimitedPerUser(t *testing.T) {
 	authSvc, _, _, _, rl := setupAuthTestService(t, true)
 	cipher, _ := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	totpProvider := cryptoadapter.NewOTPProvider()
-	limiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{MaxAttempts: 5, Window: 5 * time.Minute})
+	limiter, err := ratelimit.NewMemoryLimiter(ratelimit.MemoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	mfaSvc := NewMFAService(newMemMFARepo(), cipher, totpProvider, nil, nil, limiter, nil)
 	fixedNow := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
 	mfaSvc.now = func() time.Time { return fixedNow }
@@ -394,7 +398,12 @@ func (b *blockingNotifier) EnqueuePasswordReset(ctx context.Context, realmID uui
 func TestPasswordResetRequestAnswersBeforeTheAccountWorkIsDone(t *testing.T) {
 	ctx := context.Background()
 	authSvc, idSvc, _, _, rl := setupAuthTestService(t, false)
-	if _, err := idSvc.CreateUser(ctx, rl.ID, "admin", nil, map[string]any{"name": "Rita", "email": "rita@example.com"}, ""); err != nil {
+	rita, err := idSvc.CreateUser(ctx, rl.ID, "admin", nil, map[string]any{"name": "Rita", "email": "rita@example.com"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A reset is only delivered to a verified recovery address (V-2), so verify Rita's e-mail.
+	if _, err := idSvc.SetEmailVerified(ctx, rl.ID, "admin", nil, rita.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	rl.Settings.PasswordResetEnabled = true
@@ -419,5 +428,31 @@ func TestPasswordResetRequestAnswersBeforeTheAccountWorkIsDone(t *testing.T) {
 	recSvc.waitIdle()
 	if len(notifier.sent) != 1 || notifier.sent[0] != "rita@example.com" {
 		t.Fatalf("the reset e-mail must still be queued in the background, sent=%v", notifier.sent)
+	}
+}
+
+// TestPasswordResetNotDeliveredToUnverifiedAddress proves the V-2 defense-in-depth layer: a reset
+// link is never delivered to an unverified recovery address, so changing the recovery e-mail does
+// not let an attacker receive the link at an address they never proved they own.
+func TestPasswordResetNotDeliveredToUnverifiedAddress(t *testing.T) {
+	ctx := context.Background()
+	authSvc, idSvc, _, _, rl := setupAuthTestService(t, false)
+	if _, err := idSvc.CreateUser(ctx, rl.ID, "admin", nil, map[string]any{"name": "Mallory", "email": "victim@example.com"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	rl.Settings.PasswordResetEnabled = true
+	rl.Settings.RecoveryEmailAttribute = "email"
+	notifier := &captureNotifier{}
+	recSvc := NewRecoveryService(RecoveryDeps{
+		Tokens: newMemActionTokenRepo(), Identity: authSvc.identity, Hasher: authSvc.hasher,
+		Notifier: notifier, PublicBase: "https://id.example.test",
+	})
+
+	if err := recSvc.RequestPasswordReset(ctx, rl, "victim@example.com", "10.0.0.1", ""); err != nil {
+		t.Fatal(err)
+	}
+	recSvc.waitIdle()
+	if len(notifier.sent) != 0 {
+		t.Fatalf("no reset may be delivered to an unverified recovery address, sent=%v", notifier.sent)
 	}
 }

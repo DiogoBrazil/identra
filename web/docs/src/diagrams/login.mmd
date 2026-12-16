@@ -1,0 +1,17 @@
+sequenceDiagram
+  autonumber
+  actor U as Usuário
+  participant F as Frontend (navegador)
+  participant I as Identra
+  F->>F: gera state, nonce, PKCE e chave DPoP
+  F->>I: GET /authorize (code_challenge, dpop_jkt)
+  I->>U: página de login (ou cadastro, MFA)
+  U->>I: credenciais
+  I->>U: consentimento (se exigido)
+  I-->>F: redireciona para redirect_uri?code&state
+  F->>F: confere state
+  F->>I: POST /token (code, code_verifier) + prova DPoP
+  I-->>F: 400 use_dpop_nonce + DPoP-Nonce
+  F->>I: POST /token com nova prova incluindo o nonce
+  I-->>F: 200 access_token (DPoP), id_token, refresh_token
+  F->>F: verifica o ID token (assinatura, iss, aud, nonce)

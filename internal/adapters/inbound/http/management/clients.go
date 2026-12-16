@@ -2,7 +2,6 @@ package management
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 
@@ -22,12 +21,16 @@ func (h *Handler) registerClientRoutes() {
 	h.mux.Handle("POST /api/v1/clients", h.requirePermission(cliententity.PermissionClientsWrite, h.createClient))
 	h.mux.Handle("PATCH /api/v1/clients/{client_id}", h.requirePermission(cliententity.PermissionClientsWrite, h.updateClient))
 	h.mux.Handle("POST /api/v1/clients/{client_id}/disable", h.requirePermission(cliententity.PermissionClientsWrite, h.disableClient))
-	h.mux.Handle("POST /api/v1/clients/{client_id}/secrets/rotate", h.requirePermission(cliententity.PermissionClientsWrite, h.rotateClientSecret))
 	h.mux.Handle("DELETE /api/v1/clients/{client_id}", h.requirePermission(cliententity.PermissionClientsWrite, h.deleteClient))
 }
 
 func (h *Handler) listClients(w http.ResponseWriter, r *http.Request, p Principal) {
-	items, err := h.deps.Clients.List(r.Context(), p.RealmID, httpapi.IntQuery(r, "limit", 25), httpapi.IntQuery(r, "offset", 0))
+	limit, ok := httpapi.PageLimit(w, r)
+	if !ok {
+		return
+	}
+
+	items, err := h.deps.Clients.List(r.Context(), p.RealmID, limit, httpapi.IntQuery(r, "offset", 0))
 	if err != nil {
 		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to list clients")
 		return
@@ -144,30 +147,6 @@ func (h *Handler) disableClient(w http.ResponseWriter, r *http.Request, p Princi
 		return
 	}
 	httpapi.WriteJSON(w, http.StatusOK, disabled)
-}
-
-type rotateSecretRequest struct {
-	GracePeriodSeconds int `json:"grace_period_seconds"`
-}
-
-func (h *Handler) rotateClientSecret(w http.ResponseWriter, r *http.Request, p Principal) {
-	target, ok := h.modifiableClient(w, r, p, "rotate_client_secret")
-	if !ok {
-		return
-	}
-	var req rotateSecretRequest
-	if r.ContentLength != 0 {
-		if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
-			httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
-			return
-		}
-	}
-	secret, err := h.deps.Clients.RotateSecret(r.Context(), p.RealmID, auditentity.ActorClient, &p.ClientRefID, target.ID, time.Duration(req.GracePeriodSeconds)*time.Second)
-	if err != nil {
-		httpapi.WriteClientError(w, r, err)
-		return
-	}
-	httpapi.WriteJSON(w, http.StatusOK, map[string]string{"client_secret": secret})
 }
 
 func (h *Handler) deleteClient(w http.ResponseWriter, r *http.Request, p Principal) {

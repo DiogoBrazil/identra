@@ -23,6 +23,7 @@ var (
 	ErrBootstrapAlreadyDone = errors.New("global administrator already bootstrapped")
 	ErrInvalidCredentials   = errors.New("invalid credentials")
 	ErrRateLimited          = errors.New("too many administrator sign-in attempts")
+	ErrRateLimitUnavailable = errors.New("rate limiting service temporarily unavailable")
 	ErrMFACodeReused        = errors.New("administrator TOTP code already used")
 	ErrMFANotPending        = errors.New("no administrator TOTP enrollment is pending")
 	ErrMFARequired          = errors.New("MFA code required")
@@ -34,6 +35,23 @@ var (
 	ErrInvalidEmail         = errors.New("invalid administrator email")
 	ErrSessionNotFound      = errors.New("admin session not found")
 )
+
+// RateLimitError wraps ErrRateLimited with the exact wait duration until the next token refills.
+type RateLimitError struct {
+	RetryAfter time.Duration
+}
+
+func (e RateLimitError) Error() string { return ErrRateLimited.Error() }
+func (e RateLimitError) Unwrap() error { return ErrRateLimited }
+
+// RetryAfterFrom extracts the Retry-After duration from err if it wraps RateLimitError.
+func RetryAfterFrom(err error) time.Duration {
+	var rl RateLimitError
+	if errors.As(err, &rl) && rl.RetryAfter > 0 {
+		return rl.RetryAfter
+	}
+	return 0
+}
 
 // Administrator represents an instance or realm administrator, completely separate from realm users.
 type Administrator struct {

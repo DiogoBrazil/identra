@@ -58,6 +58,16 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}
       ADMIN_BASE_URL: ${ADMIN_BASE_URL:?ADMIN_BASE_URL is required}
       COOKIE_SECURE: "true"
+      # Reverse proxy addresses (CIDRs) whose X-Forwarded-Host/-Proto/-For are believed. Required:
+      # without it Identra rejects forwarded requests. With the proxy on the host and the port
+      # published on loopback, use the address the proxy connects from as seen inside the
+      # container (the bridge gateway). See docs/OPERATIONS.md, "Reverse proxy".
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:?TRUSTED_PROXIES is required (reverse proxy address as seen by Identra)}
+      # Optional TLS on the proxy-to-Identra hop (both or neither). Mount the files as secrets,
+      # e.g. /run/secrets/identra_tls_cert and /run/secrets/identra_tls_key, and make the proxy
+      # verify this certificate. Without TLS keep that hop on a private network.
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-}
       LOG_FORMAT: json
       DATABASE_URL_FILE: /run/secrets/identra_app_dsn
       MASTER_KEY_FILE: /run/secrets/identra_master_key
@@ -70,6 +80,8 @@ services:
     secrets:
       - identra_app_dsn
       - identra_master_key
+      # - identra_tls_cert
+      # - identra_tls_key
     networks:
       - internal
     read_only: true
@@ -114,3 +126,7 @@ secrets:
     file: ./secrets/identra_master_key.txt
   # identra_admin_password:
   #   file: ./secrets/identra_admin_password.txt
+  # identra_tls_cert:
+  #   file: ./secrets/identra_tls_cert.pem
+  # identra_tls_key:
+  #   file: ./secrets/identra_tls_key.pem

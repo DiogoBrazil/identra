@@ -3,7 +3,6 @@ package authhttp
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,18 +27,17 @@ func TestMFASSRFlowsAccountPortalThemeAndFriendlyFallbacks(t *testing.T) {
 	env.now = func() time.Time { return fixedNow }
 
 	// Custom theme + valid 1x1 PNG logo on rlOpt
-	png1x1 := base64.StdEncoding.EncodeToString(minimalValidPNG)
 	rlOpt.Theme = realmentity.Theme{
 		PrimaryColor:  "#0d5c63",
 		DefaultLocale: "pt-BR",
-		LogoMIME:      "image/png",
-		LogoBase64:    png1x1,
 	}
+	logos := newLogoReader(&rlOpt, minimalValidPNG)
 
 	h, err := NewHandler(Deps{
 		Auth:         env,
 		Identity:     env,
 		Realms:       mapRealmReader{rlOpt.Slug: rlOpt},
+		Logos:        logos,
 		MFA:          env,
 		MFACookieKey: []byte("0123456789abcdef0123456789abcdef"),
 		CookieSecure: true,
@@ -77,7 +75,7 @@ func TestMFASSRFlowsAccountPortalThemeAndFriendlyFallbacks(t *testing.T) {
 		t.Fatalf("expected custom CSS theme, got %d: %s", wTheme.Code, wTheme.Body.String())
 	}
 	wLogo := httptest.NewRecorder()
-	mux.ServeHTTP(wLogo, httptest.NewRequest(http.MethodGet, "/realms/acme/static/logo", nil))
+	mux.ServeHTTP(wLogo, httptest.NewRequest(http.MethodGet, "/realms/acme/static/logo?v="+rlOpt.Logo.SHA256, nil))
 	if wLogo.Code != http.StatusOK || wLogo.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("expected image/png logo, got %d (%q)", wLogo.Code, wLogo.Header().Get("Content-Type"))
 	}
@@ -129,9 +127,10 @@ func TestMFASSRFlowsAccountPortalThemeAndFriendlyFallbacks(t *testing.T) {
 		t.Fatalf("expected error alert on password confirmation mismatch, got %d", wPW.Code)
 	}
 
-	// Enroll TOTP from account portal
+	// Enroll TOTP from account portal (first enrollment now requires the account password: V-2)
 	reqEnroll := httptest.NewRequest(http.MethodPost, "/realms/acme/account/mfa/enroll", strings.NewReader(url.Values{
-		"_csrf": {reg.RawCSRFToken},
+		"_csrf":            {reg.RawCSRFToken},
+		"current_password": {"carol-strong-password-15"},
 	}.Encode()))
 	reqEnroll.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqEnroll.AddCookie(ssoCookie)

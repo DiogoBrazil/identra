@@ -1,0 +1,83 @@
+---
+title: Frontend (SPA)
+description: "Visão geral da integração de uma SPA ao Identra e configuração do projeto: variáveis, console e requisitos."
+---
+import { Aside, FileTree } from '@astrojs/starlight/components';
+import Snippet from '../../../../components/Snippet.astro';
+import Diagram from '../../../../components/Diagram.astro';
+
+Esta seção mostra como uma aplicação que roda no navegador faz o login do usuário no Identra e
+chama a sua API. Todo o código vem do exemplo executável
+[`examples/spa-typescript`](https://github.com/DiogoBrazil/identra/tree/main/examples/spa-typescript),
+validado contra um Identra local com login, cadastro, consentimento, renovação, chamada à API e
+logout. Ele não usa bibliotecas de runtime: cada passo do protocolo fica visível.
+
+<Diagram name="login" alt="Sequência: o frontend gera state, nonce, PKCE e chave DPoP; redireciona ao /authorize; o usuário entra e consente; o Identra devolve o code; o frontend troca o code no /token, recebe use_dpop_nonce, repete com o nonce e recebe os tokens; por fim verifica o ID token." />
+
+## O que o frontend precisa fazer
+
+1. Gerar `state`, `nonce`, o par PKCE e uma chave DPoP, e redirecionar ao `/authorize`
+   ([Login e cadastro](/docs/integracao/frontend/login/)).
+2. No callback, conferir o `state`, trocar o `code` por tokens com uma prova DPoP e responder ao
+   desafio de nonce, depois verificar o ID token
+   ([Tokens e sessão](/docs/integracao/frontend/tokens/)).
+3. Chamar APIs com `Authorization: DPoP` e uma prova nova a cada requisição, renovando o token
+   quando expira ([Chamando sua API](/docs/integracao/frontend/chamando-apis/)).
+4. Sair revogando o token de atualização e encerrando a sessão SSO
+   ([Logout](/docs/integracao/frontend/logout/)).
+
+<Aside type="note" title="E se eu usar uma biblioteca OIDC?">
+Funciona se a biblioteca suportar **DPoP com nonce no endpoint de token**, `dpop_jkt` no
+`/authorize`, PKCE S256 e ES256. Não validamos bibliotecas de terceiros com o Identra; confira esses
+requisitos antes de adotar uma.
+</Aside>
+
+## Configuração no console
+
+Cadastre a aplicação como **Pública (SPA ou aplicativo móvel)**. Os campos que importam para o
+frontend:
+
+| Campo no console | Valor de exemplo | Para quê |
+|---|---|---|
+| Identificador da aplicação (client_id) | `acme-web` | Identifica a SPA em todas as requisições |
+| URIs de redirecionamento | `https://app.example.com/callback` | Onde o Identra entrega o `code`. Comparação exata; HTTPS obrigatório, inclusive em `localhost` |
+| Redirecionamento após sair (logout) | `https://app.example.com/` | Para onde o usuário volta após o logout |
+| Origens permitidas (CORS) | `https://app.example.com` | Libera as chamadas do navegador a `/token`, `/userinfo` e `/revoke`. Origem HTTPS exata, sem caminho, barra final ou wildcard (HTTP só em loopback) |
+| Escopos permitidos | `openid profile email offline_access` | O que a SPA pode pedir. `offline_access` habilita o token de atualização. **Escopos padrão** é apenas uma sugestão contida nos escopos permitidos |
+| Audiências adicionais | `acme-api` | Faz o token de acesso valer para a sua API |
+| Exigir consentimento do usuário | ligado ou desligado | Mostra a tela "Autorizar acesso" no primeiro login |
+
+## Variáveis de ambiente
+
+Tudo o que a SPA precisa é público: não existe segredo em uma aplicação de navegador.
+
+<Snippet file="spa-typescript/.env.example" />
+
+<Snippet file="spa-typescript/src/config.ts" region="config" />
+
+## Estrutura do exemplo
+
+<FileTree>
+- examples/spa-typescript/
+  - .env.example
+  - index.html
+  - src/
+    - config.ts configuração pública
+    - api.ts chamadas à sua API
+    - main.ts telas e rotas (/ e /callback)
+    - oidc/
+      - pkce.ts
+      - dpop.ts chave não exportável e provas
+      - client.ts login, callback, tokens, renovação, logout
+      - encoding.ts
+  - test/oidc.test.ts testes offline
+  - e2e/login.spec.ts teste de ponta a ponta
+</FileTree>
+
+```sh
+cd examples/spa-typescript
+cp .env.example .env
+npm install
+npm run dev     # https://localhost:5173 (certificado local autoassinado)
+npm test        # testes offline
+```

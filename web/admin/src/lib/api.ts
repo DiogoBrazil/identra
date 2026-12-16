@@ -1,6 +1,8 @@
 import type {
   AuditEvent,
   Client,
+  ClientKeyPurpose,
+  ClientPublicKey,
   ClientSettings,
   LoginResponse,
   ProblemDetail,
@@ -19,6 +21,7 @@ import type {
 } from './types';
 
 const CSRF_STORAGE_KEY = 'identra_csrf_token';
+const CSRF_COOKIE_NAME = 'identra_admin_csrf';
 const BASE = '/api/v1/admin';
 const MUTATING_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
@@ -33,12 +36,33 @@ export class ApiError extends Error {
   }
 }
 
+function readCookie(name: string): string {
+  if (typeof document === 'undefined' || !document.cookie) {
+    return '';
+  }
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return '';
+}
+
 export function getStoredCSRFToken(): string {
-  return sessionStorage.getItem(CSRF_STORAGE_KEY) ?? '';
+  return readCookie(CSRF_COOKIE_NAME) || sessionStorage.getItem(CSRF_STORAGE_KEY) || '';
 }
 
 export function clearStoredCSRFToken(): void {
   sessionStorage.removeItem(CSRF_STORAGE_KEY);
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+/** Registers a callback invoked when any authenticated admin request returns HTTP 401. */
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
 }
 
 async function request<T>(
@@ -70,6 +94,7 @@ async function request<T>(
 
   if (res.status === 401 && path !== '/auth/login') {
     clearStoredCSRFToken();
+    unauthorizedHandler?.();
   }
 
   if (res.status === 204) {
@@ -111,8 +136,13 @@ export async function login(email: string, password: string, totp_code?: string)
 export async function logout(): Promise<void> {
   try {
     await request<void>('/auth/logout', { method: 'POST' });
-  } finally {
     clearStoredCSRFToken();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      clearStoredCSRFToken();
+      return;
+    }
+    throw err;
   }
 }
 
@@ -156,6 +186,24 @@ export async function listRealms(limit = 100, offset = 0): Promise<Realm[]> {
   return res.items ?? [];
 }
 
+/** Fetches all authorized realms across consecutive pages (API caps each request at 100). */
+export async function listAllRealms(): Promise<Realm[]> {
+  const pageSize = 100;
+  const all: Realm[] = [];
+  const seen = new Set<string>();
+  for (let offset = 0; offset < 100_000; offset += pageSize) {
+    const batch = await listRealms(pageSize, offset);
+    for (const r of batch) {
+      if (!seen.has(r.id)) {
+        seen.add(r.id);
+        all.push(r);
+      }
+    }
+    if (batch.length < pageSize) break;
+  }
+  return all;
+}
+
 export async function createRealm(input: {
   slug: string;
   display_name: string;
@@ -173,6 +221,7 @@ export async function updateRealm(
   expectedVersion: number,
   patch: {
     display_name?: string;
+    subtitle?: string;
     status?: 'active' | 'disabled';
     settings?: RealmSettings;
     theme?: RealmTheme;
@@ -183,6 +232,26 @@ export async function updateRealm(
     expectedVersion,
     body: JSON.stringify({ ...patch, version: expectedVersion })
   });
+}
+
+/** URL of the realm logo for the console preview; the digest busts the browser cache. */
+export function realmLogoURL(realmID: string, sha256: string): string {
+  return `${BASE}/realms/${realmID}/logo?v=${encodeURIComponent(sha256)}`;
+}
+
+/** Uploads (or replaces) the realm logo. The server detects the format from the content. */
+export async function uploadRealmLogo(realmID: string, expectedVersion: number, file: Blob): Promise<Realm> {
+  return request<Realm>(`/realms/${realmID}/logo`, {
+    method: 'PUT',
+    expectedVersion,
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file
+  });
+}
+
+/** Removes the realm logo; sign-in pages fall back to the default Identra mark. */
+export async function removeRealmLogo(realmID: string, expectedVersion: number): Promise<Realm> {
+  return request<Realm>(`/realms/${realmID}/logo`, { method: 'DELETE', expectedVersion });
 }
 
 export async function disableRealm(realmID: string, expectedVersion: number): Promise<Realm> {
@@ -208,6 +277,24 @@ export async function listClients(realmID: string, limit = 100, offset = 0): Pro
   return res.items ?? [];
 }
 
+/** Fetches all clients in a realm across consecutive pages (API caps each request at 100). */
+export async function listAllClients(realmID: string): Promise<Client[]> {
+  const pageSize = 100;
+  const all: Client[] = [];
+  const seen = new Set<string>();
+  for (let offset = 0; offset < 100_000; offset += pageSize) {
+    const batch = await listClients(realmID, pageSize, offset);
+    for (const c of batch) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        all.push(c);
+      }
+    }
+    if (batch.length < pageSize) break;
+  }
+  return all;
+}
+
 export async function createClient(
   realmID: string,
   input: {
@@ -224,8 +311,8 @@ export async function createClient(
     backchannel_logout_uri?: string;
     settings?: Partial<ClientSettings>;
   }
-): Promise<{ client: Client; client_secret?: string }> {
-  return request<{ client: Client; client_secret?: string }>(`/realms/${realmID}/clients`, {
+): Promise<{ client: Client }> {
+  return request<{ client: Client }>(`/realms/${realmID}/clients`, {
     method: 'POST',
     body: JSON.stringify(input)
   });
@@ -242,21 +329,6 @@ export async function updateClient(
     expectedVersion,
     body: JSON.stringify({ ...patch, version: expectedVersion })
   });
-}
-
-export async function rotateClientSecret(
-  realmID: string,
-  clientUUID: string,
-  gracePeriodSeconds: number
-): Promise<string> {
-  const res = await request<{ client_secret: string }>(
-    `/realms/${realmID}/clients/${clientUUID}/secrets/rotate`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ grace_period_seconds: gracePeriodSeconds })
-    }
-  );
-  return res.client_secret;
 }
 
 export async function disableClient(
@@ -286,6 +358,39 @@ export async function deleteClient(
   await request<void>(`/realms/${realmID}/clients/${clientUUID}`, {
     method: 'DELETE',
     expectedVersion
+  });
+}
+
+export async function listClientKeys(realmID: string, clientUUID: string): Promise<ClientPublicKey[]> {
+  const res = await request<{ items: ClientPublicKey[] }>(`/realms/${realmID}/clients/${clientUUID}/keys`);
+  return res.items ?? [];
+}
+
+export async function registerClientKey(
+  realmID: string,
+  clientUUID: string,
+  input: {
+    purpose: ClientKeyPurpose;
+    kid: string;
+    public_jwk: Record<string, unknown>;
+    description?: string;
+    not_before?: string;
+    expires_at?: string;
+  }
+): Promise<ClientPublicKey> {
+  return request<ClientPublicKey>(`/realms/${realmID}/clients/${clientUUID}/keys`, {
+    method: 'POST',
+    body: JSON.stringify(input)
+  });
+}
+
+export async function revokeClientKey(
+  realmID: string,
+  clientUUID: string,
+  keyID: string
+): Promise<ClientPublicKey> {
+  return request<ClientPublicKey>(`/realms/${realmID}/clients/${clientUUID}/keys/${keyID}/revoke`, {
+    method: 'POST'
   });
 }
 
@@ -427,3 +532,20 @@ export async function listUserSessions(realmID: string, userID: string): Promise
 export async function revokeUserSessions(realmID: string, userID: string): Promise<void> {
   await request<void>(`/realms/${realmID}/users/${userID}/sessions/revoke`, { method: 'POST' });
 }
+
+export interface CredentialDelegate {
+  administrator_id: string;
+  email: string;
+  granted: boolean;
+}
+
+export const credentialAuthority = (realmID: string) =>
+  request<{allowed: boolean}>(`/realms/${realmID}/credential-authority`);
+
+export const credentialDelegates = (realmID: string) =>
+  request<{items: CredentialDelegate[]}>(`/realms/${realmID}/credential-delegates`);
+
+export const setCredentialDelegation = (realmID: string, administratorID: string, granted: boolean) =>
+  request<void>(`/realms/${realmID}/credential-delegates/${administratorID}`, {
+    method: 'PUT', body: JSON.stringify({granted})
+  });

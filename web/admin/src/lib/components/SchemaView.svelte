@@ -48,6 +48,9 @@
   let loading = $state(false);
   let busy = $state(false);
   let errorMsg = $state('');
+  let publishError = $state('');
+  let publishConflict = $state(false);
+  let pendingDraft = $state<{ version: number; definitionJSON: string } | null>(null);
   let feedback = $state('');
   let lastImpact = $state<SchemaImpactReport | null>(null);
 
@@ -68,6 +71,9 @@
           .map((a) => toEditable(a, true, allocKey()))
       : starterAttributes(allocKey);
     currentPage = 1;
+    pendingDraft = null;
+    publishError = '';
+    publishConflict = false;
   }
 
   const errorsByKey = $derived(new Map(attrs.map((a) => [a.key, attributeErrors(a, attrs)])));
@@ -160,7 +166,7 @@
       if (err instanceof ApiError && err.status === 404) {
         loadFrom(null);
       } else {
-        errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar o esquema publicado.';
+        errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os atributos do usuário.';
       }
     } finally {
       loading = false;
@@ -213,18 +219,49 @@
     if (!isValid || !isDirty) return false;
     busy = true;
     errorMsg = '';
+    publishError = '';
+    publishConflict = false;
     feedback = '';
     lastImpact = null;
     try {
-      const draft = await createSchemaDraft(realmID, buildDefinition(attrs));
-      const res = await publishSchemaDraft(realmID, draft.version_number);
+      let latest: SchemaVersion | null = null;
+      try {
+        latest = await getPublishedSchema(realmID);
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+      }
+      const localVer = published?.version_number ?? 0;
+      const remoteVer = latest?.version_number ?? 0;
+      if (remoteVer !== localVer) {
+        pendingDraft = null;
+        publishConflict = true;
+        publishError = latest
+          ? `A versão publicada mudou no servidor (agora v${latest.version_number}) enquanto você editava. Recarregue os atributos atuais antes de publicar para evitar sobrescrever alterações concorrentes.`
+          : 'A versão publicada mudou no servidor enquanto você editava. Recarregue os atributos atuais antes de publicar.';
+        return false;
+      }
+
+      const def = buildDefinition(attrs);
+      const defJSON = JSON.stringify(def);
+      let draftVersion: number;
+      if (pendingDraft && pendingDraft.definitionJSON === defJSON) {
+        draftVersion = pendingDraft.version;
+      } else {
+        const draft = await createSchemaDraft(realmID, def);
+        draftVersion = draft.version_number;
+        pendingDraft = { version: draftVersion, definitionJSON: defJSON };
+      }
+
+      const res = await publishSchemaDraft(realmID, draftVersion);
       published = res.schema;
       lastImpact = res.impact;
       loadFrom(published);
-      feedback = `Esquema v${res.schema.version_number} publicado com sucesso.`;
+      feedback = `Atributos do usuário v${res.schema.version_number} publicados com sucesso.`;
       return true;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível publicar o esquema.';
+      const msg = err instanceof Error ? err.message : 'Não foi possível publicar os atributos do usuário.';
+      publishError = msg;
+      errorMsg = msg;
       return false;
     } finally {
       busy = false;
@@ -235,7 +272,7 @@
 <div class="space-y-5">
   <PageHeader
     headingId="schema-heading"
-    title="Esquema de usuários"
+    title="Atributos do usuário"
     description="Defina os atributos do perfil, identifique campos de login e simule em modais os formulários de cadastro, conta e contrato JSON."
   >
     {#snippet meta()}
@@ -253,7 +290,11 @@
       {#if !loading}
         <button
           type="button"
-          onclick={() => publishModal?.open()}
+          onclick={() => {
+            publishError = '';
+            publishConflict = false;
+            publishModal?.open();
+          }}
           disabled={busy || (!isDirty && Boolean(published))}
           class={`btn ${isDirty ? 'btn-primary' : 'btn-secondary'}`}
         >
@@ -295,7 +336,7 @@
   {#if !loading && !published}
     <Alert
       tone="warning"
-      title="Nenhum esquema publicado"
+      title="Nenhum conjunto de atributos publicado"
       message="Revise os atributos sugeridos abaixo e clique em 'Revisar e publicar' para liberar o cadastro de usuários e o autocadastro."
     />
   {/if}
@@ -315,7 +356,7 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">Carregando esquema de usuários…</div>
+    <div class="surface-card p-10 text-center text-sm text-[#656b75]">Carregando atributos do usuário…</div>
   {:else}
     <!-- Toolbar -->
     {#if attrs.length > 0}
@@ -327,7 +368,7 @@
             </span>
             <input
               type="search"
-              aria-label="Filtrar atributos do esquema"
+              aria-label="Filtrar atributos do usuário"
               placeholder="Buscar por rótulo, identificador ou tipo…"
               bind:value={attrSearch}
               oninput={() => { currentPage = 1; }}
@@ -359,7 +400,7 @@
         <EmptyState
           icon="braces"
           title="Nenhum atributo definido"
-          description="Adicione o primeiro atributo (ou comece por um modelo rápido) para estruturar os perfis deste realm."
+          description="Adicione o primeiro atributo (ou comece por um modelo rápido) para estruturar os perfis deste domínio de identidade."
         >
           {#snippet action()}
             <button
@@ -395,7 +436,7 @@
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div tabindex="0" role="region" aria-labelledby="schema-heading" class="table-wrapper">
         <table class="responsive-table">
-          <caption class="visually-hidden">Atributos do esquema de usuários do realm</caption>
+          <caption class="visually-hidden">Atributos do usuário do domínio de identidade</caption>
           <thead>
             <tr>
               <th scope="col">Ordem</th>
@@ -506,7 +547,7 @@
     <section aria-labelledby="schema-tools-heading" class="space-y-3 pt-1">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 id="schema-tools-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
-          Simulações e contrato do esquema
+          Simulações e contrato dos atributos
         </h2>
         {#if published?.published_at}
           <span class="text-xs text-[#656b75] tabular-nums">
@@ -522,7 +563,7 @@
               <span class="flex items-center justify-center size-8 rounded-lg bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
                 <Icon name="eye" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Preview de Cadastro</h3>
+              <h3 class="text-sm font-semibold text-[#141619]">Prévia de cadastro</h3>
             </div>
             <Badge tone="neutral" label={`${registerCount} campo(s)`} />
           </header>
@@ -544,7 +585,7 @@
               <span class="flex items-center justify-center size-8 rounded-lg bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
                 <Icon name="users" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Preview Minha Conta</h3>
+              <h3 class="text-sm font-semibold text-[#141619]">Prévia de Minha conta</h3>
             </div>
             <Badge tone="neutral" label={`${accountFields.length} campo(s)`} />
           </header>
@@ -608,7 +649,13 @@
   {isDirty}
   {isValid}
   {busy}
+  errorMsg={publishError}
+  conflict={publishConflict}
   onDiscard={() => loadFrom(published)}
+  onReload={async () => {
+    publishModal?.close();
+    await refresh();
+  }}
   onPublish={publishChanges}
 />
 

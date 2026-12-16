@@ -1,9 +1,12 @@
 package authhttp
 
 import (
+	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"uuid"
@@ -111,5 +114,95 @@ func TestRecoveryPagesAntiEnumerationContextAndRealmIsolation(t *testing.T) {
 	}
 	if _, err := env.AuthenticatePassword(t.Context(), rlA, "ana@example.com", "brand-new-password-15", "10.0.0.2", "ua"); err != nil {
 		t.Fatalf("login with new password: %v", err)
+	}
+}
+
+func TestResetPasswordRendersFreshLoginCSRF(t *testing.T) {
+	env := newTestEnv(true)
+	rl := env.realm
+	rl.Settings.PasswordResetEnabled = true
+	rl.Settings.RecoveryEmailAttribute = "email"
+
+	h, err := NewHandler(Deps{
+		Auth:         env,
+		Identity:     env,
+		Realms:       mapRealmReader{rl.Slug: rl},
+		Recovery:     env,
+		CookieSecure: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	env.seedUserSession(t, rl, map[string]any{"name": "Ana", "email": "ana@example.com"}, "ana-strong-password-15")
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Jar: jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	csrfRe := regexp.MustCompile(`name="_csrf"\s+value="([^"]+)"`)
+	extractCSRF := func(body string) string {
+		m := csrfRe.FindStringSubmatch(body)
+		if len(m) < 2 {
+			t.Fatalf("missing _csrf hidden input")
+		}
+		return m[1]
+	}
+
+	resp, err := client.Get(srv.URL + "/realms/acme/forgot-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	csrf1 := extractCSRF(string(b))
+
+	resp, err = client.PostForm(srv.URL+"/realms/acme/forgot-password", url.Values{
+		"_csrf":      {csrf1},
+		"identifier": {"ana@example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	link, _ := url.Parse(env.recoveryLinks[0])
+	token := link.Query().Get("token")
+
+	resp, err = client.PostForm(srv.URL+"/realms/acme/reset-password", url.Values{
+		"_csrf":            {csrf1},
+		"token":            {token},
+		"new_password":     {"brand-new-password-15"},
+		"confirm_password": {"brand-new-password-15"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset-password expected 200, got %d", resp.StatusCode)
+	}
+	csrfFresh := extractCSRF(string(resetBody))
+
+	// Submitting the rendered login form immediately must succeed (303), not fail with 403.
+	resp, err = client.PostForm(srv.URL+"/realms/acme/login", url.Values{
+		"_csrf":      {csrfFresh},
+		"identifier": {"ana@example.com"},
+		"password":   {"brand-new-password-15"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("immediate login after password reset expected 303, got %d", resp.StatusCode)
 	}
 }

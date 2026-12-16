@@ -45,15 +45,9 @@ func (r *AuthRepository) GetPasswordCredential(ctx context.Context, realmID, use
 	return secretData, err
 }
 
-func (r *AuthRepository) UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, newHash string) error {
+func (r *AuthRepository) UpdatePasswordCredential(ctx context.Context, realmID, userID uuid.UUID, verifiedHash, newHash string) error {
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO user_credentials (realm_id, user_id, type, secret_data)
-			VALUES ($1, $2, 'password', $3)
-			ON CONFLICT (realm_id, user_id, type)
-			DO UPDATE SET secret_data = EXCLUDED.secret_data, updated_at = NOW()
-		`, realmID, userID, newHash)
-		return err
+		return lockVerifiedPassword(ctx, tx, realmID, userID, verifiedHash, newHash)
 	})
 }
 
@@ -116,7 +110,7 @@ func (r *AuthRepository) GetSessionByTokenHash(ctx context.Context, realmID uuid
 			SELECT s.id, s.realm_id, s.user_id, s.session_token_hash, s.csrf_token_hash,
 			       s.auth_time, s.amr, s.acr, s.user_agent_hash, s.expires_at, s.idle_expires_at,
 			       s.revoked_at, s.created_at,
-			       u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at
+			       u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at, u.email_verified_at
 			FROM user_sessions s
 			JOIN users u ON u.realm_id = s.realm_id AND u.id = s.user_id
 			WHERE s.realm_id = $1 AND s.session_token_hash = $2
@@ -124,7 +118,7 @@ func (r *AuthRepository) GetSessionByTokenHash(ctx context.Context, realmID uuid
 			&s.ID, &s.RealmID, &s.UserID, &s.SessionTokenHash, &s.CSRFTokenHash,
 			&s.AuthTime, &s.AMR, &s.ACR, &s.UserAgentHash, &s.ExpiresAt, &s.IdleExpiresAt,
 			&s.RevokedAt, &s.CreatedAt,
-			&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt,
+			&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -228,6 +222,39 @@ func (r *AuthRepository) RevokeAllUserSessions(ctx context.Context, realmID, use
 		_, t, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{UserID: userID})
 		if err != nil {
 			return err
+		}
+		targets = t
+		return nil
+	})
+	return targets, err
+}
+
+func (r *AuthRepository) DeleteUserAccount(ctx context.Context, realmID, userID, sessionID uuid.UUID, verifiedHash string) ([]authentity.LogoutTarget, error) {
+	var targets []authentity.LogoutTarget
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if err := lockVerifiedPassword(ctx, tx, realmID, userID, verifiedHash, ""); err != nil {
+			return err
+		}
+		var id uuid.UUID
+		if err := tx.QueryRow(ctx, `
+			SELECT id FROM user_sessions WHERE realm_id = $1 AND user_id = $2 AND id = $3
+			  AND revoked_at IS NULL AND expires_at > clock_timestamp() AND idle_expires_at > clock_timestamp()
+			FOR UPDATE`, realmID, userID, sessionID).Scan(&id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return authentity.ErrSessionInvalid
+			}
+			return err
+		}
+		_, t, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{UserID: userID})
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM users WHERE realm_id = $1 AND id = $2`, realmID, userID)
+		if err != nil {
+			return fmt.Errorf("delete user account: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return identityentity.ErrUserNotFound
 		}
 		targets = t
 		return nil

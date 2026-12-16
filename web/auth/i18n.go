@@ -30,6 +30,7 @@ type Messages struct {
 	AccountTitle               string
 	ProfileHeading             string
 	SaveProfileButton          string
+	ReauthToChangeIdentifierHint string
 	PasswordHeading            string
 	CurrentPasswordLabel       string
 	NewPasswordLabel           string
@@ -129,6 +130,55 @@ type Messages struct {
 	ActiveSessionSingular      string
 	AccountActiveBadge         string
 	PasswordSecurityNote       string
+	SkipToContent              string
+	LogoutAriaLabel            string
+	EmailVerifiedBadge         string
+	MemberSinceLabel           string
+	ProfileSubtitle            string
+	SecuritySubtitle           string
+	MFASubtitleAccount         string
+	SessionsSubtitle           string
+	EditableProfileHeading     string
+	ManagedProfileHeading      string
+	ManagedProfileNote         string
+	NoEditableFieldsNote       string
+	NoProfileFieldsNote        string
+	EmptyFieldValue            string
+	BooleanYes                 string
+	BooleanNo                  string
+	PasswordGuidelinesHeading  string
+	PasswordRuleLength         string
+	PasswordRuleChars          string
+	PasswordRuleSessions       string
+	PasswordRuleMFAHint        string
+	PasswordRuleMFALink        string
+	MFAMethodLabel             string
+	MFAMethodValue             string
+	MFAStep1Title              string
+	MFAStep2Title              string
+	MFAChangeDeviceTitle       string
+	MFADisableTitle            string
+	MFADisableWarning          string
+	MFABenefitApps             string
+	MFABenefitCodes            string
+	MFABenefitSessions         string
+	MFAStatusBadgeShortOn      string
+	MFAStatusBadgeShortOff     string
+	SessionsSummaryCountLabel  string
+	SessionsSummaryAuthLabel   string
+	SessionLabelCurrent        string
+	SessionLabelOther          string
+	DangerZoneHeading          string
+	RevokeAllConfirmButton     string
+	RevokeSessionSRPrefix      string
+	DeleteAccountTitle         string
+	DeleteAccountSummary       string
+	DeleteAccountWarning       string
+	DeleteAccountConfirmLabel  string
+	DeleteAccountConfirmError  string
+	DeleteAccountButton        string
+	DeleteAccountDisabled      string
+	AccountDeletedSuccess      string
 }
 
 var translations = map[string]Messages{
@@ -137,7 +187,7 @@ var translations = map[string]Messages{
 		InvalidAuthRequest:         "A solicitação de autorização é inválida ou expirou.",
 		MissingAuthRequest:         "Falta o identificador da solicitação de autorização.",
 		OIDCUnavailable:            "A autorização está temporariamente indisponível.",
-		SchemaUnavailable:          "O esquema de usuários está indisponível.",
+		SchemaUnavailable:          "Os atributos do usuário estão indisponíveis.",
 		InvalidForm:                "Verifique os dados do formulário e tente novamente.",
 		InvalidCSRF:                "A validação de segurança falhou. Recarregue a página e tente novamente.",
 		FormUnavailable:            "Não foi possível preparar o formulário.",
@@ -156,6 +206,7 @@ var translations = map[string]Messages{
 		AccountTitle:               "Minha conta",
 		ProfileHeading:             "Dados do perfil",
 		SaveProfileButton:          "Salvar alterações",
+		ReauthToChangeIdentifierHint: "Para alterar o e-mail de login ou de recuperação, confirme sua senha atual (e o código 2FA, se ativo).",
 		PasswordHeading:            "Alterar senha",
 		CurrentPasswordLabel:       "Senha atual",
 		NewPasswordLabel:           "Nova senha",
@@ -163,7 +214,8 @@ var translations = map[string]Messages{
 		SessionsHeading:            "Sessões ativas",
 		CurrentSession:             "sessão atual",
 		RevokeSessionButton:        "Encerrar",
-		LogoutButton:               "Sair desta sessão",
+		LogoutButton:               "Sair",
+		LogoutAriaLabel:            "Sair desta sessão",
 		LogoutConfirmTitle:         "Sair da conta?",
 		LogoutConfirmBody:          "Uma aplicação pediu para encerrar sua sessão. Ao confirmar, você sai desta sessão de login único e das aplicações conectadas a ela.",
 		LogoutConfirmButton:        "Sair",
@@ -175,7 +227,7 @@ var translations = map[string]Messages{
 		InvalidCredentials:         "Credenciais inválidas. Verifique seus dados e tente novamente.",
 		RateLimited:                "Muitas tentativas recentes. Aguarde alguns instantes e tente novamente.",
 		RegistrationGeneric:        "Não foi possível concluir o cadastro com os dados informados.",
-		WeakPassword:               "A senha informada não atende ao tamanho mínimo exigido pelo realm.",
+		WeakPassword:               "A senha informada não atende ao tamanho mínimo exigido pelo domínio de identidade.",
 		ProtectedFieldHint:         "Campo gerenciado pelo administrador",
 		ConsentTitle:               "Autorizar acesso",
 		ConsentSubtitle:            "Solicita acesso às seguintes informações da sua conta:",
@@ -206,9 +258,9 @@ var translations = map[string]Messages{
 		VerifyResent:               "Se o seu e-mail ainda não foi confirmado, um novo link foi enviado.",
 		RevokeAllButton:            "Encerrar todas as sessões",
 		RevokeAllHint:              "Sai de todos os dispositivos e aplicações, incluindo este navegador.",
-		RegistrationDisabled:       "O autocadastro está desabilitado para este realm. Contate o administrador para obter acesso.",
+		RegistrationDisabled:       "O autocadastro está desabilitado para este domínio de identidade. Contate o administrador para obter acesso.",
 		ForgotUnavailableTitle:     "Redefinição de senha indisponível",
-		ForgotUnavailableBody:      "A recuperação automática por e-mail não está habilitada neste realm. Entre em contato com o administrador do ambiente para redefinir sua senha.",
+		ForgotUnavailableBody:      "A recuperação automática por e-mail não está habilitada neste domínio de identidade. Entre em contato com o administrador do domínio para redefinir sua senha.",
 		MFATitle:                   "Verificação em duas etapas",
 		MFASubtitle:                "Informe o código de 6 dígitos do aplicativo autenticador ou um código de recuperação.",
 		MFACodeLabel:               "Código de verificação ou recuperação",
@@ -217,7 +269,7 @@ var translations = map[string]Messages{
 		MFAInvalidCode:             "Código inválido ou expirado. Confira o código e tente novamente.",
 		MFACodeReused:              "Este código TOTP já foi usado neste intervalo. Aguarde o próximo código.",
 		MFASetupTitle:              "Configurar autenticação em duas etapas",
-		MFASetupSubtitle:           "Este realm exige autenticação em duas etapas para proteger sua conta.",
+		MFASetupSubtitle:           "Este domínio de identidade exige autenticação em duas etapas para proteger sua conta.",
 		MFAScanQRHint:              "Escaneie o QR Code no aplicativo autenticador (Google Authenticator, 1Password, Authy ou compatível).",
 		MFAManualKeyLabel:          "Chave manual (Base32)",
 		MFAConfirmCodeLabel:        "Código de 6 dígitos gerado",
@@ -233,7 +285,7 @@ var translations = map[string]Messages{
 		TabSessions:                "Sessões",
 		MFAStatusActive:            "2FA Ativo",
 		MFAStatusInactive:          "2FA Desativado",
-		MFAPolicyRequired:          "Obrigatório pela política do realm",
+		MFAPolicyRequired:          "Obrigatório pela política do domínio de identidade",
 		MFAEnableButton:            "Configurar aplicativo autenticador",
 		MFADisableButton:           "Desativar 2FA",
 		MFADisablePasswordLabel:    "Senha atual para confirmar",
@@ -255,6 +307,54 @@ var translations = map[string]Messages{
 		ActiveSessionSingular:      "sessão ativa",
 		AccountActiveBadge:         "Conta ativa",
 		PasswordSecurityNote:       "Ao atualizar sua senha, todas as outras sessões ativas serão desconectadas por segurança.",
+		SkipToContent:              "Pular para o conteúdo principal",
+		EmailVerifiedBadge:         "E-mail verificado",
+		MemberSinceLabel:           "Conta criada em",
+		ProfileSubtitle:            "Atualize suas informações pessoais exibidas nas aplicações conectadas.",
+		SecuritySubtitle:           "Mantenha sua senha forte e atualizada para proteger o acesso à conta.",
+		MFASubtitleAccount:         "Adicione uma segunda camada de proteção usando um aplicativo autenticador.",
+		SessionsSubtitle:           "Revise onde sua conta está conectada e encerre acessos que não reconhece.",
+		EditableProfileHeading:     "Informações editáveis",
+		ManagedProfileHeading:      "Dados gerenciados pela organização",
+		ManagedProfileNote:         "Estes dados são mantidos pelo administrador do domínio e não podem ser alterados por aqui.",
+		NoEditableFieldsNote:       "Todos os campos do seu perfil são gerenciados pelo administrador deste domínio.",
+		NoProfileFieldsNote:        "Nenhum atributo de perfil está visível para esta conta.",
+		EmptyFieldValue:            "Não informado",
+		BooleanYes:                 "Sim",
+		BooleanNo:                  "Não",
+		PasswordGuidelinesHeading:  "Requisitos e impacto",
+		PasswordRuleLength:         "Mínimo de",
+		PasswordRuleChars:          "caracteres",
+		PasswordRuleSessions:       "Outras sessões ativas serão encerradas imediatamente após a alteração.",
+		PasswordRuleMFAHint:        "Aumente a proteção ativando a verificação em duas etapas (2FA).",
+		PasswordRuleMFALink:        "Configurar 2FA",
+		MFAMethodLabel:             "Método ativo",
+		MFAMethodValue:             "Aplicativo autenticador (TOTP)",
+		MFAStep1Title:              "1. Escaneie o QR Code ou insira a chave",
+		MFAStep2Title:              "2. Confirme o código gerado",
+		MFAChangeDeviceTitle:       "Trocar dispositivo autenticador",
+		MFADisableTitle:            "Desativar verificação em duas etapas",
+		MFADisableWarning:          "Remover o 2FA reduz a proteção da sua conta. Informe sua senha atual e um código válido para confirmar.",
+		MFABenefitApps:             "Compatível com Google Authenticator, 1Password, Authy e outros apps TOTP.",
+		MFABenefitCodes:            "Inclui 10 códigos de recuperação de uso único para emergências.",
+		MFABenefitSessions:         "Ativar ou trocar o dispositivo encerra outras sessões automaticamente.",
+		MFAStatusBadgeShortOn:      "Ativo",
+		MFAStatusBadgeShortOff:     "Inativo",
+		SessionsSummaryCountLabel:  "Sessões ativas",
+		SessionsSummaryAuthLabel:   "Sessão atual autenticada com",
+		SessionLabelCurrent:        "Esta sessão",
+		SessionLabelOther:          "Sessão",
+		DangerZoneHeading:          "Zona de perigo",
+		RevokeAllConfirmButton:     "Confirmar e encerrar todas",
+		RevokeSessionSRPrefix:      "sessão",
+		DeleteAccountTitle:         "Excluir minha conta",
+		DeleteAccountSummary:       "Remove permanentemente seus dados, credenciais e sessões deste domínio.",
+		DeleteAccountWarning:       "Esta ação é irreversível. Seu perfil, credenciais, configurações de 2FA, autorizações e todas as sessões ativas serão excluídos imediatamente.",
+		DeleteAccountConfirmLabel:  "Entendo que esta ação é permanente e não pode ser desfeita.",
+		DeleteAccountConfirmError:  "Marque a caixa de confirmação para continuar com a exclusão da conta.",
+		DeleteAccountButton:        "Excluir conta permanentemente",
+		DeleteAccountDisabled:      "A exclusão de conta pelo próprio usuário está desabilitada neste domínio de identidade.",
+		AccountDeletedSuccess:      "Sua conta foi excluída permanentemente e todas as sessões foram encerradas.",
 	},
 	"en": {
 		AuthRequestFailed:          "Unable to complete authorization request",
@@ -280,6 +380,7 @@ var translations = map[string]Messages{
 		AccountTitle:               "My account",
 		ProfileHeading:             "Profile details",
 		SaveProfileButton:          "Save changes",
+		ReauthToChangeIdentifierHint: "To change your login or recovery e-mail, confirm your current password (and 2FA code, if enabled).",
 		PasswordHeading:            "Change password",
 		CurrentPasswordLabel:       "Current password",
 		NewPasswordLabel:           "New password",
@@ -288,6 +389,7 @@ var translations = map[string]Messages{
 		CurrentSession:             "current session",
 		RevokeSessionButton:        "Revoke",
 		LogoutButton:               "Sign out",
+		LogoutAriaLabel:            "Sign out of this session",
 		LogoutConfirmTitle:         "Sign out?",
 		LogoutConfirmBody:          "An application asked to end your session. If you confirm, you are signed out of this single sign-on session and the applications connected to it.",
 		LogoutConfirmButton:        "Sign out",
@@ -379,13 +481,77 @@ var translations = map[string]Messages{
 		ActiveSessionSingular:      "active session",
 		AccountActiveBadge:         "Active account",
 		PasswordSecurityNote:       "Updating your password automatically signs out all other active sessions for security.",
+		SkipToContent:              "Skip to main content",
+		EmailVerifiedBadge:         "Verified e-mail",
+		MemberSinceLabel:           "Member since",
+		ProfileSubtitle:            "Update your personal information shared with connected applications.",
+		SecuritySubtitle:           "Keep your password strong and up to date to protect your account.",
+		MFASubtitleAccount:         "Add a second layer of protection using an authenticator app.",
+		SessionsSubtitle:           "Review where your account is signed in and revoke access you do not recognize.",
+		EditableProfileHeading:     "Editable details",
+		ManagedProfileHeading:      "Organization-managed details",
+		ManagedProfileNote:         "These details are maintained by your realm administrator and cannot be changed here.",
+		NoEditableFieldsNote:       "All profile fields are managed by your realm administrator.",
+		NoProfileFieldsNote:        "No profile attributes are visible for this account.",
+		EmptyFieldValue:            "Not set",
+		BooleanYes:                 "Yes",
+		BooleanNo:                  "No",
+		PasswordGuidelinesHeading:  "Requirements & impact",
+		PasswordRuleLength:         "At least",
+		PasswordRuleChars:          "characters",
+		PasswordRuleSessions:       "Other active sessions will be signed out immediately after the change.",
+		PasswordRuleMFAHint:        "Strengthen protection by enabling two-factor authentication (2FA).",
+		PasswordRuleMFALink:        "Set up 2FA",
+		MFAMethodLabel:             "Active method",
+		MFAMethodValue:             "Authenticator app (TOTP)",
+		MFAStep1Title:              "1. Scan the QR code or enter the key",
+		MFAStep2Title:              "2. Confirm the generated code",
+		MFAChangeDeviceTitle:       "Change authenticator device",
+		MFADisableTitle:            "Disable two-factor authentication",
+		MFADisableWarning:          "Removing 2FA lowers your account protection. Enter your current password and a valid code to confirm.",
+		MFABenefitApps:             "Works with Google Authenticator, 1Password, Authy, and other TOTP apps.",
+		MFABenefitCodes:            "Includes 10 single-use recovery codes for emergencies.",
+		MFABenefitSessions:         "Enabling or rotating a device automatically signs out other sessions.",
+		MFAStatusBadgeShortOn:      "On",
+		MFAStatusBadgeShortOff:     "Off",
+		SessionsSummaryCountLabel:  "Active sessions",
+		SessionsSummaryAuthLabel:   "Current session signed in with",
+		SessionLabelCurrent:        "Current session",
+		SessionLabelOther:          "Session",
+		DangerZoneHeading:          "Danger zone",
+		RevokeAllConfirmButton:     "Confirm and sign out all",
+		RevokeSessionSRPrefix:      "session",
+		DeleteAccountTitle:         "Delete my account",
+		DeleteAccountSummary:       "Permanently removes your data, credentials, and sessions from this realm.",
+		DeleteAccountWarning:       "This action cannot be undone. Your profile, credentials, 2FA setup, consents, and all active sessions will be deleted immediately.",
+		DeleteAccountConfirmLabel:  "I understand this action is permanent and cannot be undone.",
+		DeleteAccountConfirmError:  "Check the confirmation box to proceed with deleting your account.",
+		DeleteAccountButton:        "Delete account permanently",
+		DeleteAccountDisabled:      "Self-service account deletion is disabled for this realm.",
+		AccountDeletedSuccess:      "Your account has been permanently deleted and all sessions have been signed out.",
 	},
 }
 
-// ResolveMessages selects pt-BR or en based on query ?lang=, realm default, or Accept-Language.
+// LangCookieName persists an explicit language selection in the account portal.
+const LangCookieName = "identra_auth_lang"
+
+// NormalizeLocale returns the canonical supported locale ("pt-BR" or "en"), or "" if unsupported.
+func NormalizeLocale(raw string) string {
+	if m, ok := matchLocale(raw); ok {
+		return m.Lang
+	}
+	return ""
+}
+
+// ResolveMessages selects pt-BR or en based on query ?lang=, language cookie, realm default, or Accept-Language.
 func ResolveMessages(r *http.Request, realmDefaultLocale string) Messages {
 	if q := strings.TrimSpace(r.URL.Query().Get("lang")); q != "" {
 		if m, ok := matchLocale(q); ok {
+			return m
+		}
+	}
+	if c, err := r.Cookie(LangCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+		if m, ok := matchLocale(c.Value); ok {
 			return m
 		}
 	}

@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	authweb "github.com/DiogoBrazil/identra/web/auth"
@@ -18,6 +20,11 @@ func (h *Handler) handleVerifyEmailPage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthVerifyComplete,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if h.verify == nil || !authentity.EmailVerificationRequired(rl) {
 		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.VerifyInvalid)
 		return
@@ -38,6 +45,11 @@ func (h *Handler) handleVerifyEmailSubmit(w http.ResponseWriter, r *http.Request
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthVerifyComplete,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if !h.verifyFormCSRF(r, nil) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
@@ -107,8 +119,13 @@ func (h *Handler) handleVerifyEmailResend(w http.ResponseWriter, r *http.Request
 
 	err := h.verify.ResendForUser(r.Context(), rl, st.UserID, h.clientIP(r), st.AuthRequestID)
 	if errors.Is(err, authentity.ErrRateLimited) {
+		httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
 		data.Error = msg.RateLimited
 		h.render(w, r, http.StatusTooManyRequests, "login.html", data)
+		return
+	}
+	if errors.Is(err, authentity.ErrRateLimitUnavailable) {
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.FormUnavailable)
 		return
 	}
 	if err != nil {

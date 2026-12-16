@@ -19,6 +19,7 @@ import (
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
 
 var _ inbound.MFAUseCase = (*MFAService)(nil)
@@ -30,8 +31,8 @@ type MFAService struct {
 	totp   outbound.TOTPProvider
 	tx     outbound.TxManager
 	audit  inbound.AuditUseCase
-	// limiter caps code attempts per user so a stolen password cannot brute-force the second factor.
-	limiter outbound.AuthRateLimiter
+	// limiter caps code attempts per user and per client IP prefix.
+	limiter outbound.RateLimiter
 	// notifier tells clients about the sessions ended when a factor is activated.
 	notifier outbound.LogoutNotifier
 	now      func() time.Time
@@ -44,7 +45,7 @@ func NewMFAService(
 	totp outbound.TOTPProvider,
 	tx outbound.TxManager,
 	audit inbound.AuditUseCase,
-	limiter outbound.AuthRateLimiter,
+	limiter outbound.RateLimiter,
 	notifier outbound.LogoutNotifier,
 ) *MFAService {
 	return &MFAService{
@@ -59,12 +60,15 @@ func NewMFAService(
 	}
 }
 
-// allowAttempt spends one code attempt from the user's budget.
-func (s *MFAService) allowAttempt(realmID, userID uuid.UUID) error {
-	if s.limiter != nil && !s.limiter.AllowAttempt(realmID, "", "mfa:"+userID.String()) {
-		return authentity.ErrRateLimited
+// allowAttempt spends one code attempt from the user's and IP prefix's MFA budgets.
+func (s *MFAService) allowAttempt(ctx context.Context, realmID, userID uuid.UUID) error {
+	subjects := []outbound.RateLimitSubject{
+		{Dimension: outbound.DimUser, Key: userID.String()},
 	}
-	return nil
+	if ip := correlation.ClientIP(ctx); ip != "" {
+		subjects = append(subjects, outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: ip})
+	}
+	return allowRateLimit(ctx, s.limiter, outbound.PolicyAuthMFAVerify, realmID, subjects...)
 }
 
 func (s *MFAService) EnrollTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error) {
@@ -110,7 +114,7 @@ func (s *MFAService) EnrollTOTP(ctx context.Context, rl realmentity.Realm, userI
 }
 
 func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, code string, keepSessionID *uuid.UUID) ([]string, error) {
-	if err := s.allowAttempt(rl.ID, userID); err != nil {
+	if err := s.allowAttempt(ctx, rl.ID, userID); err != nil {
 		return nil, err
 	}
 	var matchedStep int64
@@ -168,7 +172,7 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 }
 
 func (s *MFAService) VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, code string) error {
-	if err := s.allowAttempt(realmID, userID); err != nil {
+	if err := s.allowAttempt(ctx, realmID, userID); err != nil {
 		return err
 	}
 	return s.repo.GetTOTPForUpdate(ctx, realmID, userID, func(secretEncB64 string, meta authentity.TOTPMetadata) (*authentity.TOTPMetadata, error) {
@@ -192,7 +196,7 @@ func (s *MFAService) VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, 
 }
 
 func (s *MFAService) ConsumeRecoveryCode(ctx context.Context, realmID, userID uuid.UUID, rawCode string) error {
-	if err := s.allowAttempt(realmID, userID); err != nil {
+	if err := s.allowAttempt(ctx, realmID, userID); err != nil {
 		return err
 	}
 	run := func(txCtx context.Context) error {

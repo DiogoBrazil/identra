@@ -14,6 +14,7 @@ type RealmUpdateParams struct {
 	ID              uuid.UUID
 	ExpectedVersion int
 	DisplayName     *string
+	Subtitle        *string
 	Status          *realmentity.Status
 	Settings        *realmentity.Settings
 	Theme           *realmentity.Theme
@@ -31,4 +32,10 @@ type RealmRepository interface {
 	Disable(ctx context.Context, id uuid.UUID, expectedVersion int) (realmentity.Realm, error)
 	// Delete atomically verifies no linked users/clients exist, deletes the realm, and records the global audit event.
 	Delete(ctx context.Context, id uuid.UUID, expectedVersion int, auditEvent auditentity.Event) error
+	// SetLogo stores or replaces the realm's sanitized logo and bumps the realm version.
+	SetLogo(ctx context.Context, realmID uuid.UUID, expectedVersion int, logo realmentity.Logo) (realmentity.Realm, error)
+	// RemoveLogo deletes the realm's logo, bumps the realm version and returns the removed digest.
+	RemoveLogo(ctx context.Context, realmID uuid.UUID, expectedVersion int) (realmentity.Realm, string, error)
+	// GetLogo returns the realm's logo bytes, or realm.ErrLogoNotFound.
+	GetLogo(ctx context.Context, realmID uuid.UUID) (realmentity.Logo, error)
 }

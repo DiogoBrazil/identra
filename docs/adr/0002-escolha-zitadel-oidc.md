@@ -15,4 +15,4 @@ Adotar `github.com/zitadel/oidc/v3` (Apache 2.0), validado antecipadamente por P
 
 ## Consequências
 - **Positivas:** Menor superfície de código de protocolo mantida internamente, suporte nativo a Discovery/JWKS/UserInfo/Logout e resolução de issuer por request.
-- **Negativas:** Atomicidade do consumo de *authorization codes* e rotação/detecção de reuso de *refresh tokens* devem ser garantidas explicitamente na nossa camada `op.Storage` sobre PostgreSQL.
+- **Negativas:** Atomicidade do consumo de *authorization codes*, emissão única de código por `auth_request_id` (`migrations/00019_authorization_code_lookup.sql`), vínculo da solicitação de autorização ao navegador iniciador (*login-binding*, `migrations/00020_login_binding.sql`) e rotação/detecção de reuso de *refresh tokens* devem ser garantidas explicitamente na nossa camada `op.Storage` e nos handlers sobre PostgreSQL.

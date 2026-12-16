@@ -3,9 +3,12 @@ package adminhttp
 
 import (
 	"errors"
+	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
@@ -36,7 +39,9 @@ type Deps struct {
 	Key          inbound.KeyUseCase
 	Auth         inbound.AuthUseCase
 	Verification inbound.VerificationUseCase
+	RateLimiter  outbound.RateLimiter
 	ServerInfo   inbound.ServerInfo
+	Logger       *slog.Logger
 	CookieSecure bool
 	// TrustedProxies lists the reverse proxies whose forwarding headers are believed.
 	TrustedProxies []netip.Prefix
@@ -53,8 +58,10 @@ type Handler struct {
 	trustedProxies []netip.Prefix
 	authSvc        inbound.AuthUseCase
 	verifySvc      inbound.VerificationUseCase
+	rateLimiter    outbound.RateLimiter
 	serverInfo     inbound.ServerInfo
 	cookieSecure   bool
+	logger         *slog.Logger
 }
 
 // NewHandler constructs the admin API HTTP handler with explicit dependencies.
@@ -68,8 +75,10 @@ func NewHandler(deps Deps) *Handler {
 		keySvc:         deps.Key,
 		authSvc:        deps.Auth,
 		verifySvc:      deps.Verification,
+		rateLimiter:    deps.RateLimiter,
 		serverInfo:     deps.ServerInfo,
 		cookieSecure:   deps.CookieSecure,
+		logger:         deps.Logger,
 		trustedProxies: deps.TrustedProxies,
 	}
 }
@@ -89,6 +98,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/realms", h.requireAuth(false, h.handleListRealms))
 	mux.Handle("GET /api/v1/admin/realms/{id}", h.requireAuth(false, h.handleGetRealm))
 	mux.Handle("PATCH /api/v1/admin/realms/{id}", h.requireAuth(true, h.handleUpdateRealm))
+	mux.Handle("GET /api/v1/admin/realms/{id}/logo", h.requireAuth(false, h.handleGetRealmLogo))
+	mux.Handle("PUT /api/v1/admin/realms/{id}/logo", h.requireAuth(true, h.handlePutRealmLogo))
+	mux.Handle("DELETE /api/v1/admin/realms/{id}/logo", h.requireAuth(true, h.handleDeleteRealmLogo))
 	mux.Handle("POST /api/v1/admin/realms/{id}/disable", h.requireAuth(true, h.handleDisableRealm))
 	mux.Handle("DELETE /api/v1/admin/realms/{id}", h.requireAuth(true, h.handleDeleteRealm))
 
@@ -103,13 +115,37 @@ func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessioncookie.AdminSessionCookieName)
 		if err != nil || cookie.Value == "" {
+			if !h.allowAdminUnauth(w, r) {
+				return
+			}
 			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required")
 			return
 		}
 		actor, err := h.adminSvc.ValidateSession(r.Context(), cookie.Value)
 		if err != nil {
+			if !h.allowAdminUnauth(w, r) {
+				return
+			}
 			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "unauthorized", "Invalid or expired session")
 			return
+		}
+
+		if h.rateLimiter != nil {
+			policy := outbound.PolicyAdminAPIWrite
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				policy = outbound.PolicyAdminAPIRead
+			}
+			dec, rlErr := h.rateLimiter.Allow(r.Context(), policy, uuid.Nil(),
+				outbound.RateLimitSubject{Dimension: outbound.DimAdmin, Key: actor.AdminID.String()},
+			)
+			if rlErr != nil {
+				httpapi.WriteRateLimitUnavailable(w, r)
+				return
+			}
+			if !dec.Allowed {
+				httpapi.WriteRateLimited(w, r, dec.RetryAfter, "Too many administrative requests; retry later")
+				return
+			}
 		}
 
 		if requireCSRF {
@@ -125,6 +161,28 @@ func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *
 
 		next(w, r, actor)
 	})
+}
+
+func (h *Handler) allowAdminUnauth(w http.ResponseWriter, r *http.Request) bool {
+	if h.rateLimiter == nil {
+		return true
+	}
+	ip := clientip.From(r, h.trustedProxies)
+	if ip == "" {
+		return true
+	}
+	dec, err := h.rateLimiter.Allow(r.Context(), outbound.PolicyAdminUnauth, uuid.Nil(),
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: ip},
+	)
+	if err != nil {
+		httpapi.WriteRateLimitUnavailable(w, r)
+		return false
+	}
+	if !dec.Allowed {
+		httpapi.WriteRateLimited(w, r, dec.RetryAfter, "Too many unauthorized requests; retry later")
+		return false
+	}
+	return true
 }
 
 type loginRequest struct {
@@ -151,7 +209,8 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var req loginRequest
 	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
-		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		// Return a generic message: echoing the Go decoder error leaks parser internals (R-4).
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Request body must be a valid JSON object")
 		return
 	}
 
@@ -159,8 +218,9 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, adminentity.ErrRateLimited):
-			w.Header().Set("Retry-After", "300")
-			httpapi.WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many sign-in attempts; try again later")
+			httpapi.WriteRateLimited(w, r, adminentity.RetryAfterFrom(err), "Too many sign-in attempts; try again later")
+		case errors.Is(err, adminentity.ErrRateLimitUnavailable):
+			httpapi.WriteRateLimitUnavailable(w, r)
 		case errors.Is(err, adminentity.ErrMFARequired):
 			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "mfa_required", "TOTP verification code required")
 		case errors.Is(err, adminentity.ErrInvalidMFACode), errors.Is(err, adminentity.ErrMFACodeReused), errors.Is(err, adminentity.ErrInvalidCredentials):
@@ -176,6 +236,15 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    res.RawSessionToken,
 		Path:     "/api/v1/admin",
 		HttpOnly: true,
+		Secure:   h.cookieSecure,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(adminentity.SessionTTL.Seconds()),
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessioncookie.AdminCSRFCookieName,
+		Value:    res.RawCSRFToken,
+		Path:     "/admin",
+		HttpOnly: false,
 		Secure:   h.cookieSecure,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(adminentity.SessionTTL.Seconds()),
@@ -198,6 +267,15 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request, actor adm
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1,
 	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessioncookie.AdminCSRFCookieName,
+		Value:    "",
+		Path:     "/admin",
+		HttpOnly: false,
+		Secure:   h.cookieSecure,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -208,6 +286,7 @@ func (h *Handler) handleMe(w http.ResponseWriter, _ *http.Request, actor adminen
 type createRealmRequest struct {
 	Slug        string               `json:"slug"`
 	DisplayName string               `json:"display_name"`
+	Subtitle    string               `json:"subtitle"`
 	Settings    realmentity.Settings `json:"settings"`
 	Theme       realmentity.Theme    `json:"theme"`
 }
@@ -221,13 +300,14 @@ func (h *Handler) handleCreateRealm(w http.ResponseWriter, r *http.Request, acto
 
 	var req createRealmRequest
 	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
-		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Request body must be a valid JSON object")
 		return
 	}
 
 	created, err := h.realmSvc.Create(r.Context(), &actor.AdminID, inbound.CreateRealmParams{
 		Slug:        req.Slug,
 		DisplayName: req.DisplayName,
+		Subtitle:    req.Subtitle,
 		Settings:    req.Settings,
 		Theme:       req.Theme,
 	})
@@ -286,6 +366,7 @@ func (h *Handler) handleGetRealm(w http.ResponseWriter, r *http.Request, actor a
 type updateRealmRequest struct {
 	Version     *int                  `json:"version"`
 	DisplayName *string               `json:"display_name"`
+	Subtitle    *string               `json:"subtitle"`
 	Status      *realmentity.Status   `json:"status"`
 	Settings    *realmentity.Settings `json:"settings"`
 	Theme       *realmentity.Theme    `json:"theme"`
@@ -299,7 +380,7 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 
 	var req updateRealmRequest
 	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
-		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Request body must be a valid JSON object")
 		return
 	}
 	// Disabling or re-enabling a realm is reserved to global administrators, as on /disable.
@@ -321,6 +402,7 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 		ID:              realmID,
 		ExpectedVersion: expectedVersion,
 		DisplayName:     req.DisplayName,
+		Subtitle:        req.Subtitle,
 		Status:          req.Status,
 		Settings:        req.Settings,
 		Theme:           req.Theme,
@@ -330,6 +412,83 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, updated)
+}
+
+// handleGetRealmLogo serves the realm logo to the console's preview.
+func (h *Handler) handleGetRealmLogo(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizedRealmID(w, r, actor, "get_realm_logo")
+	if !ok {
+		return
+	}
+	logo, err := h.realmSvc.GetLogo(r.Context(), realmID)
+	if err != nil {
+		httpapi.WriteRealmUpdateError(w, r, err)
+		return
+	}
+	etag := `"` + logo.SHA256 + `"`
+	hdr := w.Header()
+	hdr.Set("ETag", etag)
+	hdr.Set("Cache-Control", "private, no-cache")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Content-Disposition", `inline; filename="logo.png"`)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	hdr.Set("Content-Type", logo.ContentType)
+	hdr.Set("Content-Length", strconv.Itoa(len(logo.Data)))
+	_, _ = w.Write(logo.Data)
+}
+
+// handlePutRealmLogo uploads or replaces the realm logo. The body is the raw image; its format is
+// detected from the content, never from Content-Type. If-Match carries the realm version.
+func (h *Handler) handlePutRealmLogo(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizedRealmID(w, r, actor, "update_realm_logo")
+	if !ok {
+		return
+	}
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
+	if !ok {
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required for optimistic concurrency")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, realmentity.MaxLogoUploadBytes+1))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) || len(raw) > realmentity.MaxLogoUploadBytes {
+		httpapi.WriteRealmUpdateError(w, r, realmentity.ErrLogoTooLarge)
+		return
+	}
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Unable to read the uploaded image")
+		return
+	}
+	updated, err := h.realmSvc.SetLogo(r.Context(), auditentity.ActorAdministrator, &actor.AdminID, realmID, expectedVersion, raw)
+	if err != nil {
+		httpapi.WriteRealmUpdateError(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, updated)
+}
+
+// handleDeleteRealmLogo removes the realm logo; sign-in pages go back to the default mark.
+func (h *Handler) handleDeleteRealmLogo(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizedRealmID(w, r, actor, "delete_realm_logo")
+	if !ok {
+		return
+	}
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
+	if !ok {
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required for optimistic concurrency")
+		return
+	}
+	updated, err := h.realmSvc.RemoveLogo(r.Context(), auditentity.ActorAdministrator, &actor.AdminID, realmID, expectedVersion)
+	if err != nil {
+		httpapi.WriteRealmUpdateError(w, r, err)
+		return
+	}
 	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
 	httpapi.WriteJSON(w, http.StatusOK, updated)
 }
@@ -410,7 +569,16 @@ func (h *Handler) recordDenied(r *http.Request, actor adminentity.SessionActor, 
 	if h.auditSvc == nil {
 		return
 	}
-	_ = h.auditSvc.Record(r.Context(), auditentity.Event{
+	logger := h.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var realmID *uuid.UUID
+	if id, err := uuid.Parse(r.PathValue("id")); err == nil {
+		realmID = &id
+	}
+	if err := h.auditSvc.Record(r.Context(), auditentity.Event{
+		RealmID:      realmID,
 		EventType:    "admin.access.denied",
 		ActorType:    auditentity.ActorAdministrator,
 		ActorID:      &actor.AdminID,
@@ -418,7 +586,11 @@ func (h *Handler) recordDenied(r *http.Request, actor adminentity.SessionActor, 
 		ResourceID:   resourceID,
 		Outcome:      auditentity.OutcomeDenied,
 		Metadata:     map[string]any{"action": action},
-	})
+	}); err != nil {
+		logger.ErrorContext(r.Context(), "failed to record denied administrative access",
+			"action", action, "resource_type", resourceType, "resource_id", resourceID,
+			"realm_id", realmID, "administrator_id", actor.AdminID, "error", err)
+	}
 }
 
 // authorizedRealmID parses the {id} path value and checks the actor may act on that realm.

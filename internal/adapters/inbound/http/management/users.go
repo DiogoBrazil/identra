@@ -1,7 +1,6 @@
 package management
 
 import (
-	"maps"
 	"net/http"
 	"uuid"
 
@@ -14,9 +13,6 @@ import (
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
-// sensitivePlaceholder replaces sensitive attribute values in every user the API returns.
-const sensitivePlaceholder = "[SENSITIVE]"
-
 func (h *Handler) registerUserRoutes() {
 	h.mux.Handle("GET /api/v1/users", h.requirePermission(cliententity.PermissionUsersRead, h.listUsers))
 	h.mux.Handle("GET /api/v1/users/{user_id}", h.requirePermission(cliententity.PermissionUsersRead, h.getUser))
@@ -26,7 +22,12 @@ func (h *Handler) registerUserRoutes() {
 }
 
 func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request, p Principal) {
-	users, err := h.deps.Identity.ListUsers(r.Context(), p.RealmID, httpapi.IntQuery(r, "limit", 25), httpapi.IntQuery(r, "offset", 0), true)
+	limit, ok := httpapi.PageLimit(w, r)
+	if !ok {
+		return
+	}
+
+	users, err := h.deps.Identity.ListUsers(r.Context(), p.RealmID, limit, httpapi.IntQuery(r, "offset", 0), true)
 	if err != nil {
 		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to list users")
 		return
@@ -44,8 +45,12 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, p Principal) {
 		httpapi.WriteIdentityError(w, r, err)
 		return
 	}
+	masked, ok := h.masked(w, r, p.RealmID, u)
+	if !ok {
+		return
+	}
 	w.Header().Set("ETag", httpapi.VersionETag(u.Version))
-	httpapi.WriteJSON(w, http.StatusOK, h.masked(r, p.RealmID, u))
+	httpapi.WriteJSON(w, http.StatusOK, masked)
 }
 
 type createUserRequest struct {
@@ -76,7 +81,11 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, p Principal
 		httpapi.WriteIdentityError(w, r, err)
 		return
 	}
-	resp := createUserResponse{User: h.masked(r, p.RealmID, created)}
+	masked, ok := h.masked(w, r, p.RealmID, created)
+	if !ok {
+		return
+	}
+	resp := createUserResponse{User: masked}
 	if !created.EmailVerified() {
 		resp.VerificationEmailSent = h.sendVerification(r, rl, created, p)
 	}
@@ -110,7 +119,8 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, p Principal
 	}
 	rl, err := h.deps.Realms.GetByID(r.Context(), p.RealmID)
 	if err != nil {
-		rl = realmentity.Realm{ID: p.RealmID} // without the realm e-mail attribute no verification rule applies
+		httpapi.WriteIdentityError(w, r, err)
+		return
 	}
 	res, err := h.deps.Identity.UpdateUser(r.Context(), rl, auditentity.ActorClient, &p.ClientRefID, userID, expectedVersion,
 		inbound.UserUpdate{Attributes: req.Attributes, EmailVerified: req.EmailVerified})
@@ -119,11 +129,15 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, p Principal
 		return
 	}
 	updated := res.User
+	masked, ok := h.masked(w, r, p.RealmID, updated)
+	if !ok {
+		return
+	}
 	if res.VerificationNeeded {
 		h.sendVerification(r, rl, updated, p)
 	}
 	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
-	httpapi.WriteJSON(w, http.StatusOK, h.masked(r, p.RealmID, updated))
+	httpapi.WriteJSON(w, http.StatusOK, masked)
 }
 
 func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -156,26 +170,13 @@ func (h *Handler) sendVerification(r *http.Request, rl realmentity.Realm, u iden
 	return sent
 }
 
-// masked returns u with its sensitive attributes (per the published schema) replaced. Without a
-// published schema there is nothing marked sensitive to hide.
-func (h *Handler) masked(r *http.Request, realmID uuid.UUID, u identityentity.User) identityentity.User {
+func (h *Handler) masked(w http.ResponseWriter, r *http.Request, realmID uuid.UUID, u identityentity.User) (identityentity.User, bool) {
 	sv, err := h.deps.Identity.GetPublishedSchema(r.Context(), realmID)
-	if err != nil || u.Attributes == nil {
-		return u
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to load user schema")
+		return identityentity.User{}, false
 	}
-	var attrs map[string]any
-	for _, def := range sv.Definition.Attributes {
-		if _, present := u.Attributes[def.Name]; def.Sensitive && present {
-			if attrs == nil {
-				attrs = maps.Clone(u.Attributes)
-			}
-			attrs[def.Name] = sensitivePlaceholder
-		}
-	}
-	if attrs != nil {
-		u.Attributes = attrs
-	}
-	return u
+	return u.Masked(sv.Definition), true
 }
 
 func pathUUID(w http.ResponseWriter, r *http.Request, name, detail string) (uuid.UUID, bool) {

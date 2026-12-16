@@ -1,0 +1,84 @@
+---
+// Starlight's page title, plus "Copiar para LLM" on the pages of an integration flow: it copies the
+// flow's Markdown bundle (/docs/llm/<flow>.md, built by src/lib/llm.ts) to the clipboard.
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+import { flowForPage, flowMarkdownUrl } from '../lib/flows';
+
+const flow = flowForPage(Astro.locals.starlightRoute.id);
+const href = flow && flowMarkdownUrl(flow);
+---
+
+<Default />
+{
+	flow && (
+		<div class="idt-llm">
+			<button type="button" class="idt-llm-copy" data-llm-href={href} title={`Copia um Markdown com todo o fluxo ${flow.title}: guia, código dos exemplos e referência`}>
+				Copiar para LLM
+			</button>
+			<a href={href} target="_blank" rel="noopener">Ver .md</a>
+			<span class="idt-llm-status" role="status" aria-live="polite"></span>
+		</div>
+	)
+}
+
+<script>
+	async function copy(button: HTMLButtonElement) {
+		const status = button.parentElement?.querySelector('.idt-llm-status');
+		const href = button.dataset.llmHref!;
+		const text = async () => {
+			const res = await fetch(href);
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			return res.text();
+		};
+		try {
+			// ClipboardItem with a promise keeps the user gesture while the file downloads (Safari).
+			if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+				const blob = text().then((t) => new Blob([t], { type: 'text/plain' }));
+				await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+			} else {
+				await navigator.clipboard.writeText(await text());
+			}
+			if (status) status.textContent = 'Copiado.';
+		} catch {
+			if (status) status.textContent = 'Não foi possível copiar. Abra o .md e copie de lá.';
+		}
+	}
+	for (const button of document.querySelectorAll<HTMLButtonElement>('.idt-llm-copy')) {
+		button.addEventListener('click', () => copy(button));
+	}
+</script>
+
+<style>
+	.idt-llm {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem;
+		margin-top: 0.75rem;
+		font-size: var(--sl-text-sm);
+	}
+	.idt-llm-copy {
+		font: inherit;
+		font-weight: 500;
+		padding: 0.3rem 0.8rem;
+		border: 1px solid var(--sl-color-accent);
+		border-radius: 0.375rem;
+		background: var(--sl-color-accent-low);
+		color: var(--sl-color-white);
+		cursor: pointer;
+	}
+	.idt-llm-copy:hover {
+		background: var(--sl-color-accent);
+		color: var(--sl-color-black);
+	}
+	.idt-llm-copy:focus-visible {
+		outline: 2px solid var(--sl-color-accent-high);
+		outline-offset: 2px;
+	}
+	.idt-llm a {
+		color: var(--sl-color-accent-high);
+	}
+	.idt-llm-status {
+		color: var(--sl-color-gray-3);
+	}
+</style>

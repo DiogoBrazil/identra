@@ -26,6 +26,7 @@ import (
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -42,13 +43,19 @@ var (
 
 // Deps groups explicit dependencies for the SSR auth HTTP Handler.
 type Deps struct {
-	Auth           inbound.AuthUseCase
-	Identity       inbound.IdentityUseCase
-	Realms         inbound.RealmReader
+	Auth     inbound.AuthUseCase
+	Identity inbound.IdentityUseCase
+	Realms   inbound.RealmReader
+	// Logos serves custom realm logos; nil serves none (pages show the default mark).
+	Logos          inbound.RealmLogoReader
 	FlowStore      outbound.AuthFlowStore
+	// Clients validates a post_logout_redirect_uri against a client's registration before its origin
+	// is reflected into the logout-confirmation CSP form-action. Optional; nil keeps prior behavior.
+	Clients inbound.ClientUseCase
 	Recovery       inbound.RecoveryUseCase
 	Verification   inbound.VerificationUseCase
 	MFA            inbound.MFAUseCase
+	RateLimiter    outbound.RateLimiter
 	MFACookieKey   []byte
 	CookieSecure   bool
 	TrustedProxies []netip.Prefix
@@ -58,13 +65,17 @@ type Deps struct {
 type Handler struct {
 	// authCSS is the embedded stylesheet, read once; nil when missing.
 	authCSS        []byte
+	logoMark       []byte
 	authSvc        inbound.AuthUseCase
 	identitySvc    inbound.IdentityUseCase
 	realms         inbound.RealmReader
+	logos          inbound.RealmLogoReader
 	flowStore      outbound.AuthFlowStore
+	clients        inbound.ClientUseCase
 	recovery       inbound.RecoveryUseCase
 	verify         inbound.VerificationUseCase
 	mfaSvc         inbound.MFAUseCase
+	rateLimiter    outbound.RateLimiter
 	mfaCookieKey   []byte
 	templates      map[string]*template.Template
 	staticHandler  http.Handler
@@ -83,15 +94,20 @@ func NewHandler(deps Deps) (*Handler, error) {
 		mfaCookieKey = generateFallbackCookieKey()
 	}
 	authCSS, _ := fs.ReadFile(authweb.StaticFS(), "auth.css")
+	logoMark, _ := fs.ReadFile(authweb.StaticFS(), "logo-mark.png")
 	return &Handler{
 		authCSS:        authCSS,
+		logoMark:       logoMark,
 		authSvc:        deps.Auth,
 		identitySvc:    deps.Identity,
 		realms:         deps.Realms,
+		logos:          deps.Logos,
 		flowStore:      deps.FlowStore,
+		clients:        deps.Clients,
 		recovery:       deps.Recovery,
 		verify:         deps.Verification,
 		mfaSvc:         deps.MFA,
+		rateLimiter:    deps.RateLimiter,
 		mfaCookieKey:   mfaCookieKey,
 		templates:      tmpls,
 		staticHandler:  http.FileServer(http.FS(authweb.StaticFS())),
@@ -116,6 +132,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/register", h.handleRegisterSubmit)
 	mux.HandleFunc("GET /realms/{slug}/account", h.handleAccountPage)
 	mux.HandleFunc("POST /realms/{slug}/account/profile", h.handleAccountProfile)
+	mux.HandleFunc("POST /realms/{slug}/account/delete", h.handleAccountDelete)
 	mux.HandleFunc("POST /realms/{slug}/account/password", h.handleAccountPassword)
 	mux.HandleFunc("POST /realms/{slug}/account/mfa/enroll", h.handleAccountMFAEnroll)
 	mux.HandleFunc("GET /realms/{slug}/account/mfa/qr", h.handleAccountMFAQR)
@@ -194,6 +211,11 @@ func (h *Handler) handleRealmRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if !h.checkRawRateLimit(w, r, uuid.Nil(), outbound.PolicyPublicRead,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	file := r.PathValue("file")
 	switch file {
 	case "auth.css":
@@ -204,6 +226,15 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(h.authCSS)
+	case "logo-mark.png":
+		if len(h.logoMark) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(h.logoMark)
 	case "theme.css":
 		rl, ok := h.resolveActiveRealm(w, r)
 		if !ok {
@@ -226,22 +257,54 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(":root {\n  " + strings.Join(vars, "\n  ") + "\n}\n"))
 		}
 	case "logo":
-		rl, ok := h.resolveActiveRealm(w, r)
-		if !ok {
-			return
-		}
-		raw, err := rl.Theme.LogoBytes()
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", rl.Theme.LogoMIME)
-		w.Header().Set("Cache-Control", "public, max-age=300")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(raw)
+		h.serveRealmLogo(w, r)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// serveRealmLogo serves the realm's sanitized logo. The image is public, like the sign-in page;
+// it never reveals anything else about the realm. A ?v= matching the current digest marks the URL
+// as immutable, since a new logo gets a new digest and pages link to it.
+func (h *Handler) serveRealmLogo(w http.ResponseWriter, r *http.Request) {
+	rl, ok := h.resolveActiveRealm(w, r)
+	if !ok {
+		return
+	}
+	if rl.Logo == nil || h.logos == nil {
+		http.NotFound(w, r)
+		return
+	}
+	etag := `"` + rl.Logo.SHA256 + `"`
+	h.setLogoHeaders(w, r, rl.Logo.SHA256, etag)
+	if match := r.Header.Get("If-None-Match"); match != "" && (match == etag || match == "*") {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	logo, err := h.logos.GetLogo(r.Context(), rl.ID)
+	if err != nil {
+		w.Header().Del("ETag")
+		w.Header().Del("Cache-Control")
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", logo.ContentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(logo.Data)))
+	_, _ = w.Write(logo.Data)
+}
+
+func (h *Handler) setLogoHeaders(w http.ResponseWriter, r *http.Request, sha, etag string) {
+	hdr := w.Header()
+	hdr.Set("ETag", etag)
+	if r.URL.Query().Get("v") == sha {
+		hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		hdr.Set("Cache-Control", "public, max-age=300")
+	}
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Content-Disposition", `inline; filename="logo.png"`)
+	hdr.Set("Cross-Origin-Resource-Policy", "same-origin")
 }
 
 func (h *Handler) resolveActiveRealm(w http.ResponseWriter, r *http.Request) (realmentity.Realm, bool) {
@@ -260,10 +323,18 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyPublicRead,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 
 	authReqID := queryAuthRequestID(r)
 	data := h.loginPageData(r, rl, msg, csrfToken, authReqID)
+	if r.URL.Query().Get("account_deleted") == "1" {
+		data.Success = msg.AccountDeletedSuccess
+	}
 	h.render(w, r, http.StatusOK, "login.html", data)
 }
 
@@ -284,7 +355,7 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	identifier := r.FormValue("identifier")
-	password := r.FormValue("password")
+	password := r.PostFormValue("password")
 	authReqID := sanitizeAuthRequestID(r.FormValue("auth_request_id"))
 
 	res, err := h.authSvc.AuthenticatePassword(r.Context(), rl, identifier, password, h.clientIP(r), r.UserAgent())
@@ -319,10 +390,15 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 
 		status := http.StatusUnauthorized
-		if errors.Is(err, authentity.ErrRateLimited) {
+		switch {
+		case errors.Is(err, authentity.ErrRateLimited):
 			status = http.StatusTooManyRequests
+			httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
 			data.Error = msg.RateLimited
-		} else {
+		case errors.Is(err, authentity.ErrRateLimitUnavailable):
+			status = http.StatusServiceUnavailable
+			data.Error = msg.FormUnavailable
+		default:
 			data.Error = msg.InvalidCredentials
 		}
 		h.render(w, r, status, "login.html", data)
@@ -367,6 +443,11 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyPublicRead,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if !h.selfRegistrationAvailable(rl) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationDisabled)
 		return
@@ -443,7 +524,11 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, authentity.ErrRateLimited):
 			status = http.StatusTooManyRequests
+			httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
 			data.Error = msg.RateLimited
+		case errors.Is(err, authentity.ErrRateLimitUnavailable):
+			status = http.StatusServiceUnavailable
+			data.Error = msg.FormUnavailable
 		default:
 			// Anti-enumeration: ErrDuplicateAttribute and schema validation return the same generic error.
 			data.Error = msg.RegistrationGeneric
@@ -468,6 +553,24 @@ func (h *Handler) handleAccountPage(w http.ResponseWriter, r *http.Request) {
 	rl, sess, user, ok := h.requireUserSession(w, r)
 	if !ok {
 		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
+	if lang := authweb.NormalizeLocale(r.URL.Query().Get("lang")); lang != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     authweb.LangCookieName,
+			Value:    lang,
+			Path:     "/realms/" + rl.Slug,
+			HttpOnly: true,
+			Secure:   h.cookieSecure,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   365 * 86400,
+		})
 	}
 	tab := sanitizeAccountTab(r.URL.Query().Get("tab"))
 	h.renderAccountWithTab(w, r, rl, sess, user, tab, "", "", nil)
@@ -500,6 +603,17 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Step-up: changing a login identifier or the recovery e-mail from a (possibly stolen) session
+	// requires reauthentication, so a session alone cannot permanently take over the account (V-2).
+	if changesSensitiveIdentity(rl, sv.Definition, user, patch) {
+		if err := h.authSvc.ReauthenticateForSensitiveChange(r.Context(), rl, user.ID,
+			r.PostFormValue("current_password"), strings.TrimSpace(r.PostFormValue("code"))); err != nil {
+			status := h.applyAccountErrorStatus(w, err)
+			h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "reauth", status)
+			return
+		}
+	}
+
 	ver, _ := strconv.Atoi(r.FormValue("version"))
 	if ver <= 0 {
 		ver = user.Version
@@ -520,6 +634,50 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	h.renderAccountWithTab(w, r, rl, sess, res.User, "profile", "", msg.SuccessSaved, nil)
 }
 
+func (h *Handler) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
+	rl, sess, user, ok := h.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if !rl.Settings.SelfDeletionEnabled {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.DeleteAccountDisabled)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		h.renderAccountWithTabState(w, r, rl, sess, user, "profile", msg.InvalidForm, "", nil, "delete")
+		return
+	}
+	if r.FormValue("confirm_delete") != "true" {
+		h.renderAccountWithTabState(w, r, rl, sess, user, "profile", msg.DeleteAccountConfirmError, "", nil, "delete")
+		return
+	}
+
+	err := h.authSvc.DeleteOwnAccount(r.Context(), rl, sess, r.PostFormValue("current_password"), strings.TrimSpace(r.PostFormValue("code")))
+	if err != nil {
+		switch {
+		case errors.Is(err, authentity.ErrSelfDeletionDisabled):
+			h.renderError(w, r, rl, msg, http.StatusForbidden, msg.DeleteAccountDisabled)
+			return
+		case errors.Is(err, authentity.ErrSessionInvalid):
+			h.clearRealmSessionCookies(w, rl.Slug)
+			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
+			return
+		default:
+			status := h.applyAccountErrorStatus(w, err)
+			h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "delete", status)
+			return
+		}
+	}
+
+	h.clearRealmSessionCookies(w, rl.Slug)
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login?account_deleted=1", http.StatusSeeOther)
+}
+
 func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
 	rl, sess, user, ok := h.requireUserSession(w, r)
 	if !ok {
@@ -535,22 +693,27 @@ func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	newPW := r.FormValue("new_password")
-	if r.Form.Has("confirm_password") && newPW != r.FormValue("confirm_password") {
+	newPW := r.PostFormValue("new_password")
+	if r.Form.Has("confirm_password") && newPW != r.PostFormValue("confirm_password") {
 		h.renderAccountWithTab(w, r, rl, sess, user, "security", msg.PasswordMismatch, "", nil)
 		return
 	}
 
-	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.FormValue("current_password"), newPW)
+	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.PostFormValue("current_password"), newPW)
 	if err != nil {
 		errMsg := msg.InvalidCredentials
+		status := http.StatusOK
 		switch {
 		case errors.Is(err, authentity.ErrWeakPassword):
 			errMsg = msg.WeakPassword
 		case errors.Is(err, authentity.ErrRateLimited):
 			errMsg = msg.RateLimited
+			status = h.applyAccountErrorStatus(w, err)
+		case errors.Is(err, authentity.ErrRateLimitUnavailable):
+			errMsg = msg.FormUnavailable
+			status = http.StatusServiceUnavailable
 		}
-		h.renderAccountWithTab(w, r, rl, sess, user, "security", errMsg, "", nil)
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "security", errMsg, "", nil, "", status)
 		return
 	}
 	h.renderAccountWithTab(w, r, rl, sess, user, "security", "", msg.SuccessPassword, nil)
@@ -564,6 +727,12 @@ func (h *Handler) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
 		return
 	}
 	targetID, err := uuid.Parse(r.PathValue("session_id"))
@@ -586,6 +755,12 @@ func (h *Handler) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if err := h.authSvc.RevokeAllSessions(r.Context(), rl, sess.UserID, auditentity.ActorUser, &sess.UserID); err != nil {
 		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
 		return
@@ -602,6 +777,12 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
 		return
 	}
 	_ = h.authSvc.LogoutSession(r.Context(), rl, sess)
@@ -637,7 +818,74 @@ func sanitizeAccountTab(raw string) string {
 	}
 }
 
+func accountTabTitle(tab string, msg authweb.Messages) string {
+	switch tab {
+	case "security":
+		return msg.TabSecurity + " — " + msg.AccountTitle
+	case "mfa":
+		return msg.TabMFA + " — " + msg.AccountTitle
+	case "sessions":
+		return msg.TabSessions + " — " + msg.AccountTitle
+	default:
+		return msg.TabProfile + " — " + msg.AccountTitle
+	}
+}
+
 func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, sess authentity.Session, user identityentity.User, tab, errMsg, successMsg string, freshCodes []string) {
+	h.renderAccountWithTabStatus(w, r, rl, sess, user, tab, errMsg, successMsg, freshCodes, "", http.StatusOK)
+}
+
+func (h *Handler) renderAccountWithTabState(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, sess authentity.Session, user identityentity.User, tab, errMsg, successMsg string, freshCodes []string, openMFAAction string) {
+	h.renderAccountWithTabStatus(w, r, rl, sess, user, tab, errMsg, successMsg, freshCodes, openMFAAction, http.StatusOK)
+}
+
+func (h *Handler) applyAccountErrorStatus(w http.ResponseWriter, err error) int {
+	switch {
+	case errors.Is(err, authentity.ErrRateLimited):
+		httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
+		return http.StatusTooManyRequests
+	case errors.Is(err, authentity.ErrRateLimitUnavailable):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusOK
+	}
+}
+
+func (h *Handler) checkPageRateLimit(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, msg authweb.Messages, policy outbound.RateLimitPolicy, subjects ...outbound.RateLimitSubject) bool {
+	if h.rateLimiter == nil {
+		return true
+	}
+	dec, err := h.rateLimiter.Allow(r.Context(), policy, rl.ID, subjects...)
+	if err != nil {
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.FormUnavailable)
+		return false
+	}
+	if !dec.Allowed {
+		httpapi.SetRetryAfter(w, dec.RetryAfter)
+		h.renderError(w, r, rl, msg, http.StatusTooManyRequests, msg.RateLimited)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) checkRawRateLimit(w http.ResponseWriter, r *http.Request, realmID uuid.UUID, policy outbound.RateLimitPolicy, subjects ...outbound.RateLimitSubject) bool {
+	if h.rateLimiter == nil {
+		return true
+	}
+	dec, err := h.rateLimiter.Allow(r.Context(), policy, realmID, subjects...)
+	if err != nil {
+		http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	if !dec.Allowed {
+		httpapi.SetRetryAfter(w, dec.RetryAfter)
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) renderAccountWithTabStatus(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, sess authentity.Session, user identityentity.User, tab, errMsg, successMsg string, freshCodes []string, openMFAAction string, status int) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	sv, _ := h.identitySvc.GetPublishedSchema(r.Context(), rl.ID)
 	sessions, _ := h.authSvc.ListUserSessions(r.Context(), rl.ID, user.ID)
@@ -648,12 +896,48 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 		csrfToken = csrfCookie.Value
 	}
 
-	data := h.basePageData(rl, msg, msg.AccountTitle, true, csrfToken)
+	activeTab := sanitizeAccountTab(tab)
+	data := h.basePageData(rl, msg, accountTabTitle(activeTab, msg), true, csrfToken)
 	data.IsAccountPortal = true
-	data.ActiveTab = sanitizeAccountTab(tab)
+	data.ActiveTab = activeTab
 	data.UserVersion = user.Version
 	data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
-	data.Fields = buildSchemaFields(sv.Definition, user.Attributes, false)
+	data.SelfDeletionEnabled = rl.Settings.SelfDeletionEnabled
+	data.EmailVerified = authentity.EmailVerificationRequired(rl) && user.EmailVerified()
+	data.OpenMFAAction = openMFAAction
+	data.OpenDeleteAccount = openMFAAction == "delete"
+
+	timeFmt := "2006-01-02 15:04 UTC"
+	dateFmt := "2006-01-02"
+	if msg.Lang == "pt-BR" {
+		timeFmt = "02/01/2006 15:04 UTC"
+		dateFmt = "02/01/2006"
+	}
+	if !user.CreatedAt.IsZero() {
+		data.MemberSince = user.CreatedAt.UTC().Format(dateFmt)
+	}
+
+	allFields := buildSchemaFields(sv.Definition, user.Attributes, false)
+	for i := range allFields {
+		if data.EmailVerified && rl.Settings.RecoveryEmailAttribute != "" && allFields[i].Name == rl.Settings.RecoveryEmailAttribute {
+			allFields[i].EmailVerified = true
+		}
+		if allFields[i].InputType == "checkbox" {
+			if allFields[i].BoolValue {
+				allFields[i].DisplayValue = msg.BooleanYes
+			} else {
+				allFields[i].DisplayValue = msg.BooleanNo
+			}
+		} else {
+			allFields[i].DisplayValue = allFields[i].Value
+		}
+		if allFields[i].Editable {
+			data.EditableFields = append(data.EditableFields, allFields[i])
+		} else {
+			data.ReadOnlyFields = append(data.ReadOnlyFields, allFields[i])
+		}
+	}
+	data.Fields = allFields
 	data.DisplayName, data.PrimaryIdentifier, data.AvatarInitials = deriveAccountIdentity(sv.Definition, user)
 	data.MFAPolicyRequired = rl.Settings.MFARequired()
 	data.FreshRecoveryCodes = freshCodes
@@ -666,6 +950,7 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 			data.MFAEnabled = st.Enabled
 			data.MFAPending = st.Pending
 			data.MFARecoveryRemaining = st.RemainingRecoveryCodes
+			data.MFARecoveryLow = st.Enabled && st.RemainingRecoveryCodes <= 2
 			if st.Pending {
 				if enroll, err := h.mfaSvc.PendingEnrollment(r.Context(), rl, user.ID, accountNameFrom(sv.Definition, user)); err == nil {
 					data.MFAManualSecret = enroll.Secret
@@ -675,23 +960,48 @@ func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 
-	for _, s := range sessions {
+	data.CurrentSessionAMR = msg.SessionMethodPassword
+	if slices.Contains(sess.AMR, "otp") {
+		data.CurrentSessionAMR = msg.SessionMethodMFA
+	}
+
+	orderedSessions := slices.Clone(sessions)
+	slices.SortStableFunc(orderedSessions, func(a, b authentity.Session) int {
+		aCur := a.ID == sess.ID
+		bCur := b.ID == sess.ID
+		if aCur != bCur {
+			if aCur {
+				return -1
+			}
+			return 1
+		}
+		return b.AuthTime.Compare(a.AuthTime)
+	})
+
+	for _, s := range orderedSessions {
 		amrLabel := msg.SessionMethodPassword
 		if slices.Contains(s.AMR, "otp") {
 			amrLabel = msg.SessionMethodMFA
 		}
+		isCurrent := s.ID == sess.ID
+		if isCurrent {
+			data.CurrentSessionAMR = amrLabel
+		}
 		data.Sessions = append(data.Sessions, sessionView{
 			ID:            s.ID.String(),
 			IDShort:       s.ID.String()[:8],
-			AuthTime:      s.AuthTime.UTC().Format("2006-01-02 15:04 UTC"),
-			ExpiresAt:     s.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
-			IdleExpiresAt: s.IdleExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+			AuthTime:      s.AuthTime.UTC().Format(timeFmt),
+			ExpiresAt:     s.ExpiresAt.UTC().Format(timeFmt),
+			IdleExpiresAt: s.IdleExpiresAt.UTC().Format(timeFmt),
 			AMRLabel:      amrLabel,
-			Current:       s.ID == sess.ID,
+			Current:       isCurrent,
 		})
 	}
 	data.SessionCount = len(data.Sessions)
-	h.render(w, r, http.StatusOK, "account.html", data)
+	if status <= 0 {
+		status = http.StatusOK
+	}
+	h.render(w, r, status, "account.html", data)
 }
 
 func (h *Handler) setRealmSessionCookies(w http.ResponseWriter, rl realmentity.Realm, rawSess, rawCSRF string) {
@@ -725,6 +1035,10 @@ func (h *Handler) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, slug 
 	if c, err := r.Cookie(sessioncookie.AuthCSRFCookieName); err == nil && len(c.Value) >= 32 {
 		return c.Value
 	}
+	return h.issueFreshCSRFCookie(w, slug)
+}
+
+func (h *Handler) issueFreshCSRFCookie(w http.ResponseWriter, slug string) string {
 	raw := generateCSRFToken()
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessioncookie.AuthCSRFCookieName,
@@ -742,7 +1056,7 @@ func (h *Handler) verifyFormCSRF(r *http.Request, expectedHash []byte) bool {
 	if secFetch := r.Header.Get("Sec-Fetch-Site"); secFetch != "" && secFetch != "same-origin" && secFetch != "none" {
 		return false
 	}
-	formToken := r.FormValue("_csrf")
+	formToken := r.PostFormValue("_csrf")
 	if formToken == "" {
 		return false
 	}
@@ -778,20 +1092,27 @@ type pageData struct {
 	PageTitle                string
 	RealmSlug                string
 	RealmName                string
+	RealmSubtitle            string
 	HasCustomTheme           bool
 	HasLogo                  bool
+	LogoVersion              string
 	Wide                     bool
 	IsAccountPortal          bool
 	ActiveTab                string
 	DisplayName              string
 	PrimaryIdentifier        string
 	AvatarInitials           string
+	EmailVerified            bool
+	MemberSince              string
+	CurrentSessionAMR        string
 	SessionCount             int
 	CSRFToken                string
 	AuthRequestID            string
 	PrefillIdentifier        string
 	IdentifierPrompt         string
 	SelfRegistrationEnabled  bool
+	SelfDeletionEnabled      bool
+	OpenDeleteAccount        bool
 	PasswordResetAvailable   bool
 	PasswordResetUnavailable bool
 	ResetToken               string
@@ -799,6 +1120,8 @@ type pageData struct {
 	PasswordMinLength        int
 	UserVersion              int
 	Fields                   []fieldView
+	EditableFields           []fieldView
+	ReadOnlyFields           []fieldView
 	Sessions                 []sessionView
 	MFAAvailable             bool
 	MFAEnabled               bool
@@ -808,6 +1131,8 @@ type pageData struct {
 	MFAQRURL                 string
 	FreshRecoveryCodes       []string
 	MFARecoveryRemaining     int
+	MFARecoveryLow           bool
+	OpenMFAAction            string
 	MFAContinueURL           string
 	ConsentClientName        string
 	ConsentScopes            []string
@@ -829,16 +1154,20 @@ type hiddenParam struct {
 }
 
 type fieldView struct {
-	Name         string
-	Label        string
-	Description  string
-	InputType    string
-	Required     bool
-	Editable     bool
-	Autocomplete string
-	Value        string
-	BoolValue    bool
-	Options      []string
+	Name          string
+	Label         string
+	Description   string
+	InputType     string
+	Step          string
+	Required      bool
+	Editable      bool
+	IsIdentifier  bool
+	EmailVerified bool
+	Autocomplete  string
+	Value         string
+	DisplayValue  string
+	BoolValue     bool
+	Options       []string
 }
 
 type sessionView struct {
@@ -853,16 +1182,20 @@ type sessionView struct {
 
 func (h *Handler) basePageData(rl realmentity.Realm, msg authweb.Messages, title string, wide bool, csrfToken string) pageData {
 	hasTheme := safeHexCSS(rl.Theme.PrimaryColor) != "" || safeHexCSS(rl.Theme.BackgroundColor) != ""
-	// Themes are validated when saved; the logo endpoint checks the image again when serving it.
-	hasLogo := rl.Theme.HasLogo()
+	var logoVersion string
+	if rl.Logo != nil && h.logos != nil {
+		logoVersion = rl.Logo.SHA256
+	}
 	return pageData{
 		realmID:        rl.ID,
 		Msg:            msg,
 		PageTitle:      title,
 		RealmSlug:      rl.Slug,
 		RealmName:      rl.DisplayName,
+		RealmSubtitle:  rl.Subtitle,
 		HasCustomTheme: hasTheme,
-		HasLogo:        hasLogo,
+		HasLogo:        logoVersion != "",
+		LogoVersion:    logoVersion,
 		Wide:           wide,
 		CSRFToken:      csrfToken,
 	}
@@ -933,11 +1266,12 @@ func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]an
 			continue
 		}
 		fv := fieldView{
-			Name:        attr.Name,
-			Label:       attr.Label,
-			Description: attr.Description,
-			Required:    attr.Required,
-			Editable:    forRegistration || attr.EditableByUser,
+			Name:         attr.Name,
+			Label:        attr.Label,
+			Description:  attr.Description,
+			Required:     attr.Required,
+			Editable:     forRegistration || attr.EditableByUser,
+			IsIdentifier: attr.LoginIdentifier || attr.Type == identityentity.TypeEmail || attr.Type == identityentity.TypePhone,
 		}
 		switch attr.Type {
 		case identityentity.TypeEmail:
@@ -948,8 +1282,12 @@ func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]an
 			fv.Autocomplete = "tel"
 		case identityentity.TypeDate:
 			fv.InputType = "date"
-		case identityentity.TypeInteger, identityentity.TypeDecimal:
+		case identityentity.TypeInteger:
 			fv.InputType = "number"
+			fv.Step = "1"
+		case identityentity.TypeDecimal:
+			fv.InputType = "number"
+			fv.Step = "any"
 		case identityentity.TypeBoolean:
 			fv.InputType = "checkbox"
 		case identityentity.TypeEnum:
@@ -975,10 +1313,33 @@ func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]an
 	return fields
 }
 
+// changesSensitiveIdentity reports whether the submitted patch alters a login identifier or the
+// realm's recovery-e-mail attribute relative to the user's current values. Only then does a
+// self-service profile edit require step-up reauthentication (V-2); ordinary edits stay seamless.
+func changesSensitiveIdentity(rl realmentity.Realm, def identityentity.SchemaDefinition, user identityentity.User, patch map[string]any) bool {
+	normalize := func(v any) string { return strings.ToLower(strings.TrimSpace(fmt.Sprint(v))) }
+	for _, attr := range def.Attributes {
+		if !attr.LoginIdentifier && attr.Name != rl.Settings.RecoveryEmailAttribute {
+			continue
+		}
+		newVal, ok := patch[attr.Name]
+		if !ok {
+			continue
+		}
+		if normalize(newVal) != normalize(user.Attributes[attr.Name]) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseSchemaFormAttributes(def identityentity.SchemaDefinition, r *http.Request, onlyEditable bool) (map[string]any, error) {
+	if err := r.ParseForm(); err != nil {
+		return nil, err
+	}
 	attrs := make(map[string]any)
 	for _, attr := range def.Attributes {
-		if onlyEditable && !attr.EditableByUser {
+		if onlyEditable && (!attr.EditableByUser || !attr.VisibleToUser) {
 			continue
 		}
 		if !onlyEditable && !attr.OnRegistration() {
@@ -989,11 +1350,20 @@ func parseSchemaFormAttributes(def identityentity.SchemaDefinition, r *http.Requ
 		}
 		key := "attr_" + attr.Name
 		if attr.Type == identityentity.TypeBoolean {
-			attrs[attr.Name] = r.FormValue(key) == "true"
+			attrs[attr.Name] = r.PostForm.Get(key) == "true"
 			continue
 		}
-		raw := strings.TrimSpace(r.FormValue(key))
+		if !r.PostForm.Has(key) {
+			continue
+		}
+		raw := strings.TrimSpace(r.PostForm.Get(key))
 		if raw == "" {
+			if onlyEditable {
+				if attr.Required {
+					return nil, fmt.Errorf("%s is required", attr.Name)
+				}
+				attrs[attr.Name] = nil
+			}
 			continue
 		}
 		switch attr.Type {
