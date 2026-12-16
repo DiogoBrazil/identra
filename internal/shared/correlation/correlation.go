@@ -12,6 +12,7 @@ type ctxKey string
 const (
 	requestIDKey     ctxKey = "request_id"
 	correlationIDKey ctxKey = "correlation_id"
+	clientIPKey      ctxKey = "client_ip"
 )
 
 var sensitiveSubstrings = []string{
@@ -43,6 +44,17 @@ func WithCorrelationID(ctx context.Context, id string) context.Context {
 // CorrelationID retrieves the correlation ID from context, if present.
 func CorrelationID(ctx context.Context) string {
 	v, _ := ctx.Value(correlationIDKey).(string)
+	return v
+}
+
+// WithClientIP stores the derived client IP in the context for logging and audit.
+func WithClientIP(ctx context.Context, ip string) context.Context {
+	return context.WithValue(ctx, clientIPKey, ip)
+}
+
+// ClientIP retrieves the client IP from context, if present.
+func ClientIP(ctx context.Context) string {
+	v, _ := ctx.Value(clientIPKey).(string)
 	return v
 }
 

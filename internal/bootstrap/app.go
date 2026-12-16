@@ -217,6 +217,7 @@ func RunServe() error {
 		Realms:         realmUC,
 		Logos:          realmUC,
 		FlowStore:      oidcRepo,
+		Clients:        clientUC,
 		Recovery:       recoveryUC,
 		Verification:   verificationUC,
 		MFA:            mfaUC,

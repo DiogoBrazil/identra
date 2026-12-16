@@ -38,9 +38,11 @@ func NewProblem(r *http.Request, status int, code, detail string) ProblemDetail 
 	}
 }
 
-// WriteJSON writes payload as a JSON response with status.
+// WriteJSON writes payload as a JSON response with status. Authenticated API responses may carry
+// PII or CSRF tokens, so they are marked no-store to keep them out of shared/browser caches (D-3).
 func WriteJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }
@@ -48,6 +50,7 @@ func WriteJSON(w http.ResponseWriter, status int, payload any) {
 // WriteProblemDocument writes any problem document (possibly extended) with status.
 func WriteProblemDocument(w http.ResponseWriter, status int, doc any) {
 	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(doc)
 }

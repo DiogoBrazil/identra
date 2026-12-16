@@ -160,7 +160,8 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var req loginRequest
 	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
-		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		// Return a generic message: echoing the Go decoder error leaks parser internals (R-4).
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Request body must be a valid JSON object")
 		return
 	}
 
@@ -249,7 +250,7 @@ func (h *Handler) handleCreateRealm(w http.ResponseWriter, r *http.Request, acto
 
 	var req createRealmRequest
 	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
-		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Request body must be a valid JSON object")
 		return
 	}
 
@@ -329,7 +330,7 @@ func (h *Handler) handleUpdateRealm(w http.ResponseWriter, r *http.Request, acto
 
 	var req updateRealmRequest
 	if err := httpapi.DecodeStrictJSON(r, &req); err != nil {
-		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Request body must be a valid JSON object")
 		return
 	}
 	// Disabling or re-enabling a realm is reserved to global administrators, as on /disable.

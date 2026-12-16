@@ -14,6 +14,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/telemetry"
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
@@ -126,18 +127,20 @@ func NewRouter(deps Dependencies) http.Handler {
 	handler = canonicalPathMiddleware(handler)
 	handler = deadlineMiddleware(RequestDeadline, handler)
 	handler = securityHeadersMiddleware(deps.CookieSecure, handler)
-	handler = requestContextAndLogMiddleware(deps.Logger, deps.Metrics, handler)
+	handler = requestContextAndLogMiddleware(deps.Logger, deps.Metrics, deps.TrustedProxies, handler)
 	return handler
 }
 
-func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metrics, next http.Handler) http.Handler {
+func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metrics, trustedProxies []netip.Prefix, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
 		if !safeRequestIDRegexp.MatchString(reqID) {
 			reqID = uuid.NewV7().String()
 		}
+		clientIP := clientip.From(r, trustedProxies)
 		ctx := correlation.WithRequestID(r.Context(), reqID)
 		ctx = correlation.WithCorrelationID(ctx, reqID)
+		ctx = correlation.WithClientIP(ctx, clientIP)
 		w.Header().Set("X-Request-ID", reqID)
 
 		start := time.Now()
@@ -156,6 +159,7 @@ func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metr
 			}
 			logger.Log(r.Context(), level, "http_request",
 				"request_id", reqID,
+				"client_ip", clientIP,
 				"method", r.Method,
 				"path", r.URL.Path,
 				"status", rw.status,
@@ -176,6 +180,11 @@ func securityHeadersMiddleware(hsts bool, next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+		// Cross-origin isolation (R-2): keep Identra's documents out of other sites' browsing-context
+		// group and forbid no-cors embedding of its resources. CORS fetches (discovery/token from
+		// SPAs) are governed by CORS headers, not CORP, so they are unaffected.
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		// img-src allows blob: so the console can preview a logo file before uploading it.
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 		if hsts {
