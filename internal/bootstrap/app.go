@@ -276,15 +276,15 @@ func RunServe() error {
 
 	// Realm management API for service accounts (client_credentials tokens).
 	managementHandler := managementhttp.NewHandler(managementhttp.Deps{
-		Verifier:     serviceAccountVerifier{inboundoidc.NewServiceAccountVerifier(oidcRepo)},
-		Signatures:   &httpsec.MessageSignatureVerifier{Keys: clientKeyRepo},
-		DPoPVerifier: httpsec.NewDPoPVerifier(clientKeyRepo, secStore, secStore),
-		Tx:           txManager,
-		Idempotency:  secStore,
-		Clients:      clientUC,
-		Identity:     identityUC,
-		Realms:       realmUC,
-		Verification: verificationUC,
+		Verifier:       serviceAccountVerifier{inboundoidc.NewServiceAccountVerifier(oidcRepo)},
+		Signatures:     &httpsec.MessageSignatureVerifier{Keys: clientKeyRepo},
+		DPoPVerifier:   httpsec.NewDPoPVerifier(clientKeyRepo, secStore, secStore),
+		Tx:             txManager,
+		Idempotency:    secStore,
+		Clients:        clientUC,
+		Identity:       identityUC,
+		Realms:         realmUC,
+		Verification:   verificationUC,
 		Audit:          auditUC,
 		Limiter:        rateLimiter,
 		TrustedProxies: cfg.TrustedProxies,
@@ -293,20 +293,20 @@ func RunServe() error {
 
 	tokenEncKey := sha256.Sum256(append([]byte("identra:oidc:token-enc:"), cfg.MasterKey...))
 	oidcHandler, err := inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
-		PublicBaseURL: cfg.PublicBaseURL,
-		AllowInsecure: cfg.Env != config.EnvProduction,
-		TokenEncKey:   tokenEncKey,
-		TokenEncKeyID: "identra-v1",
-		CookieSecure:  cfg.CookieSecure,
-		Lookup:        realmRepo,
-		Repository:    oidcRepo,
-		Tx:            txManager,
-		ClientKeys:    clientKeyRepo,
-		Replay:        secStore,
+		PublicBaseURL:   cfg.PublicBaseURL,
+		AllowInsecure:   cfg.Env != config.EnvProduction,
+		TokenEncKey:     tokenEncKey,
+		TokenEncKeyID:   "identra-v1",
+		CookieSecure:    cfg.CookieSecure,
+		Lookup:          realmRepo,
+		Repository:      oidcRepo,
+		Tx:              txManager,
+		ClientKeys:      clientKeyRepo,
+		Replay:          secStore,
 		DPoPNonces:      secStore,
 		EndpointLimiter: rateLimiter,
 		TrustedProxies:  cfg.TrustedProxies,
-		Management:     managementHandler,
+		Management:      managementHandler,
 	})
 	if err != nil {
 		return err
@@ -344,10 +344,10 @@ func RunServe() error {
 		ReadyCheck: func(c context.Context) error {
 			return pool.Ping(c)
 		},
-		OIDCHandler:    realmDispatcher,
-		AdminUIHandler: adminweb.Handler(),
-		DocsHandler:    docsweb.Handler(),
-		RegisterAPI:    adminHandler.RegisterRoutes,
+		OIDCHandler:       realmDispatcher,
+		AdminUIHandler:    adminweb.Handler(),
+		DocsHandler:       docsweb.Handler(),
+		RegisterAPI:       adminHandler.RegisterRoutes,
 		PublicHost:        cfg.PublicBaseParsedURL.Host,
 		AdminHost:         adminHost,
 		TrustedProxies:    cfg.TrustedProxies,

@@ -98,8 +98,8 @@ func DefaultCatalog() Catalog {
 			outbound.PolicyAuthRegister: {
 				Scope: ScopeGlobal,
 				Rules: map[string]Rule{
-					outbound.DimIPPrefix: {Rate: perMin(1), Burst: 10},   // 10 burst, +1/60s per IP prefix
-					outbound.DimEmail:    {Rate: perMin(0.2), Burst: 3},  // 3 burst, +1/5m per e-mail
+					outbound.DimIPPrefix: {Rate: perMin(1), Burst: 10},  // 10 burst, +1/60s per IP prefix
+					outbound.DimEmail:    {Rate: perMin(0.2), Burst: 3}, // 3 burst, +1/5m per e-mail
 				},
 			},
 			outbound.PolicyAuthRecoveryRequest: {

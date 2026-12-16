@@ -387,12 +387,13 @@ func keyInResolved(k [32]byte, resolved []resolvedSubject) bool {
 
 // ensureShardCapacityLocked frees space for `needed` new buckets in a full shard using strict
 // penalty-aware eviction:
-//   Tier 1: remove all fully recovered buckets (TokensAt >= Burst) -> zero state loss.
-//   Tier 2: remove up to 10% of least-penalized non-blocked buckets (TokensAt >= 1.0),
-//           never evicting keys belonging to the current request or actively blocked entries.
-//   Tier 3: NEVER evict actively blocked buckets (TokensAt < 1.0). If the shard still lacks
-//           capacity after Tier 1 + Tier 2, reject the new admission with RetryAfter equal to
-//           the shortest recovery time among blocked buckets in the shard.
+//
+//	Tier 1: remove all fully recovered buckets (TokensAt >= Burst) -> zero state loss.
+//	Tier 2: remove up to 10% of least-penalized non-blocked buckets (TokensAt >= 1.0),
+//	        never evicting keys belonging to the current request or actively blocked entries.
+//	Tier 3: NEVER evict actively blocked buckets (TokensAt < 1.0). If the shard still lacks
+//	        capacity after Tier 1 + Tier 2, reject the new admission with RetryAfter equal to
+//	        the shortest recovery time among blocked buckets in the shard.
 func (m *MemoryLimiter) ensureShardCapacityLocked(shard *limiterShard, now time.Time, needed int, resolved []resolvedSubject) (time.Duration, bool) {
 	// Tier 1: zero-loss removal of fully recovered buckets.
 	var expiredRemoved int64

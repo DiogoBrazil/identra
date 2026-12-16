@@ -503,14 +503,14 @@ func TestEquivalence_MemoryTokenBucket_Vs_PostgresGCRA(t *testing.T) {
 		refund  bool
 	}{
 		{0, false}, {0, false}, {0, false}, {0, false}, {0, false}, // burst 1..5 -> allowed
-		{0, false},                 // 6th -> denied (RetryAfter 60s)
-		{25 * time.Second, false},  // still denied (RetryAfter 35s)
-		{35 * time.Second, false},  // t+60s -> allowed!
-		{0, false},                 // denied (RetryAfter 60s)
-		{10 * time.Second, true},   // refund 1 token -> 1 token available!
-		{0, false},                 // allowed!
-		{0, false},                 // denied (RetryAfter ~50s)
-		{5 * time.Minute, false},   // full recovery -> allowed with remaining=4
+		{0, false},                // 6th -> denied (RetryAfter 60s)
+		{25 * time.Second, false}, // still denied (RetryAfter 35s)
+		{35 * time.Second, false}, // t+60s -> allowed!
+		{0, false},                // denied (RetryAfter 60s)
+		{10 * time.Second, true},  // refund 1 token -> 1 token available!
+		{0, false},                // allowed!
+		{0, false},                // denied (RetryAfter ~50s)
+		{5 * time.Minute, false},  // full recovery -> allowed with remaining=4
 	}
 
 	for i, st := range steps {

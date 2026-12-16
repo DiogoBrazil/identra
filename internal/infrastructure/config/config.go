@@ -28,23 +28,23 @@ var devMasterKey = []byte("0123456789abcdef0123456789abcdef")
 
 // Config holds the runtime configuration for Identra.
 type Config struct {
-	Env                 string
-	HTTPAddr            string
-	MetricsAddr         string
-	PublicBaseURL       string
-	PublicBaseParsedURL *url.URL
-	AdminBaseURL        string
-	AdminBaseParsedURL  *url.URL
-	DatabaseURL         string
-	MigratorDatabaseURL string
-	MasterKey           []byte
+	Env                      string
+	HTTPAddr                 string
+	MetricsAddr              string
+	PublicBaseURL            string
+	PublicBaseParsedURL      *url.URL
+	AdminBaseURL             string
+	AdminBaseParsedURL       *url.URL
+	DatabaseURL              string
+	MigratorDatabaseURL      string
+	MasterKey                []byte
 	CookieSecure             bool
 	TrustedProxies           []netip.Prefix
 	AllowUnproxiedProduction bool
 	RateLimit                RateLimitConfig
 	LogFormat                string
-	LogLevel            string
-	SMTP                SMTPConfig
+	LogLevel                 string
+	SMTP                     SMTPConfig
 	// TLSCertificate, when set from TLS_CERT_FILE and TLS_KEY_FILE, makes the HTTP listener serve
 	// TLS so the reverse proxy reaches Identra over HTTPS with certificate verification.
 	TLSCertificate *tls.Certificate
@@ -211,23 +211,23 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 	}
 
 	cfg := &Config{
-		Env:                 envName,
-		HTTPAddr:            httpAddr,
-		MetricsAddr:         metricsAddr,
-		PublicBaseURL:       publicBaseURL,
-		AdminBaseURL:        adminBaseURL,
-		DatabaseURL:         dbURL,
-		MigratorDatabaseURL: migratorURL,
-		MasterKey:           masterKey,
+		Env:                      envName,
+		HTTPAddr:                 httpAddr,
+		MetricsAddr:              metricsAddr,
+		PublicBaseURL:            publicBaseURL,
+		AdminBaseURL:             adminBaseURL,
+		DatabaseURL:              dbURL,
+		MigratorDatabaseURL:      migratorURL,
+		MasterKey:                masterKey,
 		CookieSecure:             cookieSecure,
 		TrustedProxies:           trustedProxies,
 		AllowUnproxiedProduction: allowUnproxiedProd,
 		RateLimit:                rateLimitCfg,
 		LogFormat:                logFormat,
-		LogLevel:            logLevel,
-		SMTP:                smtpCfg,
-		TLSCertificate:      tlsCert,
-		TLSCertFile:         tlsCertFile,
+		LogLevel:                 logLevel,
+		SMTP:                     smtpCfg,
+		TLSCertificate:           tlsCert,
+		TLSCertFile:              tlsCertFile,
 	}
 
 	if err := cfg.Validate(); err != nil {

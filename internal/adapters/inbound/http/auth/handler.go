@@ -47,11 +47,11 @@ type Deps struct {
 	Identity inbound.IdentityUseCase
 	Realms   inbound.RealmReader
 	// Logos serves custom realm logos; nil serves none (pages show the default mark).
-	Logos          inbound.RealmLogoReader
-	FlowStore      outbound.AuthFlowStore
+	Logos     inbound.RealmLogoReader
+	FlowStore outbound.AuthFlowStore
 	// Clients validates a post_logout_redirect_uri against a client's registration before its origin
 	// is reflected into the logout-confirmation CSP form-action. Optional; nil keeps prior behavior.
-	Clients inbound.ClientUseCase
+	Clients        inbound.ClientUseCase
 	Recovery       inbound.RecoveryUseCase
 	Verification   inbound.VerificationUseCase
 	MFA            inbound.MFAUseCase
