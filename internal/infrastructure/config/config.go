@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,6 +21,10 @@ const (
 	EnvTest        = "test"
 	EnvProduction  = "production"
 )
+
+// devMasterKey is the development MASTER_KEY published in compose.yml / .env.example
+// ("0123456789abcdef0123456789abcdef"). It is rejected in production.
+var devMasterKey = []byte("0123456789abcdef0123456789abcdef")
 
 // Config holds the runtime configuration for Identra.
 type Config struct {
@@ -281,6 +286,12 @@ func (c *Config) Validate() error {
 	}
 
 	if c.Env == EnvProduction {
+		// The development MASTER_KEY is published in the repository (compose.yml / .env.example);
+		// reusing it in production would make every envelope-encrypted secret (realm signing keys,
+		// TOTP secrets) decryptable by anyone who read the source. Refuse it (constant-time).
+		if subtle.ConstantTimeCompare(c.MasterKey, devMasterKey) == 1 {
+			return errors.New("refusing the published development MASTER_KEY in production: generate a fresh 32-byte key")
+		}
 		if c.SMTP.Enabled() && (c.SMTP.TLSMode == "none" || c.SMTP.AllowPrivateHost) {
 			return errors.New("SMTP_TLS=none and SMTP_ALLOW_PRIVATE_HOST are not allowed in production")
 		}

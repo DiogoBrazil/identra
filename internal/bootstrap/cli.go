@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -243,6 +244,12 @@ func EnsureBootstrapAdmin(ctx context.Context, svc GlobalAdminBootstrapper, logg
 	}
 	if email == "" || password == "" {
 		return errors.New("startup admin bootstrap requires both ADMIN_EMAIL and ADMIN_PASSWORD (or ADMIN_PASSWORD_FILE)")
+	}
+	// The development ADMIN_PASSWORD is published in the repository (.env.example); refuse it in
+	// production so a copied dev configuration cannot ship a publicly known administrator password.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "production") &&
+		subtle.ConstantTimeCompare([]byte(password), []byte("AdminIdentra@123")) == 1 {
+		return errors.New("refusing the published development ADMIN_PASSWORD in production: set a unique strong password")
 	}
 
 	created, err := svc.BootstrapGlobalAdmin(ctx, email, password)

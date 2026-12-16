@@ -8,6 +8,11 @@ import (
 )
 
 func validBase64Key() string {
+	// A non-development 32-byte key: the published dev key is rejected in production.
+	return base64.StdEncoding.EncodeToString([]byte("ABCDEF0123456789ABCDEF0123456789"))
+}
+
+func devBase64Key() string {
 	return base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 }
 
@@ -69,6 +74,14 @@ func TestLoadProductionFailFast(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("rejects published development master key in production", func(t *testing.T) {
+		env := cloneMap(base)
+		env["MASTER_KEY"] = devBase64Key()
+		if _, err := Load(mapEnv(env), noFiles); err == nil {
+			t.Fatal("production accepted the published development MASTER_KEY")
+		}
+	})
 
 	t.Run("rejects short master key", func(t *testing.T) {
 		env := cloneMap(base)
