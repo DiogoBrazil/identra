@@ -6,11 +6,11 @@
   <meta name="color-scheme" content="light">
   <title>{{.PageTitle}} — {{.RealmName}}</title>
   <link rel="icon" type="image/png" href="/realms/{{.RealmSlug}}/static/logo-mark.png">
-  <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/auth.css">
+  <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/auth.css?v={{.CSSVersion}}">
   {{if .HasCustomTheme}}
   <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/theme.css">
   {{end}}
-  <script src="/realms/{{.RealmSlug}}/static/auth.js" defer></script>
+  <script src="/realms/{{.RealmSlug}}/static/auth.js?v={{.JSVersion}}" defer></script>
 </head>
 <body data-loading-default="{{.Msg.LoadingDefault}}">
   <progress class="top-progress-bar" aria-label="{{.Msg.LoadingAriaLabel}}"></progress>

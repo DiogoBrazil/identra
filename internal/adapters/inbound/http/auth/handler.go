@@ -6,8 +6,10 @@ package authhttp
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -64,8 +66,11 @@ type Deps struct {
 // Handler serves SSR authentication, registration, and account management pages under /realms/{slug}/...
 type Handler struct {
 	// authCSS and authJS are the embedded static assets, read once; nil when missing.
-	authCSS        []byte
-	authJS         []byte
+	authCSS []byte
+	authJS  []byte
+	// cssVersion and jsVersion are content digests used to bust the browser cache on deploys.
+	cssVersion     string
+	jsVersion      string
 	logoMark       []byte
 	authSvc        inbound.AuthUseCase
 	identitySvc    inbound.IdentityUseCase
@@ -100,6 +105,8 @@ func NewHandler(deps Deps) (*Handler, error) {
 	return &Handler{
 		authCSS:        authCSS,
 		authJS:         authJS,
+		cssVersion:     assetVersion(authCSS),
+		jsVersion:      assetVersion(authJS),
 		logoMark:       logoMark,
 		authSvc:        deps.Auth,
 		identitySvc:    deps.Identity,
@@ -117,6 +124,25 @@ func NewHandler(deps Deps) (*Handler, error) {
 		cookieSecure:   deps.CookieSecure,
 		trustedProxies: deps.TrustedProxies,
 	}, nil
+}
+
+// assetVersion returns a short digest of an embedded asset for its ?v= URL parameter.
+func assetVersion(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:6])
+}
+
+// setAssetHeaders sets the headers of an embedded asset. A ?v= from another build (a page served
+// by a newer instance during a rolling deploy) is not cached, so the old file does not stick
+// under the new URL.
+func setAssetHeaders(w http.ResponseWriter, r *http.Request, contentType, version string) {
+	cacheControl := "public, max-age=3600"
+	if v := r.URL.Query().Get("v"); v != "" && v != version {
+		cacheControl = "no-store"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 }
 
 // RegisterRoutes mounts SSR authentication routes on mux.
@@ -226,18 +252,14 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
+		setAssetHeaders(w, r, "text/css; charset=utf-8", h.cssVersion)
 		_, _ = w.Write(h.authCSS)
 	case "auth.js":
 		if h.authJS == nil {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
+		setAssetHeaders(w, r, "text/javascript; charset=utf-8", h.jsVersion)
 		_, _ = w.Write(h.authJS)
 	case "logo-mark.png":
 		if len(h.logoMark) == 0 {
@@ -1109,6 +1131,8 @@ type pageData struct {
 	HasCustomTheme           bool
 	HasLogo                  bool
 	LogoVersion              string
+	CSSVersion               string
+	JSVersion                string
 	Wide                     bool
 	IsAccountPortal          bool
 	ActiveTab                string
@@ -1247,6 +1271,7 @@ func (h *Handler) renderWithFormAction(w http.ResponseWriter, status int, name s
 		http.Error(w, "template not found", http.StatusInternalServerError)
 		return
 	}
+	data.CSSVersion, data.JSVersion = h.cssVersion, h.jsVersion
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
