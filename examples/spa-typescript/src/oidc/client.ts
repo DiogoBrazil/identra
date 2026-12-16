@@ -248,7 +248,12 @@ export async function getAccessToken(): Promise<string | null> {
 export function refresh(): Promise<Session | null> {
 	refreshing ??= (async () => {
 		const session = currentSession();
-		if (!session?.refreshToken) return null;
+		if (!session?.refreshToken) {
+			if (session && session.expiresAt <= Date.now()) {
+				sessionStorage.removeItem(SESSION);
+			}
+			return null;
+		}
 		try {
 			const tokens = await tokenRequest({
 				grant_type: 'refresh_token',
@@ -277,12 +282,20 @@ export function refresh(): Promise<Session | null> {
  * there; they appear in the ID token only when the application enables it in the console.
  * Like any protected resource, /userinfo requires Authorization: DPoP and a proof with ath.
  */
-export async function userinfo(): Promise<Record<string, unknown>> {
+export async function userinfo(retried = false): Promise<Record<string, unknown>> {
 	const d = await discover();
 	const token = await getAccessToken();
 	if (!token) throw new OAuthError('login_required', 'no session');
 	const proof = await createDPoPProof(await getDPoPKey(), 'GET', d.userinfo_endpoint, { accessToken: token });
 	const res = await fetch(d.userinfo_endpoint, { headers: { Authorization: `DPoP ${token}`, DPoP: proof } });
+	if (res.status === 401 && !retried) {
+		const renewed = await refresh();
+		if (!renewed) {
+			sessionStorage.removeItem(SESSION);
+			throw new OAuthError('login_required', 'session expired', 401);
+		}
+		return userinfo(true);
+	}
 	if (!res.ok) throw new OAuthError('userinfo_failed', res.headers.get('WWW-Authenticate') ?? '', res.status);
 	return res.json();
 }

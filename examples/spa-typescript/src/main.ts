@@ -12,17 +12,21 @@ function escapeHtml(value: unknown): string {
 }
 
 async function home() {
-	const session = currentSession();
+	let session = currentSession();
 	if (!session) {
-		render(`<section>
-			<h1>Acme Web</h1>
-			<p>Exemplo de SPA integrada ao Identra (Authorization Code + PKCE + DPoP).</p>
-			<button id="login">Entrar</button>
-		</section>`);
-		document.getElementById('login')!.onclick = () => void login('/');
+		renderLogin();
 		return;
 	}
-	const profile = await userinfo().catch(() => ({}) as Record<string, unknown>);
+	let profile: Record<string, unknown> = {};
+	try {
+		profile = await userinfo();
+		session = currentSession() ?? session;
+	} catch (err) {
+		if (err instanceof OAuthError && err.code === 'login_required') {
+			renderLogin();
+			return;
+		}
+	}
 	render(`<section>
 		<h1>Olá, ${escapeHtml(profile.name ?? session.claims.sub)}</h1>
 		<p>Dados do perfil (/userinfo):</p>
@@ -43,6 +47,15 @@ async function home() {
 			out.textContent = err instanceof ApiError ? `${err.status} ${err.challenge ?? ''}\n${err.message}` : String(err);
 		}
 	};
+}
+
+function renderLogin() {
+	render(`<section>
+		<h1>Acme Web</h1>
+		<p>Exemplo de SPA integrada ao Identra (Authorization Code + PKCE + DPoP).</p>
+		<button id="login">Entrar</button>
+	</section>`);
+	document.getElementById('login')!.onclick = () => void login('/');
 }
 
 async function route() {
