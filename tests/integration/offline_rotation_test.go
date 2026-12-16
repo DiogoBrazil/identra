@@ -16,7 +16,9 @@ import (
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
 	authusecase "github.com/DiogoBrazil/identra/internal/application/usecase/auth"
 	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
@@ -180,11 +182,29 @@ func TestOfflineRotation(t *testing.T) {
 	check(e)
 	ks := postgres.NewKeyStoreRepository(pool)
 	rotate := func() error { return ks.RotateMasterKey(ctx, cipher, c2, cryptoadapter.NewHKDFIndexHasher(key2)) }
-	// Force failure in the last stage, then verify old keys can still rotate every realm.
+	// Seed an active PostgreSQL rate-limit bucket under the old MASTER_KEY before rotation.
+	rlOld, e := ratelimit.NewPostgresLimiter(ratelimit.PostgresOptions{
+		Pool:   pool,
+		Hasher: ratelimit.NewKeyHasher(key),
+	})
+	check(e)
+	decPreRot, e := rlOld.Allow(ctx, outbound.PolicyAuthLoginFail, r.ID,
+		outbound.RateLimitSubject{Dimension: outbound.DimID, Key: "abc123"},
+	)
+	check(e)
+	if !decPreRot.Allowed {
+		t.Fatal("pre-rotation rate limit allow unexpectedly denied")
+	}
+	// Force failure in the last stage, then verify old keys and rate_limit_buckets survive rollback.
 	jobID := uuid.NewV7()
 	check(out.Enqueue(ctx, notify.OutboxItem{ID: jobID, Channel: "smtp", Template: "email_verification", RecipientEnc: []byte{1}, PayloadEnc: []byte{2}, NextAttemptAt: time.Now()}))
 	if rotate() == nil {
 		t.Fatal("invalid global job did not abort rotation")
+	}
+	var bucketsAfterAbort int
+	check(pool.QueryRow(ctx, "SELECT COUNT(*) FROM rate_limit_buckets").Scan(&bucketsAfterAbort))
+	if bucketsAfterAbort == 0 {
+		t.Fatal("aborted rotation unexpectedly purged rate_limit_buckets")
 	}
 	_, e = ids.LookupByLoginIdentifier(ctx, r.ID, "abc123")
 	check(e)
@@ -198,6 +218,25 @@ func TestOfflineRotation(t *testing.T) {
 		return err
 	}))
 	check(rotate())
+	// Committed rotation must atomically purge unreachable old-key HMAC rows in rate_limit_buckets,
+	// and a limiter initialized with the new MASTER_KEY must operate cleanly immediately after.
+	var bucketsAfterCommit int
+	check(pool.QueryRow(ctx, "SELECT COUNT(*) FROM rate_limit_buckets").Scan(&bucketsAfterCommit))
+	if bucketsAfterCommit != 0 {
+		t.Fatalf("committed rotation left %d orphaned old-key rate_limit_buckets rows", bucketsAfterCommit)
+	}
+	rlNew, e := ratelimit.NewPostgresLimiter(ratelimit.PostgresOptions{
+		Pool:   pool,
+		Hasher: ratelimit.NewKeyHasher(key2),
+	})
+	check(e)
+	decPostRot, e := rlNew.Allow(ctx, outbound.PolicyAuthLoginFail, r.ID,
+		outbound.RateLimitSubject{Dimension: outbound.DimID, Key: "abc123"},
+	)
+	check(e)
+	if !decPostRot.Allowed {
+		t.Fatal("post-rotation rate limiter under new MASTER_KEY failed")
+	}
 	defer func() { check(ks.RotateMasterKey(ctx, c2, cipher, cryptoadapter.NewHKDFIndexHasher(key))) }()
 	check(pool.QueryRow(ctx, "SELECT totp_pending_secret_enc FROM administrators WHERE id=$1", adm).Scan(&enc))
 	_, e = c2.Decrypt("admin_totp_secret", aad, enc)
