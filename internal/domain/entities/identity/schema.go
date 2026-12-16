@@ -48,10 +48,12 @@ var (
 		// OIDC / JWT reserved claims
 		"iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "azp",
 		"auth_time", "acr", "amr", "sid", "jti", "at_hash", "c_hash",
-		// Internal identity / security fields
+		// Internal identity / verification / security / privilege fields
 		"id", "realm_id", "enabled", "locked_until", "schema_version", "version",
 		"created_at", "updated_at", "password", "password_hash", "totp_secret",
-		"is_global_admin", "role", "roles",
+		"totp_pending_secret", "mfa_enabled", "email_verified", "email_verified_at",
+		"phone_number_verified", "pending_email",
+		"is_global_admin", "is_admin", "role", "roles", "permissions", "privileges", "authorities", "scopes",
 	}
 
 	ErrInvalidSchemaDefinition  = errors.New("invalid dynamic user schema definition")
@@ -509,8 +511,8 @@ func ValidateSchemaTransition(prev, next SchemaDefinition) (SchemaImpactReport, 
 	return report, nil
 }
 
-// ClaimSource resolves attrName as the source of a token claim. Sensitive attributes are never
-// released, and the attribute type must be one of allowedTypes when that list is not empty.
+// ClaimSource resolves attrName as the source of a standard OIDC token claim. Sensitive attributes
+// are never released, and the attribute type must be one of allowedTypes when that list is not empty.
 func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (AttributeDefinition, error) {
 	for _, a := range d.Attributes {
 		if a.Name != attrName {
@@ -525,6 +527,20 @@ func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (A
 		return a, nil
 	}
 	return AttributeDefinition{}, fmt.Errorf("%w: attribute %q does not exist in the published schema", ErrInvalidClaimSource, attrName)
+}
+
+// CustomClaimSource resolves attrName for a client's custom ClaimMapping. In addition to ClaimSource
+// checks, it refuses user-editable attributes so end users cannot self-assign values into custom
+// authorization or organizational claims.
+func (d SchemaDefinition) CustomClaimSource(attrName string) (AttributeDefinition, error) {
+	a, err := d.ClaimSource(attrName, nil)
+	if err != nil {
+		return AttributeDefinition{}, err
+	}
+	if a.EditableByUser {
+		return AttributeDefinition{}, fmt.Errorf("%w: attribute %q is editable by user and cannot be mapped to a custom claim", ErrInvalidClaimSource, attrName)
+	}
+	return a, nil
 }
 
 // CheckRemovedAttributes runs against the locked profiles during publication.

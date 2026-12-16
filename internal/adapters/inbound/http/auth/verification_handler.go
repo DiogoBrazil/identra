@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -133,6 +134,80 @@ func (h *Handler) handleVerifyEmailResend(w http.ResponseWriter, r *http.Request
 	}
 	data.Success = msg.VerifyResent
 	h.render(w, r, http.StatusOK, "login.html", data)
+}
+
+// handleResendVerificationPage renders the public form allowing unverified users (including
+// self-registered users without a password yet) to request a new verification link.
+func (h *Handler) handleResendVerificationPage(w http.ResponseWriter, r *http.Request) {
+	rl, ok := h.resolveActiveRealm(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyPublicRead,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
+	authReqID := queryAuthRequestID(r)
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
+	data := h.basePageData(rl, msg, msg.ResendVerifyTitle, false, csrfToken)
+	data.AuthRequestID = authReqID
+	data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
+	if !h.canSendVerification(rl) {
+		data.Error = msg.ResendVerifyUnavailable
+		h.render(w, r, http.StatusNotFound, "resend_verification.html", data)
+		return
+	}
+	data.VerificationResendAvailable = true
+	h.render(w, r, http.StatusOK, "resend_verification.html", data)
+}
+
+// handleResendVerificationSubmit always answers identically regardless of account existence or
+// verification state to prevent account enumeration, except on rate-limit (429) or store outages (503).
+func (h *Handler) handleResendVerificationSubmit(w http.ResponseWriter, r *http.Request) {
+	rl, ok := h.resolveActiveRealm(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.verifyFormCSRF(r, nil) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidForm)
+		return
+	}
+	authReqID := sanitizeAuthRequestID(r.FormValue("auth_request_id"))
+	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
+	data := h.basePageData(rl, msg, msg.ResendVerifyTitle, false, csrfToken)
+	data.AuthRequestID = authReqID
+	data.IdentifierPrompt = h.identifierPrompt(r.Context(), rl, msg)
+	if !h.canSendVerification(rl) {
+		data.Error = msg.ResendVerifyUnavailable
+		h.render(w, r, http.StatusNotFound, "resend_verification.html", data)
+		return
+	}
+	data.VerificationResendAvailable = true
+
+	identifier := strings.TrimSpace(r.FormValue("identifier"))
+	err := h.verify.RequestPublicResend(r.Context(), rl, identifier, h.clientIP(r), authReqID)
+	if errors.Is(err, authentity.ErrRateLimited) {
+		httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
+		data.Error = msg.RateLimited
+		h.render(w, r, http.StatusTooManyRequests, "resend_verification.html", data)
+		return
+	}
+	if errors.Is(err, authentity.ErrRateLimitUnavailable) {
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.FormUnavailable)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "public verification resend failed", "realm", rl.Slug, "error", err)
+	}
+	data.Success = msg.ResendVerifySent
+	h.render(w, r, http.StatusOK, "resend_verification.html", data)
 }
 
 func (h *Handler) renderVerifyForm(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, msg authweb.Messages, csrfToken, token, authReqID string, needsPassword bool, errText string, status int) {

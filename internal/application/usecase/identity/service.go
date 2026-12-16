@@ -321,6 +321,9 @@ func (s *Service) UpdateUser(ctx context.Context, rl realmentity.Realm, actorTyp
 	}
 
 	emailChanged := EmailChanged(current, after, rl.Settings.RecoveryEmailAttribute)
+	if upd.SelfEdit && rl.Settings.RecoveryEmailAttribute != "" && emailChanged {
+		return inbound.UserUpdateResult{}, identityentity.ErrEmailChangeRequiresVerification
+	}
 	verified := current.EmailVerified() && !emailChanged
 	if upd.EmailVerified != nil {
 		verified = *upd.EmailVerified

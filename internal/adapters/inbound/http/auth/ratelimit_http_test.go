@@ -46,7 +46,11 @@ func (e *fixedErrorAuthEnv) ConfirmTOTP(context.Context, realmentity.Realm, uuid
 	return nil, e.err
 }
 func (e *fixedErrorAuthEnv) Available(realmentity.Realm) bool { return true }
+func (e *fixedErrorAuthEnv) CanSend(realmentity.Realm) bool   { return true }
 func (e *fixedErrorAuthEnv) RequestPasswordReset(context.Context, realmentity.Realm, string, string, string) error {
+	return e.err
+}
+func (e *fixedErrorAuthEnv) RequestPublicResend(context.Context, realmentity.Realm, string, string, string) error {
 	return e.err
 }
 
@@ -110,12 +114,15 @@ func TestRegression_AllAuthAndAccountEndpointsReturn429WithDynamicRetryAfterAnd5
 			}
 
 			wrapped := &fixedErrorAuthEnv{testEnv: env, err: tc.err}
+			ecFake := newFakeEmailChangeSvc(env)
+			ecFake.forcedErr = tc.err
 			h, err := NewHandler(Deps{
 				Auth:         wrapped,
 				Identity:     wrapped,
 				Realms:       mapRealmReader{rl.Slug: rl},
 				Recovery:     wrapped,
 				Verification: wrapped,
+				EmailChange:  ecFake,
 				MFA:          wrapped,
 			})
 			if err != nil {
@@ -132,8 +139,11 @@ func TestRegression_AllAuthAndAccountEndpointsReturn429WithDynamicRetryAfterAnd5
 				{"/realms/acme/login", url.Values{"_csrf": {csrfRaw}, "identifier": {"alice@acme.test"}, "password": {"x"}}, false},
 				{"/realms/acme/register", url.Values{"_csrf": {csrfRaw}, "attr_name": {"Alice"}, "attr_email": {"new@acme.test"}}, false},
 				{"/realms/acme/forgot-password", url.Values{"_csrf": {csrfRaw}, "identifier": {"alice@acme.test"}}, false},
+				{"/realms/acme/resend-verification", url.Values{"_csrf": {csrfRaw}, "identifier": {"alice@acme.test"}}, false},
 				{"/realms/acme/account/password", url.Values{"_csrf": {csrfRaw}, "current_password": {"old"}, "new_password": {"NewValidPassword123!"}, "confirm_password": {"NewValidPassword123!"}}, true},
 				{"/realms/acme/account/profile", url.Values{"_csrf": {csrfRaw}, "attr_name": {"Alice"}, "attr_email": {"changed@acme.test"}, "current_password": {"old"}}, true},
+				{"/realms/acme/account/email/change", url.Values{"_csrf": {csrfRaw}, "new_email": {"changed@acme.test"}, "current_password": {"old"}}, true},
+				{"/realms/acme/account/email/resend", url.Values{"_csrf": {csrfRaw}}, true},
 				{"/realms/acme/account/delete", url.Values{"_csrf": {csrfRaw}, "confirm_delete": {"true"}, "current_password": {"old"}}, true},
 				{"/realms/acme/account/mfa/enroll", url.Values{"_csrf": {csrfRaw}, "current_password": {"old"}}, true},
 				{"/realms/acme/account/mfa/confirm", url.Values{"_csrf": {csrfRaw}, "code": {"123456"}}, true},

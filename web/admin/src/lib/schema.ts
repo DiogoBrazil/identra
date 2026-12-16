@@ -22,7 +22,9 @@ export const NAME_RE = /^[a-z][a-z0-9_]{1,48}$/;
 export const RESERVED = new Set([
   'iss', 'sub', 'aud', 'exp', 'iat', 'nbf', 'nonce', 'azp', 'auth_time', 'acr', 'amr', 'sid', 'jti', 'at_hash', 'c_hash',
   'id', 'realm_id', 'enabled', 'locked_until', 'schema_version', 'version', 'created_at', 'updated_at',
-  'password', 'password_hash', 'totp_secret', 'is_global_admin', 'role', 'roles'
+  'password', 'password_hash', 'totp_secret', 'totp_pending_secret', 'mfa_enabled',
+  'email_verified', 'email_verified_at', 'phone_number_verified', 'pending_email',
+  'is_global_admin', 'is_admin', 'role', 'roles', 'permissions', 'privileges', 'authorities', 'scopes'
 ]);
 
 export const MAX_ATTRIBUTES = 50;
@@ -62,7 +64,7 @@ export const PRESETS: {
       unique: true,
       searchable: true,
       login_identifier: true,
-      editable_by_user: false,
+      editable_by_user: true,
       description: 'Seu endereço de e-mail principal.'
     }
   },
@@ -181,7 +183,7 @@ export function starterAttributes(allocKey: () => number): EditableAttribute[] {
         unique: true,
         searchable: true,
         login_identifier: true,
-        editable_by_user: false
+        editable_by_user: true
       },
       false,
       allocKey()

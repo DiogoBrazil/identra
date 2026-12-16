@@ -104,7 +104,7 @@ func BuildClaims(sub ClaimSubject, c cliententity.Client, scopes []string, desti
 		if cliententity.IsReservedClaim(m.TargetClaim) {
 			continue
 		}
-		attr, err := sub.Schema.ClaimSource(m.SourceAttribute, nil)
+		attr, err := sub.Schema.CustomClaimSource(m.SourceAttribute)
 		if err != nil {
 			continue
 		}

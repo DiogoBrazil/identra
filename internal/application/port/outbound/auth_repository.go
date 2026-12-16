@@ -58,3 +58,37 @@ type VerificationTokenRepository interface {
 	CompleteVerification(ctx context.Context, realmID uuid.UUID, tokenHash []byte, emailAttr, newHash string) (uuid.UUID, error)
 	HasPasswordCredential(ctx context.Context, realmID, userID uuid.UUID) (bool, error)
 }
+
+// EmailChangeCreateParams carries the validated state for persisting a new pending e-mail change.
+type EmailChangeCreateParams struct {
+	RealmID            uuid.UUID
+	UserID             uuid.UUID
+	AttributeID        uuid.UUID
+	AttributeName      string
+	OldEmail           string
+	NewEmail           string
+	NewEmailNormalized string
+	RequestedSessionID *uuid.UUID
+	ConfirmTokenHash   []byte
+	CancelTokenHash    []byte
+	ExpiresAt          time.Time
+}
+
+// EmailChangeRepository manages realm-isolated pending e-mail changes and atomic completion.
+type EmailChangeRepository interface {
+	GetPendingEmailChange(ctx context.Context, realmID, userID uuid.UUID) (*authentity.EmailChangeRequest, error)
+	IsUniqueAttributeAvailable(ctx context.Context, realmID, attributeID uuid.UUID, normalizedValue string, excludeUserID uuid.UUID) (bool, error)
+	CreateEmailChangeRequest(ctx context.Context, p EmailChangeCreateParams) (authentity.EmailChangeRequest, error)
+	RotateEmailChangeConfirmToken(ctx context.Context, realmID, userID uuid.UUID, newTokenHash []byte, expiresAt time.Time, cooldown time.Duration) (authentity.EmailChangeRequest, error)
+	CancelPendingEmailChange(ctx context.Context, realmID, userID uuid.UUID) (bool, error)
+	PeekEmailChangeToken(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (authentity.EmailChangePreview, error)
+	CancelEmailChangeByToken(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (uuid.UUID, error)
+	CompleteEmailChange(
+		ctx context.Context,
+		realmID uuid.UUID,
+		tokenHash []byte,
+		expectedSchemaVersion int,
+		callerSessionID *uuid.UUID,
+		buildUpdated func(currentAttrs map[string]any, attrName, newEmail string) (map[string]any, []identityentity.UniqueAttributeEntry, error),
+	) (authentity.EmailChangeResult, error)
+}

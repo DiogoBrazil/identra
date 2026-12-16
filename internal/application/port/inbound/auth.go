@@ -69,6 +69,22 @@ type VerificationUseCase interface {
 	// address, and reports whether it did.
 	SendIfDeliverable(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID) (bool, error)
 	ResendForUser(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, clientIP, authRequestID string) error
+	// RequestPublicResend handles an unauthenticated resend request from the sign-in screen without
+	// revealing whether an account exists or needs verification.
+	RequestPublicResend(ctx context.Context, rl realmentity.Realm, identifier, clientIP, authRequestID string) error
 	InspectToken(ctx context.Context, rl realmentity.Realm, rawToken string) (needsPassword bool, err error)
 	CompleteVerification(ctx context.Context, rl realmentity.Realm, rawToken, newPassword string) error
+}
+
+// EmailChangeUseCase manages the verified self-service e-mail change lifecycle.
+type EmailChangeUseCase interface {
+	CanChange(rl realmentity.Realm) bool
+	GetPending(ctx context.Context, realmID, userID uuid.UUID) (*authentity.EmailChangeRequest, error)
+	RequestChange(ctx context.Context, rl realmentity.Realm, sess authentity.Session, user identityentity.User, newEmail, currentPassword, mfaCode, clientIP string) (authentity.EmailChangeRequest, error)
+	ResendPending(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, clientIP string) (authentity.EmailChangeRequest, error)
+	CancelPending(ctx context.Context, rl realmentity.Realm, userID uuid.UUID) error
+	InspectConfirmToken(ctx context.Context, rl realmentity.Realm, rawToken string) (authentity.EmailChangePreview, error)
+	CompleteChange(ctx context.Context, rl realmentity.Realm, rawToken string, callerSessionID *uuid.UUID) (authentity.EmailChangeResult, error)
+	InspectCancelToken(ctx context.Context, rl realmentity.Realm, rawToken string) (authentity.EmailChangePreview, error)
+	CancelByToken(ctx context.Context, rl realmentity.Realm, rawToken string) error
 }

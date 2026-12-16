@@ -138,6 +138,7 @@ func RunServe() error {
 	mfaRepo := postgres.NewMFARepository(pool)
 	actionTokenRepo := postgres.NewActionTokenRepository(pool)
 	verificationRepo := postgres.NewVerificationTokenRepository(pool)
+	emailChangeRepo := postgres.NewEmailChangeRepository(pool)
 
 	// Core application use cases
 	auditUC := auditusecase.NewService(auditRepo)
@@ -174,6 +175,7 @@ func RunServe() error {
 	// Optional SMTP notification outbox worker
 	var recoveryNotifier inbound.RecoveryNotifier
 	var verificationNotifier inbound.VerificationNotifier
+	var emailChangeNotifier inbound.EmailChangeNotifier
 	if cfg.SMTP.Enabled() {
 		sender, err := mail.NewSMTPSender(mail.SMTPConfig{
 			Host:             cfg.SMTP.Host,
@@ -190,6 +192,7 @@ func RunServe() error {
 		notifyUC := notifyusecase.NewService(postgres.NewOutboxRepository(pool), cipher, sender)
 		recoveryNotifier = notifyUC
 		verificationNotifier = notifyUC
+		emailChangeNotifier = notifyUC
 		go notifyUC.Run(ctx, 5*time.Second, logger)
 		logger.Info("password reset e-mail delivery enabled", "smtp_host", cfg.SMTP.Host, "smtp_tls", cfg.SMTP.TLSMode)
 	}
@@ -230,6 +233,18 @@ func RunServe() error {
 		MFA:         mfaUC,
 		Verify:      verificationUC,
 	})
+	emailChangeUC := authusecase.NewEmailChangeService(authusecase.EmailChangeDeps{
+		Repo:        emailChangeRepo,
+		Identity:    identityUC,
+		Auth:        authUC,
+		IndexHasher: indexHasher,
+		Notifier:    emailChangeNotifier,
+		RateLimiter: rateLimiter,
+		Logout:      oidcRepo,
+		Tx:          txManager,
+		Audit:       auditUC,
+		PublicBase:  cfg.PublicBaseURL,
+	})
 
 	// Inbound HTTP handlers (all explicit constructor DI, zero setters)
 	adminHandler := adminhttp.NewHandler(adminhttp.Deps{
@@ -261,6 +276,7 @@ func RunServe() error {
 		Clients:        clientUC,
 		Recovery:       recoveryUC,
 		Verification:   verificationUC,
+		EmailChange:    emailChangeUC,
 		MFA:            mfaUC,
 		RateLimiter:    rateLimiter,
 		MFACookieKey:   mfaCookieKey[:],

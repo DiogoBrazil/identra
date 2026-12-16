@@ -86,6 +86,37 @@ func RenderTemplate(name string, payload map[string]any) (string, string) {
 			"Sua conta em " + realmName + " precisa de um e-mail confirmado antes do primeiro acesso.\r\n\r\n" +
 				action + "\r\n" + link + "\r\n\r\n" +
 				"O link pode ser usado uma única vez. Se você não esperava este e-mail, ignore-o.\r\n"
+	case "email_change_confirm":
+		link, _ := payload["link"].(string)
+		realmName, _ := payload["realm"].(string)
+		locale, _ := payload["locale"].(string)
+		if locale == "en" {
+			return "Confirm your new e-mail — " + realmName,
+				"A request was made to change the e-mail address of your " + realmName + " account to this address.\r\n\r\n" +
+					"Open the link below within 24 hours to confirm the change:\r\n" + link + "\r\n\r\n" +
+					"The link works only once. Your previous e-mail remains active until you confirm.\r\n" +
+					"If you did not request this change, ignore this message.\r\n"
+		}
+		return "Confirme seu novo e-mail — " + realmName,
+			"Foi solicitada a alteração do endereço de e-mail da sua conta em " + realmName + " para este endereço.\r\n\r\n" +
+				"Abra o link abaixo em até 24 horas para confirmar a alteração:\r\n" + link + "\r\n\r\n" +
+				"O link pode ser usado uma única vez. Seu e-mail anterior continua ativo até a confirmação.\r\n" +
+				"Se você não solicitou esta alteração, ignore esta mensagem.\r\n"
+	case "email_change_notice":
+		cancelLink, _ := payload["cancel_link"].(string)
+		newEmail, _ := payload["new_email"].(string)
+		realmName, _ := payload["realm"].(string)
+		locale, _ := payload["locale"].(string)
+		if locale == "en" {
+			return "Security alert: e-mail change requested — " + realmName,
+				"We received a request to change the e-mail address of your " + realmName + " account to " + newEmail + ".\r\n\r\n" +
+					"If this was you, no action is needed here: simply confirm the link sent to the new address.\r\n\r\n" +
+					"If you did NOT request this change, cancel it immediately using the link below and change your password:\r\n" + cancelLink + "\r\n"
+		}
+		return "Alerta de segurança: alteração de e-mail solicitada — " + realmName,
+			"Recebemos uma solicitação para alterar o endereço de e-mail da sua conta em " + realmName + " para " + newEmail + ".\r\n\r\n" +
+				"Se foi você quem solicitou, nenhuma ação é necessária neste e-mail: basta confirmar pelo link enviado ao novo endereço.\r\n\r\n" +
+				"Se você NÃO reconhece esta solicitação, cancele imediatamente pelo link abaixo e altere sua senha:\r\n" + cancelLink + "\r\n"
 	default:
 		return "Identra security notification", "Notification: " + name
 	}

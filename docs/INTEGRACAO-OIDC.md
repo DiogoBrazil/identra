@@ -154,3 +154,9 @@ O api-to-test implementa este fluxo em `internal/adapters/identra/management.go`
 | `400` em caminho com `//`, `%2F`, `..` | Alvo ambíguo: o Identra não normaliza caminhos. |
 | `429` | Limite de taxa excedido (políticas por endpoint combinando `ip_prefix` e dimensões individualizadas como `client_id` ou `sub`, com separação leitura/escrita na API de gestão e contadores compartilhados em PostgreSQL nos fluxos críticos de login/MFA/SMTP). Respeite o header dinâmico `Retry-After`. |
 | `503` | Banco indisponível, prazo de 20 s excedido ou indisponibilidade do store fail-closed de rate limiting em PostgreSQL (`temporarily_unavailable`). Tente de novo com credenciais novas. |
+
+### Alteração de e-mail pelo usuário e impacto em claims/sessões
+
+- A claim permanente `sub` (`user.id`) **nunca muda** quando o usuário altera seu e-mail no portal `/account`.
+- Enquanto a alteração está pendente de confirmação, `/userinfo`, ID tokens e novos access tokens continuam emitindo o e-mail anterior verificado (`email_verified: true`).
+- Após a confirmação atômica do novo e-mail, `/userinfo` e novos tokens emitem imediatamente o novo endereço com `email_verified: true`. Todas as sessões e refresh tokens de outros dispositivos (ou todas as sessões, caso confirmado em outro navegador) são revogados atomicamente com envio de **OIDC Back-Channel Logout** aos clientes cadastrados; tokens de acesso opacos e `/introspect` refletem a revogação na hora (JWTs `at+jwt` validados localmente expiram ao fim do TTL curto).

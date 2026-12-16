@@ -3,8 +3,10 @@ package auth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -44,7 +46,11 @@ type VerificationService struct {
 	audit       inbound.AuditUseCase
 	publicBase  string
 	now         func() time.Time
+	inflight    sync.WaitGroup
 }
+
+// Wait blocks until any asynchronous public resend deliveries have finished (used in tests).
+func (s *VerificationService) Wait() { s.inflight.Wait() }
 
 // NewVerificationService constructs a VerificationService with explicit dependencies.
 func NewVerificationService(deps VerificationDeps) *VerificationService {
@@ -130,6 +136,50 @@ func (s *VerificationService) ResendForUser(ctx context.Context, rl realmentity.
 		return err
 	}
 	if user.EmailVerified() || !user.Enabled {
+		return nil
+	}
+	return s.SendVerification(ctx, rl, user, auditentity.ActorUser, &user.ID, authRequestID)
+}
+
+// verifyResendDeliveryTimeout bounds the background work of a public verification resend request.
+const verifyResendDeliveryTimeout = 10 * time.Second
+
+// RequestPublicResend accepts an unauthenticated resend request from the sign-in flow and performs
+// account lookup + mail queueing asynchronously so response latency never reveals account existence.
+func (s *VerificationService) RequestPublicResend(ctx context.Context, rl realmentity.Realm, identifier, clientIP, authRequestID string) error {
+	if !s.CanSend(rl) {
+		return authentity.ErrVerificationUnavailable
+	}
+	subjects := []outbound.RateLimitSubject{
+		{Dimension: outbound.DimIPPrefix, Key: clientIP},
+	}
+	if normID := rateLimitKey(identifier); normID != "" {
+		subjects = append(subjects, outbound.RateLimitSubject{Dimension: outbound.DimID, Key: normID})
+	}
+	if err := allowRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthVerifyResendPublic, rl.ID, subjects...); err != nil {
+		return err
+	}
+	s.inflight.Add(1)
+	go func() {
+		defer s.inflight.Done()
+		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), verifyResendDeliveryTimeout)
+		defer cancel()
+		if err := s.deliverPublicResend(bg, rl, identifier, authRequestID); err != nil {
+			slog.ErrorContext(bg, "public verification resend failed", "realm", rl.Slug, "error", err)
+		}
+	}()
+	return nil
+}
+
+func (s *VerificationService) deliverPublicResend(ctx context.Context, rl realmentity.Realm, identifier, authRequestID string) error {
+	user, err := s.identity.LookupByLoginIdentifier(ctx, rl.ID, identifier)
+	if err != nil || !user.Enabled || user.EmailVerified() {
+		return nil
+	}
+	// Canonical per-user cap prevents multi-identifier mail bombing silently.
+	if err := allowRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthVerifyResend, rl.ID,
+		outbound.RateLimitSubject{Dimension: outbound.DimUser, Key: user.ID.String()},
+	); err != nil {
 		return nil
 	}
 	return s.SendVerification(ctx, rl, user, auditentity.ActorUser, &user.ID, authRequestID)

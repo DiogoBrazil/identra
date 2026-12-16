@@ -764,6 +764,17 @@ func (e *testEnv) CanSend(rl realmentity.Realm) bool {
 	return e.verifyCanSend && authentity.EmailVerificationRequired(rl)
 }
 
+func (e *testEnv) RequestPublicResend(ctx context.Context, rl realmentity.Realm, identifier, clientIP, authRequestID string) error {
+	if !e.CanSend(rl) {
+		return authentity.ErrVerificationUnavailable
+	}
+	u, err := e.LookupByLoginIdentifier(ctx, rl.ID, identifier)
+	if err != nil || !u.Enabled || u.EmailVerified() {
+		return nil
+	}
+	return e.ResendForUser(ctx, rl, u.ID, clientIP, authRequestID)
+}
+
 func (e *testEnv) SendVerification(_ context.Context, rl realmentity.Realm, user identityentity.User, _ string, _ *uuid.UUID, authRequestID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -1,0 +1,40 @@
+{{define "content"}}
+<h1 id="verify-email-change-heading">{{.Msg.VerifyEmailChangeTitle}}</h1>
+<p class="subtitle">{{.Msg.VerifyEmailChangeSubtitle}}</p>
+
+{{if .Error}}
+<div class="alert alert-error" role="alert">
+  <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
+    <path d="M12 9.5v4"/>
+    <circle cx="12" cy="16.8" r="0.6" fill="currentColor"/>
+  </svg>
+  <span>{{.Error}}</span>
+</div>
+{{end}}
+
+{{if .EmailChangePreview}}
+<dl class="email-change-preview">
+  {{if .EmailChangePreview.OldEmail}}
+  <div class="email-change-preview-row">
+    <dt>{{.Msg.VerifyEmailChangeCurrentLabel}}</dt>
+    <dd class="font-mono">{{.EmailChangePreview.OldEmail}}</dd>
+  </div>
+  {{end}}
+  <div class="email-change-preview-row">
+    <dt>{{.Msg.VerifyEmailChangeNewLabel}}</dt>
+    <dd class="font-mono email-change-preview-new">{{.EmailChangePreview.NewEmail}}</dd>
+  </div>
+</dl>
+{{end}}
+
+<form method="post" action="/realms/{{.RealmSlug}}/verify-email-change" aria-labelledby="verify-email-change-heading">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  <input type="hidden" name="token" value="{{.ResetToken}}">
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingConfirmEmailChange}}">{{.Msg.VerifyEmailChangeButton}}</button>
+</form>
+
+<div class="footer-link">
+  <a href="/realms/{{.RealmSlug}}/login">{{.Msg.BackToLogin}}</a>
+</div>
+{{end}}

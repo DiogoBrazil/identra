@@ -229,6 +229,9 @@ func (s *Service) CompleteMFALogin(ctx context.Context, rl realmentity.Realm, us
 	if !user.CanSignInAt(s.now()) {
 		return authentity.AuthResult{}, authentity.ErrInvalidCredentials
 	}
+	if authentity.EmailVerificationRequired(rl) && !user.EmailVerified() {
+		return authentity.AuthResult{User: user}, authentity.ErrEmailNotVerified
+	}
 	return s.issueSessionWithAMR(ctx, rl, user, userAgent, "", "", []string{"pwd", "otp"}, "urn:identra:acr:mfa")
 }
 
@@ -347,6 +350,9 @@ func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, raw
 	}
 	now := s.now()
 	if sess.RevokedAt != nil || now.After(sess.ExpiresAt) || now.After(sess.IdleExpiresAt) || !user.CanSignInAt(now) {
+		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
+	}
+	if authentity.EmailVerificationRequired(rl) && !user.EmailVerified() {
 		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
 	}
 	if rl.Settings.MFARequired() && !slices.Contains(sess.AMR, "otp") {

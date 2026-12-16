@@ -51,4 +51,9 @@
   {{.Msg.NoAccountPrompt}} <a href="/realms/{{.RealmSlug}}/register{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.RegisterLink}}</a>
 </div>
 {{end}}
+{{if .VerificationResendAvailable}}
+<div class="footer-link login-aux-link">
+  <a href="/realms/{{.RealmSlug}}/resend-verification{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.ResendVerifyLink}}</a>
+</div>
+{{end}}
 {{end}}

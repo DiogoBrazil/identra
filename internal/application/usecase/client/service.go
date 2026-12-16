@@ -558,7 +558,7 @@ func (s *Service) validateClaimSources(ctx context.Context, realmID uuid.UUID, s
 		return err
 	}
 	for _, m := range settings.ClaimMappings {
-		if _, err := sv.Definition.ClaimSource(m.SourceAttribute, nil); err != nil {
+		if _, err := sv.Definition.CustomClaimSource(m.SourceAttribute); err != nil {
 			return fmt.Errorf("%w: claim %q: %v", cliententity.ErrInvalidClientConfig, m.TargetClaim, err)
 		}
 	}

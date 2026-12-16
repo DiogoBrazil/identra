@@ -141,3 +141,17 @@ func TestBuildClaimsReleasesEmailVerifiedWithEmail(t *testing.T) {
 		t.Fatalf("an address other than the verified one is never reported verified, got %v", got)
 	}
 }
+
+func TestBuildClaimsRejectsUserEditableCustomClaimMapping(t *testing.T) {
+	sub := claimTestSubject(map[string]string{})
+	sub.Schema.Attributes = append(sub.Schema.Attributes, identityentity.AttributeDefinition{
+		Name: "self_group", Type: identityentity.TypeString, EditableByUser: true, VisibleToUser: true,
+	})
+	sub.Attributes["self_group"] = "admins"
+	c := cliententity.Client{Settings: cliententity.Settings{ClaimMappings: []cliententity.ClaimMapping{
+		{SourceAttribute: "self_group", TargetClaim: "groups", RequiredScope: "openid", Destinations: []string{cliententity.DestinationUserInfo, cliententity.DestinationIDToken, cliententity.DestinationAccessToken}},
+	}}}
+	if got := oidcentity.BuildClaims(sub, c, []string{"openid"}, cliententity.DestinationUserInfo); got["groups"] != nil {
+		t.Fatalf("user-editable attribute must never be released as a custom claim, got %v", got)
+	}
+}

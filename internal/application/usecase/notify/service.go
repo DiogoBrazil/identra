@@ -101,6 +101,27 @@ func (s *Service) EnqueueEmailVerification(ctx context.Context, realmID uuid.UUI
 	return err
 }
 
+// EnqueueEmailChangeConfirm implements inbound.EmailChangeNotifier.
+func (s *Service) EnqueueEmailChangeConfirm(ctx context.Context, realmID uuid.UUID, newEmail, confirmLink, realmName, locale string) error {
+	_, err := s.Enqueue(ctx, &realmID, "smtp", newEmail, "email_change_confirm", map[string]any{
+		"link":   confirmLink,
+		"realm":  realmName,
+		"locale": locale,
+	})
+	return err
+}
+
+// EnqueueEmailChangeNotice implements inbound.EmailChangeNotifier.
+func (s *Service) EnqueueEmailChangeNotice(ctx context.Context, realmID uuid.UUID, oldEmail, newEmail, cancelLink, realmName, locale string) error {
+	_, err := s.Enqueue(ctx, &realmID, "smtp", oldEmail, "email_change_notice", map[string]any{
+		"new_email":   newEmail,
+		"cancel_link": cancelLink,
+		"realm":       realmName,
+		"locale":      locale,
+	})
+	return err
+}
+
 // Run polls the outbox until ctx is canceled, delivering pending notifications in batches.
 func (s *Service) Run(ctx context.Context, pollInterval time.Duration, logger inbound.NotifyLogger) {
 	if pollInterval <= 0 {

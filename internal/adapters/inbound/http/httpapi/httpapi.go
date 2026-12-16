@@ -167,7 +167,7 @@ func WriteIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 		WriteProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "User was modified concurrently")
 	case errors.Is(err, identityentity.ErrSchemaNotPublished):
 		WriteProblem(w, r, http.StatusPreconditionFailed, "schema_not_published", "Realm has no published user schema")
-	case errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrProfileTooLarge), errors.Is(err, identityentity.ErrAttributeNotEditable):
+	case errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrProfileTooLarge), errors.Is(err, identityentity.ErrAttributeNotEditable), errors.Is(err, identityentity.ErrEmailChangeRequiresVerification):
 		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 	default:
 		WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Operation failed")

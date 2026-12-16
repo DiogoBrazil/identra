@@ -326,7 +326,26 @@ func (r *IdentityRepository) UpdateUser(ctx context.Context, realmID, userID uui
 		if _, err := tx.Exec(ctx, `DELETE FROM user_unique_attributes WHERE realm_id = $1 AND user_id = $2`, realmID, userID); err != nil {
 			return fmt.Errorf("clear unique attributes: %w", err)
 		}
-		return insertUniqueEntries(ctx, tx, realmID, userID, uniqueEntries)
+		if err := insertUniqueEntries(ctx, tx, realmID, userID, uniqueEntries); err != nil {
+			return err
+		}
+		// If an admin or management update changed the user's e-mail attribute directly, retire any
+		// stale pending self-service e-mail change request whose old_email no longer matches.
+		if _, err := tx.Exec(ctx, `
+			WITH superseded AS (
+				UPDATE email_change_requests
+				SET status = 'superseded', updated_at = clock_timestamp()
+				WHERE realm_id = $1 AND user_id = $2 AND status = 'pending'
+				  AND lower(btrim(COALESCE($3::jsonb ->> attribute_name, ''))) <> lower(btrim(old_email))
+				RETURNING id
+			)
+			UPDATE action_tokens
+			SET consumed_at = clock_timestamp()
+			WHERE realm_id = $1 AND request_id IN (SELECT id FROM superseded) AND consumed_at IS NULL
+		`, realmID, userID, attrBytes); err != nil {
+			return fmt.Errorf("retire stale email change requests: %w", err)
+		}
+		return nil
 	})
 	return updated, err
 }

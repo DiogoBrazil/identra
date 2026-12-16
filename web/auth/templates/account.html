@@ -204,6 +204,7 @@
                 {{end}}
               </div>
 
+              {{if .NeedsProfileReauth}}
               <div class="portal-reauth-panel">
                 <p class="portal-reauth-hint" id="hint_reauth_profile">{{.Msg.ReauthToChangeIdentifierHint}}</p>
                 <div class="portal-field-pair">
@@ -219,14 +220,136 @@
                   {{end}}
                 </div>
               </div>
+              {{end}}
 
               <div class="portal-card-footer">
                 <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingSaveProfile}}">{{.Msg.SaveProfileButton}}</button>
               </div>
             </form>
           </section>
-          {{else if .ReadOnlyFields}}
+          {{else if and .ReadOnlyFields (not .AccountEmail)}}
           <p class="portal-inline-note">{{.Msg.NoEditableFieldsNote}}</p>
+          {{end}}
+
+          {{if .AccountEmail}}
+          <section class="portal-card portal-card-section" aria-labelledby="account-email-heading">
+            <div class="portal-card-header portal-card-header-split">
+              <div>
+                <div class="portal-section-heading">
+                  <span class="portal-step-badge" aria-hidden="true">{{if .EditableFields}}2{{else}}1{{end}}</span>
+                  <h2 id="account-email-heading">{{.Msg.AccountEmailHeading}}</h2>
+                </div>
+                <p class="portal-card-desc">{{.Msg.AccountEmailSubtitle}}</p>
+              </div>
+              {{if .AccountEmail.Verified}}
+              <span class="status-pill status-pill-verified status-pill-xs">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m5 12.5 4.2 4.2L19 7"/>
+                </svg>
+                <span>{{.Msg.EmailVerifiedBadge}}</span>
+              </span>
+              {{else}}
+              <span class="status-pill status-pill-unverified status-pill-xs">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"/>
+                  <path d="M12 8v4"/>
+                  <circle cx="12" cy="16" r="0.6" fill="currentColor"/>
+                </svg>
+                <span>{{.Msg.EmailNotVerifiedBadge}}</span>
+              </span>
+              {{end}}
+            </div>
+
+            <div class="portal-email-summary">
+              <div class="portal-email-current">
+                <span class="portal-email-kicker">{{.AccountEmail.Label}}</span>
+                <span class="portal-email-value font-mono">{{if .AccountEmail.Value}}{{.AccountEmail.Value}}{{else}}{{.Msg.EmptyFieldValue}}{{end}}</span>
+              </div>
+              {{if .PendingEmailChange}}
+              <span class="status-pill status-pill-pending status-pill-xs">{{.Msg.PendingEmailHeading}}</span>
+              {{end}}
+            </div>
+
+            {{if .PendingEmailChange}}
+            <div class="portal-pending-email" role="region" aria-labelledby="pending-email-heading">
+              <div class="portal-pending-email-header">
+                <svg class="portal-pending-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="14" rx="2"/>
+                  <path d="m4 7 8 6 8-6"/>
+                </svg>
+                <div>
+                  <h3 id="pending-email-heading">{{.Msg.PendingEmailHeading}}</h3>
+                  <p class="portal-pending-email-desc">{{.Msg.PendingEmailNotice}}</p>
+                </div>
+              </div>
+
+              <dl class="portal-pending-meta">
+                <div>
+                  <dt>{{.Msg.PendingEmailLabel}}</dt>
+                  <dd class="font-mono">{{.PendingEmailChange.NewEmail}}</dd>
+                </div>
+                <div>
+                  <dt>{{.Msg.PendingEmailExpiresLabel}}</dt>
+                  <dd>{{.PendingEmailChange.ExpiresAt}}</dd>
+                </div>
+              </dl>
+
+              <div class="portal-pending-actions">
+                {{if .EmailChangeAvailable}}
+                <form method="post" action="/realms/{{.RealmSlug}}/account/email/resend" aria-label="{{.Msg.PendingEmailResendButton}}">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <button class="btn btn-secondary btn-sm btn-auto" type="submit" data-loading-text="{{.Msg.LoadingResendVerify}}">{{.Msg.PendingEmailResendButton}}</button>
+                </form>
+                {{end}}
+                <form method="post" action="/realms/{{.RealmSlug}}/account/email/cancel" aria-label="{{.Msg.PendingEmailCancelButton}}">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <button class="btn btn-outline-danger btn-sm btn-auto" type="submit" data-loading-text="{{.Msg.LoadingCancelEmailChange}}">{{.Msg.PendingEmailCancelButton}}</button>
+                </form>
+              </div>
+            </div>
+            {{end}}
+
+            {{if .AccountEmail.CanSelfChange}}
+            <details class="portal-disclosure portal-email-disclosure" {{if .OpenEmailChange}}open{{end}}>
+              <summary class="portal-disclosure-summary">
+                <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+                <span class="disclosure-summary-text">
+                  <span class="disclosure-title">{{.Msg.ChangeEmailSummary}}</span>
+                  <span class="disclosure-desc">{{.Msg.ChangeEmailHint}}</span>
+                </span>
+              </summary>
+              <div class="portal-disclosure-body">
+                <form method="post" action="/realms/{{.RealmSlug}}/account/email/change" aria-labelledby="account-email-heading">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <div class="field">
+                    <label for="new_email">{{.Msg.NewEmailLabel}}<span class="required-mark" aria-hidden="true">*</span></label>
+                    <input id="new_email" name="new_email" type="email" value="{{.EmailChangeNewValue}}" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="320" required aria-describedby="hint_email_change">
+                    <span class="hint" id="hint_email_change">{{.Msg.ChangeEmailHint}}</span>
+                  </div>
+                  <div class="portal-field-pair">
+                    <div class="field">
+                      <label for="email_change_password">{{.Msg.CurrentPasswordLabel}}<span class="required-mark" aria-hidden="true">*</span></label>
+                      <input id="email_change_password" name="current_password" type="password" autocomplete="current-password" required>
+                    </div>
+                    {{if .MFAEnabled}}
+                    <div class="field">
+                      <label for="email_change_mfa_code">{{.Msg.MFACodeLabel}}<span class="required-mark" aria-hidden="true">*</span></label>
+                      <input id="email_change_mfa_code" class="otp-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required>
+                    </div>
+                    {{end}}
+                  </div>
+                  <div class="portal-card-footer">
+                    <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingRequestEmailChange}}">{{.Msg.ChangeEmailSubmitButton}}</button>
+                  </div>
+                </form>
+              </div>
+            </details>
+            {{else if .AccountEmail.Editable}}
+            <p class="portal-inline-note portal-note-flush">{{.Msg.EmailChangeUnavailableNote}}</p>
+            {{end}}
+          </section>
           {{end}}
 
           {{if .ReadOnlyFields}}
@@ -234,7 +357,7 @@
             <div class="portal-card-header portal-card-header-split">
               <div>
                 <div class="portal-section-heading">
-                  <span class="portal-step-badge portal-step-badge-muted" aria-hidden="true">{{if .EditableFields}}2{{else}}1{{end}}</span>
+                  <span class="portal-step-badge portal-step-badge-muted" aria-hidden="true">{{if and .EditableFields .AccountEmail}}3{{else if or .EditableFields .AccountEmail}}2{{else}}1{{end}}</span>
                   <h2 id="account-managed">{{.Msg.ManagedProfileHeading}}</h2>
                 </div>
                 <p class="portal-card-desc">{{.Msg.ManagedProfileNote}}</p>
@@ -274,7 +397,7 @@
           </section>
           {{end}}
 
-          {{if and (not .EditableFields) (not .ReadOnlyFields)}}
+          {{if and (not .EditableFields) (not .ReadOnlyFields) (not .AccountEmail)}}
           <section class="portal-card">
             <p class="panel-note portal-note-flush">{{.Msg.NoProfileFieldsNote}}</p>
           </section>

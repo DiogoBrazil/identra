@@ -874,10 +874,12 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 	return redirectURI, nil
 }
 
-// activeSessionSQL is the SQL form of a usable sign-in: the user enabled and not locked, the session
-// neither revoked, expired nor idle, and a second factor in its AMR when the realm requires MFA. It
-// expects the aliases u (users), us (user_sessions) and rl (realms).
+// activeSessionSQL is the SQL form of a usable sign-in: the user enabled and not locked, verified
+// when the realm requires e-mail verification, the session neither revoked, expired nor idle, and
+// a second factor in its AMR when the realm requires MFA. It expects the aliases u (users),
+// us (user_sessions) and rl (realms).
 const activeSessionSQL = `u.enabled AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
+			  AND (COALESCE(rl.settings->>'recovery_email_attribute', '') = '' OR u.email_verified_at IS NOT NULL)
 			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
 			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(us.amr))`
 

@@ -17,10 +17,14 @@ import (
 const (
 	PurposePasswordReset          = "password_reset"
 	PurposeIdentifierVerification = "identifier_verification"
+	PurposeEmailChange            = "email_change"
+	PurposeEmailChangeCancel      = "email_change_cancel"
 	UserTOTPPurpose               = "user_totp_secret"
 	RecoveryCodeCount             = 10
 	PasswordResetTTL              = 15 * time.Minute
 	EmailVerificationTTL          = 24 * time.Hour
+	EmailChangeTTL                = 24 * time.Hour
+	EmailChangeResendCooldown     = 60 * time.Second
 )
 
 var (
@@ -44,6 +48,11 @@ var (
 	ErrVerificationUnavailable = errors.New("e-mail verification is not available for this realm")
 	ErrNoEmailAddress          = errors.New("user has no e-mail address")
 	ErrPasswordRequired        = errors.New("a password must be chosen to complete verification")
+	ErrEmailChangeUnavailable  = errors.New("e-mail change is not available for this realm")
+	ErrEmailChangeNotEditable  = errors.New("e-mail address is managed by the organization")
+	ErrEmailChangeSameAddress  = errors.New("new e-mail address matches the current address")
+	ErrEmailChangeNoPending    = errors.New("no pending e-mail change request")
+	ErrEmailChangeCooldown     = errors.New("please wait before requesting another confirmation e-mail")
 )
 
 // RateLimitError wraps ErrRateLimited with the exact wait duration until the next token refills.
@@ -130,6 +139,41 @@ type VerificationToken struct {
 	UserID      uuid.UUID
 	TargetValue string
 	HasPassword bool
+}
+
+// EmailChangeRequest represents an active or historical self-service e-mail change request.
+type EmailChangeRequest struct {
+	ID                 uuid.UUID
+	RealmID            uuid.UUID
+	UserID             uuid.UUID
+	AttributeID        uuid.UUID
+	AttributeName      string
+	OldEmail           string
+	NewEmail           string
+	NewEmailNormalized string
+	RequestedSessionID *uuid.UUID
+	Status             string
+	ExpiresAt          time.Time
+	LastSentAt         time.Time
+	CreatedAt          time.Time
+}
+
+// EmailChangePreview holds read-only information shown on GET confirmation or veto pages.
+type EmailChangePreview struct {
+	RequestID uuid.UUID
+	UserID    uuid.UUID
+	OldEmail  string
+	NewEmail  string
+	ExpiresAt time.Time
+}
+
+// EmailChangeResult summarizes the outcome of confirming an e-mail change.
+type EmailChangeResult struct {
+	UserID              uuid.UUID
+	NewEmail            string
+	PreservedSession    bool
+	RevokedSessionCount int
+	LogoutTargets       []LogoutTarget
 }
 
 // EmailVerificationRequired reports whether users of rl must verify their e-mail before signing in.

@@ -199,6 +199,57 @@ type Messages struct {
 	LoadingRevokeAll             string
 	LoadingDeleteAccount         string
 	LoadingLogout                string
+	LoadingRequestEmailChange    string
+	LoadingCancelEmailChange     string
+	LoadingConfirmEmailChange    string
+	AccountEmailHeading          string
+	AccountEmailSubtitle         string
+	CurrentEmailLabel            string
+	EmailNotVerifiedBadge        string
+	PendingEmailHeading          string
+	PendingEmailLabel            string
+	PendingEmailExpiresLabel     string
+	PendingEmailNotice           string
+	PendingEmailResendButton     string
+	PendingEmailCancelButton     string
+	ChangeEmailSummary           string
+	ChangeEmailHint              string
+	NewEmailLabel                string
+	ChangeEmailSubmitButton      string
+	EmailChangeUnavailableNote   string
+	EmailChangeRequestedSuccess  string
+	EmailChangeResentSuccess     string
+	EmailChangeCancelledSuccess  string
+	EmailChangeConfirmedSuccess  string
+	EmailChangeSameError         string
+	EmailChangeDuplicateError    string
+	EmailChangeInvalidError      string
+	EmailChangeCooldownError     string
+	EmailChangeNotEditableError  string
+	EmailChangeDeliveryError     string
+	EmailChangeNoPendingError    string
+	ProfileDuplicateError        string
+	ProfileConflictError         string
+	ProfileValidationError       string
+	ProfileNotEditableError      string
+	VerifyEmailChangeTitle       string
+	VerifyEmailChangeSubtitle    string
+	VerifyEmailChangeCurrentLabel string
+	VerifyEmailChangeNewLabel    string
+	VerifyEmailChangeButton      string
+	VerifyEmailChangeInvalid     string
+	VerifyEmailChangeDoneLogin   string
+	CancelEmailChangeTitle       string
+	CancelEmailChangeSubtitle    string
+	CancelEmailChangeButton      string
+	CancelEmailChangeDone        string
+	CancelEmailChangeInvalid     string
+	ResendVerifyLink             string
+	ResendVerifyTitle            string
+	ResendVerifySubtitle         string
+	ResendVerifyButton           string
+	ResendVerifySent             string
+	ResendVerifyUnavailable      string
 }
 
 var translations = map[string]Messages{
@@ -393,8 +444,59 @@ var translations = map[string]Messages{
 		LoadingUpdatePassword:        "Atualizando senha…",
 		LoadingRevokeSession:         "Encerrando sessão…",
 		LoadingRevokeAll:             "Encerrando todas as sessões…",
-		LoadingDeleteAccount:         "Excluindo conta…",
-		LoadingLogout:                "Saindo…",
+		LoadingDeleteAccount:          "Excluindo conta…",
+		LoadingLogout:                 "Saindo…",
+		LoadingRequestEmailChange:     "Solicitando alteração…",
+		LoadingCancelEmailChange:      "Cancelando alteração…",
+		LoadingConfirmEmailChange:     "Confirmando e-mail…",
+		AccountEmailHeading:           "E-mail da conta",
+		AccountEmailSubtitle:          "Usado para autenticação, verificação e alertas de segurança.",
+		CurrentEmailLabel:             "E-mail atual",
+		EmailNotVerifiedBadge:         "Não verificado",
+		PendingEmailHeading:           "Alteração de e-mail pendente",
+		PendingEmailLabel:             "Novo e-mail pendente",
+		PendingEmailExpiresLabel:      "Link válido até",
+		PendingEmailNotice:            "Confirme pelo link enviado ao novo endereço para concluir a alteração. Seu e-mail atual continua ativo para login e recuperação até a confirmação.",
+		PendingEmailResendButton:      "Reenviar link",
+		PendingEmailCancelButton:      "Cancelar alteração",
+		ChangeEmailSummary:            "Alterar endereço de e-mail",
+		ChangeEmailHint:               "Enviaremos um link de confirmação para o novo e-mail e um alerta de segurança com opção de cancelamento para o e-mail atual.",
+		NewEmailLabel:                 "Novo e-mail",
+		ChangeEmailSubmitButton:       "Solicitar alteração",
+		EmailChangeUnavailableNote:    "A alteração de e-mail requer que o envio de e-mails esteja configurado neste domínio.",
+		EmailChangeRequestedSuccess:   "Solicitação registrada. Enviamos um link de confirmação para o novo e-mail e um alerta de segurança para o e-mail atual.",
+		EmailChangeResentSuccess:      "Novo link de confirmação enviado para o endereço pendente. O link anterior foi invalidado.",
+		EmailChangeCancelledSuccess:   "Solicitação de alteração de e-mail cancelada.",
+		EmailChangeConfirmedSuccess:   "Seu novo endereço de e-mail foi confirmado e já está ativo na conta.",
+		EmailChangeSameError:          "O novo e-mail informado é igual ao endereço atual.",
+		EmailChangeDuplicateError:     "Este endereço de e-mail já está em uso neste domínio.",
+		EmailChangeInvalidError:       "Informe um endereço de e-mail válido.",
+		EmailChangeCooldownError:      "Aguarde alguns instantes antes de solicitar outro link de confirmação.",
+		EmailChangeNotEditableError:   "O e-mail desta conta é gerenciado pela organização e não pode ser alterado aqui.",
+		EmailChangeDeliveryError:      "Não foi possível enviar o e-mail de confirmação agora. Tente novamente em instantes.",
+		EmailChangeNoPendingError:     "Não há nenhuma solicitação de alteração de e-mail pendente.",
+		ProfileDuplicateError:         "Um dos valores informados já está cadastrado em outra conta deste domínio.",
+		ProfileConflictError:          "Seu perfil foi atualizado em outra aba ou sessão. Recarregue e tente novamente.",
+		ProfileValidationError:        "Verifique os campos informados e tente novamente.",
+		ProfileNotEditableError:       "Um ou mais campos enviados são gerenciados pela organização e não podem ser alterados.",
+		VerifyEmailChangeTitle:        "Confirmar novo e-mail",
+		VerifyEmailChangeSubtitle:     "Confirme abaixo para efetivar a alteração do endereço de e-mail da sua conta.",
+		VerifyEmailChangeCurrentLabel: "E-mail atual",
+		VerifyEmailChangeNewLabel:     "Novo e-mail",
+		VerifyEmailChangeButton:       "Confirmar novo e-mail",
+		VerifyEmailChangeInvalid:      "Link de confirmação inválido, expirado ou já utilizado.",
+		VerifyEmailChangeDoneLogin:    "Novo endereço de e-mail confirmado e verificado com sucesso. Entre novamente usando seu novo e-mail.",
+		CancelEmailChangeTitle:        "Cancelar alteração de e-mail",
+		CancelEmailChangeSubtitle:     "Se você não solicitou esta alteração, confirme o cancelamento abaixo para manter seu endereço atual.",
+		CancelEmailChangeButton:       "Cancelar alteração pendente",
+		CancelEmailChangeDone:         "Alteração de e-mail cancelada. Seu endereço anterior permanece inalterado. Se você não reconhece esta tentativa, recomendamos alterar sua senha.",
+		CancelEmailChangeInvalid:      "Link de cancelamento inválido, expirado ou solicitação já encerrada.",
+		ResendVerifyLink:              "Não recebeu o e-mail de verificação?",
+		ResendVerifyTitle:             "Reenviar link de verificação",
+		ResendVerifySubtitle:          "Informe seu identificador de acesso para receber um novo link de confirmação de e-mail.",
+		ResendVerifyButton:            "Enviar link de verificação",
+		ResendVerifySent:              "Se existir uma conta com verificação pendente para este identificador, enviaremos um novo link de confirmação.",
+		ResendVerifyUnavailable:       "O reenvio de verificação de e-mail não está disponível neste domínio.",
 	},
 	"en": {
 		AuthRequestFailed:            "Unable to complete authorization request",
@@ -587,8 +689,59 @@ var translations = map[string]Messages{
 		LoadingUpdatePassword:        "Updating password…",
 		LoadingRevokeSession:         "Signing out session…",
 		LoadingRevokeAll:             "Signing out all sessions…",
-		LoadingDeleteAccount:         "Deleting account…",
-		LoadingLogout:                "Signing out…",
+		LoadingDeleteAccount:          "Deleting account…",
+		LoadingLogout:                 "Signing out…",
+		LoadingRequestEmailChange:     "Requesting change…",
+		LoadingCancelEmailChange:      "Cancelling change…",
+		LoadingConfirmEmailChange:     "Confirming e-mail…",
+		AccountEmailHeading:           "Account e-mail",
+		AccountEmailSubtitle:          "Used for sign-in, verification, and security alerts.",
+		CurrentEmailLabel:             "Current e-mail",
+		EmailNotVerifiedBadge:         "Not verified",
+		PendingEmailHeading:           "Pending e-mail change",
+		PendingEmailLabel:             "Pending new e-mail",
+		PendingEmailExpiresLabel:      "Link valid until",
+		PendingEmailNotice:            "Confirm the link sent to the new address to complete the change. Your current e-mail stays active for sign-in and recovery until confirmed.",
+		PendingEmailResendButton:      "Resend link",
+		PendingEmailCancelButton:      "Cancel change",
+		ChangeEmailSummary:            "Change e-mail address",
+		ChangeEmailHint:               "We will send a confirmation link to the new e-mail and a security alert with a cancel option to your current e-mail.",
+		NewEmailLabel:                 "New e-mail",
+		ChangeEmailSubmitButton:       "Request change",
+		EmailChangeUnavailableNote:    "Changing your e-mail requires e-mail delivery to be configured for this realm.",
+		EmailChangeRequestedSuccess:   "Request saved. We sent a confirmation link to the new e-mail and a security alert to your current e-mail.",
+		EmailChangeResentSuccess:      "A new confirmation link was sent to the pending address. The previous link was invalidated.",
+		EmailChangeCancelledSuccess:   "Pending e-mail change request cancelled.",
+		EmailChangeConfirmedSuccess:   "Your new e-mail address has been confirmed and is now active.",
+		EmailChangeSameError:          "The new e-mail matches your current address.",
+		EmailChangeDuplicateError:     "This e-mail address is already in use in this realm.",
+		EmailChangeInvalidError:       "Enter a valid e-mail address.",
+		EmailChangeCooldownError:      "Please wait a moment before requesting another confirmation link.",
+		EmailChangeNotEditableError:   "This account's e-mail is managed by the organization and cannot be changed here.",
+		EmailChangeDeliveryError:      "We could not send the confirmation e-mail right now. Please try again shortly.",
+		EmailChangeNoPendingError:     "There is no pending e-mail change for this account.",
+		ProfileDuplicateError:         "One of the values entered is already registered to another account in this realm.",
+		ProfileConflictError:          "Your profile was updated elsewhere. Reload and try again.",
+		ProfileValidationError:        "Check the fields you entered and try again.",
+		ProfileNotEditableError:       "One or more submitted fields are managed by the organization and cannot be edited.",
+		VerifyEmailChangeTitle:        "Confirm new e-mail",
+		VerifyEmailChangeSubtitle:     "Confirm below to complete updating your account's e-mail address.",
+		VerifyEmailChangeCurrentLabel: "Current e-mail",
+		VerifyEmailChangeNewLabel:     "New e-mail",
+		VerifyEmailChangeButton:       "Confirm new e-mail",
+		VerifyEmailChangeInvalid:      "Confirmation link is invalid, expired, or already used.",
+		VerifyEmailChangeDoneLogin:    "Your new e-mail address has been confirmed and verified. Sign in again using your new address.",
+		CancelEmailChangeTitle:        "Cancel e-mail change",
+		CancelEmailChangeSubtitle:     "If you did not request this change, confirm below to cancel it and keep your current address.",
+		CancelEmailChangeButton:       "Cancel pending change",
+		CancelEmailChangeDone:         "E-mail change cancelled. Your previous address remains unchanged. If you did not recognize this attempt, we recommend changing your password.",
+		CancelEmailChangeInvalid:      "Cancellation link is invalid, expired, or the request is no longer active.",
+		ResendVerifyLink:              "Didn't receive the verification e-mail?",
+		ResendVerifyTitle:             "Resend verification link",
+		ResendVerifySubtitle:          "Enter your sign-in identifier to receive a new e-mail confirmation link.",
+		ResendVerifyButton:            "Send verification link",
+		ResendVerifySent:              "If an account with pending verification matches this identifier, we will send a new confirmation link.",
+		ResendVerifyUnavailable:       "Verification e-mail resending is not available for this realm.",
 	},
 }
 
