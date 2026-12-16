@@ -172,7 +172,7 @@
             </div>
 
             <div class="portal-card-footer">
-              <button class="btn btn-auto" type="submit">{{.Msg.SaveProfileButton}}</button>
+              <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingSaveProfile}}">{{.Msg.SaveProfileButton}}</button>
             </div>
           </form>
         </section>
@@ -263,7 +263,7 @@
                     </div>
                   </div>
                 </div>
-                <button class="btn btn-danger-outline btn-auto" type="submit">{{.Msg.DeleteAccountButton}}</button>
+                <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingDeleteAccount}}">{{.Msg.DeleteAccountButton}}</button>
               </form>
             </div>
           </details>
@@ -293,7 +293,7 @@
               <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" enterkeyhint="done" required>
             </div>
             <div class="portal-card-footer">
-              <button class="btn btn-auto" type="submit">{{.Msg.UpdatePasswordButton}}</button>
+              <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingUpdatePassword}}">{{.Msg.UpdatePasswordButton}}</button>
             </div>
           </form>
         </section>
@@ -376,7 +376,7 @@
                   <label for="totp_confirm_code">{{.Msg.MFAConfirmCodeLabel}}</label>
                   <input id="totp_confirm_code" class="otp-input" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" required autofocus>
                 </div>
-                <button class="btn btn-auto" type="submit">{{.Msg.MFAConfirmButton}}</button>
+                <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAConfirm}}">{{.Msg.MFAConfirmButton}}</button>
               </form>
             </div>
           </div>
@@ -431,7 +431,7 @@
                   <label for="rotate_mfa_code">{{.Msg.MFACodeLabel}}</label>
                   <input id="rotate_mfa_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
                 </div>
-                <button class="btn btn-auto" type="submit">{{.Msg.MFAChangeDeviceButton}}</button>
+                <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAEnroll}}">{{.Msg.MFAChangeDeviceButton}}</button>
               </form>
             </div>
           </details>
@@ -458,7 +458,7 @@
                   <label for="disable_mfa_code">{{.Msg.MFACodeLabel}}</label>
                   <input id="disable_mfa_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
                 </div>
-                <button class="btn btn-danger-outline btn-auto" type="submit">{{.Msg.MFADisableButton}}</button>
+                <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFADisable}}">{{.Msg.MFADisableButton}}</button>
               </form>
             </div>
           </details>
@@ -502,7 +502,7 @@
                 <label for="enroll_current_password">{{.Msg.CurrentPasswordLabel}}</label>
                 <input id="enroll_current_password" name="current_password" type="password" autocomplete="current-password" required>
               </div>
-              <button class="btn btn-auto" type="submit">{{.Msg.MFAEnableButton}}</button>
+              <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAEnroll}}">{{.Msg.MFAEnableButton}}</button>
             </form>
           </div>
         </section>
@@ -558,7 +558,7 @@
                 {{if not .Current}}
                 <form method="post" action="/realms/{{$.RealmSlug}}/account/sessions/{{.ID}}/revoke" class="session-revoke-form">
                   <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-                  <button class="btn btn-danger-outline btn-small" type="submit">{{$.Msg.RevokeSessionButton}}<span class="visually-hidden"> {{$.Msg.RevokeSessionSRPrefix}} #{{.IDShort}}</span></button>
+                  <button class="btn btn-danger-outline btn-small" type="submit" data-loading-text="{{$.Msg.LoadingRevokeSession}}">{{$.Msg.RevokeSessionButton}}<span class="visually-hidden"> {{$.Msg.RevokeSessionSRPrefix}} #{{.IDShort}}</span></button>
                 </form>
                 {{end}}
               </div>
@@ -599,7 +599,7 @@
               <form class="revoke-all-confirm" method="post" action="/realms/{{.RealmSlug}}/account/sessions/revoke-all">
                 <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
                 <p class="panel-note">{{.Msg.RevokeAllHint}}</p>
-                <button class="btn btn-danger-outline btn-auto" type="submit">{{.Msg.RevokeAllConfirmButton}}</button>
+                <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingRevokeAll}}">{{.Msg.RevokeAllConfirmButton}}</button>
               </form>
             </div>
           </details>

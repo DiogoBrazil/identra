@@ -179,6 +179,26 @@ type Messages struct {
 	DeleteAccountButton          string
 	DeleteAccountDisabled        string
 	AccountDeletedSuccess        string
+	LoadingAriaLabel             string
+	LoadingDefault               string
+	LoadingSignIn                string
+	LoadingResendVerify          string
+	LoadingMFAVerify             string
+	LoadingMFAConfirm            string
+	LoadingMFAEnroll             string
+	LoadingMFADisable            string
+	LoadingRegister              string
+	LoadingForgot                string
+	LoadingReset                 string
+	LoadingVerify                string
+	LoadingConsentAllow          string
+	LoadingConsentDeny           string
+	LoadingSaveProfile           string
+	LoadingUpdatePassword        string
+	LoadingRevokeSession         string
+	LoadingRevokeAll             string
+	LoadingDeleteAccount         string
+	LoadingLogout                string
 }
 
 var translations = map[string]Messages{
@@ -355,6 +375,26 @@ var translations = map[string]Messages{
 		DeleteAccountButton:          "Excluir conta permanentemente",
 		DeleteAccountDisabled:        "A exclusão de conta pelo próprio usuário está desabilitada neste domínio de identidade.",
 		AccountDeletedSuccess:        "Sua conta foi excluída permanentemente e todas as sessões foram encerradas.",
+		LoadingAriaLabel:             "Processando solicitação",
+		LoadingDefault:               "Processando…",
+		LoadingSignIn:                "Verificando credenciais…",
+		LoadingResendVerify:          "Reenviando link…",
+		LoadingMFAVerify:             "Verificando código 2FA…",
+		LoadingMFAConfirm:            "Ativando 2FA…",
+		LoadingMFAEnroll:             "Preparando cadastro 2FA…",
+		LoadingMFADisable:            "Desativando 2FA…",
+		LoadingRegister:              "Criando conta…",
+		LoadingForgot:                "Enviando link…",
+		LoadingReset:                 "Redefinindo senha…",
+		LoadingVerify:                "Confirmando e-mail…",
+		LoadingConsentAllow:          "Autorizando acesso…",
+		LoadingConsentDeny:           "Recusando acesso…",
+		LoadingSaveProfile:           "Salvando alterações…",
+		LoadingUpdatePassword:        "Atualizando senha…",
+		LoadingRevokeSession:         "Encerrando sessão…",
+		LoadingRevokeAll:             "Encerrando todas as sessões…",
+		LoadingDeleteAccount:         "Excluindo conta…",
+		LoadingLogout:                "Saindo…",
 	},
 	"en": {
 		AuthRequestFailed:            "Unable to complete authorization request",
@@ -529,6 +569,26 @@ var translations = map[string]Messages{
 		DeleteAccountButton:          "Delete account permanently",
 		DeleteAccountDisabled:        "Self-service account deletion is disabled for this realm.",
 		AccountDeletedSuccess:        "Your account has been permanently deleted and all sessions have been signed out.",
+		LoadingAriaLabel:             "Processing request",
+		LoadingDefault:               "Processing…",
+		LoadingSignIn:                "Verifying credentials…",
+		LoadingResendVerify:          "Resending link…",
+		LoadingMFAVerify:             "Verifying 2FA code…",
+		LoadingMFAConfirm:            "Enabling 2FA…",
+		LoadingMFAEnroll:             "Preparing 2FA setup…",
+		LoadingMFADisable:            "Disabling 2FA…",
+		LoadingRegister:              "Creating account…",
+		LoadingForgot:                "Sending link…",
+		LoadingReset:                 "Resetting password…",
+		LoadingVerify:                "Confirming e-mail…",
+		LoadingConsentAllow:          "Authorizing access…",
+		LoadingConsentDeny:           "Denying access…",
+		LoadingSaveProfile:           "Saving changes…",
+		LoadingUpdatePassword:        "Updating password…",
+		LoadingRevokeSession:         "Signing out session…",
+		LoadingRevokeAll:             "Signing out all sessions…",
+		LoadingDeleteAccount:         "Deleting account…",
+		LoadingLogout:                "Signing out…",
 	},
 }
 

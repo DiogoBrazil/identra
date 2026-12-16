@@ -10,8 +10,11 @@
   {{if .HasCustomTheme}}
   <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/theme.css">
   {{end}}
+  <script src="/realms/{{.RealmSlug}}/static/auth.js" defer></script>
 </head>
-<body>
+<body data-loading-default="{{.Msg.LoadingDefault}}">
+  <progress class="top-progress-bar" aria-label="{{.Msg.LoadingAriaLabel}}"></progress>
+  <p id="auth-loading-status" class="visually-hidden" role="status"></p>
   {{if .IsAccountPortal}}
   <div class="portal-shell">
     <a class="skip-link visually-hidden" href="#portal-main-heading">{{.Msg.SkipToContent}}</a>
@@ -40,7 +43,7 @@
           </div>
           <form method="post" action="/realms/{{.RealmSlug}}/account/logout">
             <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-            <button class="btn btn-secondary btn-small portal-logout-btn" type="submit" aria-label="{{.Msg.LogoutAriaLabel}}">
+            <button class="btn btn-secondary btn-small portal-logout-btn" type="submit" aria-label="{{.Msg.LogoutAriaLabel}}" data-loading-text="{{.Msg.LoadingLogout}}">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
                 <path d="m16 17 5-5-5-5"/>

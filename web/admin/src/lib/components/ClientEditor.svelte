@@ -5,6 +5,7 @@
   import Alert from './ui/Alert.svelte';
   import Icon from './ui/Icon.svelte';
   import Modal from './ui/Modal.svelte';
+  import Spinner from './ui/Spinner.svelte';
 
   interface Props {
     realmID: string;
@@ -196,6 +197,7 @@
   bind:this={modal}
   wide
   lightDismiss={false}
+  busy={busy}
   title={`Editar aplicação ${editing?.client_id ?? ''}`}
   subtitle="Alterações valem para novas autorizações e tokens emitidos a partir de agora."
   titleId="edit-client-title"
@@ -203,7 +205,8 @@
   {#if errorMsg}
     <div class="mb-4"><Alert tone="error" message={errorMsg} /></div>
   {/if}
-  <form id="edit-client-form" onsubmit={submit} class="space-y-6">
+  <form id="edit-client-form" onsubmit={submit}>
+    <fieldset disabled={busy} class="space-y-6">
     <section class="space-y-3.5" aria-labelledby="ec-general">
       <h2 id="ec-general" class="text-sm font-semibold text-[#141619]">Geral</h2>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -416,12 +419,24 @@
         {#each errors as e}<li>{e}</li>{/each}
       </ul>
     {/if}
+    </fieldset>
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => modal?.close()} class="btn btn-secondary">Cancelar</button>
-    <button type="submit" form="edit-client-form" disabled={busy || errors.length > 0} class="btn btn-primary">
-      {busy ? 'Salvando…' : 'Salvar alterações'}
+    <button type="button" disabled={busy} onclick={() => modal?.close()} class="btn btn-secondary">Cancelar</button>
+    <button
+      type="submit"
+      form="edit-client-form"
+      disabled={busy || errors.length > 0}
+      aria-busy={busy ? 'true' : undefined}
+      class="btn btn-primary"
+    >
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+        <span>Salvando alterações…</span>
+      {:else}
+        <span>Salvar alterações</span>
+      {/if}
     </button>
   {/snippet}
 </Modal>

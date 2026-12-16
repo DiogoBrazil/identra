@@ -11,6 +11,17 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import Spinner from './ui/Spinner.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
+
+  const auditSkeletonCols: SkeletonColumn[] = [
+    { label: 'Evento', kind: 'code' },
+    { label: 'Resultado', kind: 'badge' },
+    { label: 'Autor', kind: 'text' },
+    { label: 'Recurso', kind: 'text' },
+    { label: 'Metadados', kind: 'actions' },
+    { label: 'Data e hora', kind: 'text' }
+  ];
 
   interface Props {
     actor: SessionActor;
@@ -32,6 +43,8 @@
   let lastRealmID = '';
   let events: AuditEvent[] = $state([]);
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh' | 'filter'>('auto');
+  let pendingLoadSource: 'auto' | 'filter' = 'auto';
   let errorMsg = $state('');
   let detailModal: Modal | undefined = $state();
   let selectedEvent: AuditEvent | null = $state(null);
@@ -40,15 +53,17 @@
     appliedFilters.eventType !== '' || appliedFilters.outcome !== ''
   );
 
-  async function refresh() {
+  async function refresh(source: 'auto' | 'refresh' | 'filter' = 'auto') {
     const version = ++requestVersion;
     events = [];
     errorMsg = '';
     if (scope === 'realm' && !realmID) {
       loading = false;
+      loadingSource = 'auto';
       return;
     }
     loading = true;
+    loadingSource = source;
     try {
       const result = await listAuditEvents({
         realmID: scope === 'realm' ? realmID : undefined,
@@ -66,12 +81,16 @@
         errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os registros de auditoria.';
       }
     } finally {
-      if (version === requestVersion) loading = false;
+      if (version === requestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
   function applyFilters(e: SubmitEvent) {
     e.preventDefault();
+    pendingLoadSource = 'filter';
     offset = 0;
     appliedFilters = { eventType: eventType.trim(), outcome };
   }
@@ -97,7 +116,9 @@
     void scope;
     void appliedFilters;
     void offset;
-    refresh();
+    const source = pendingLoadSource;
+    pendingLoadSource = 'auto';
+    refresh(source);
   });
 
   function hasMetadata(meta?: Record<string, unknown>): boolean {
@@ -120,9 +141,20 @@
       <Badge tone="neutral" icon="lock" label="Somente leitura" />
     {/snippet}
     {#snippet actions()}
-      <button type="button" onclick={refresh} disabled={loading} class="btn btn-secondary">
-        <Icon name="refresh" size={15} />
-        <span>Atualizar</span>
+      <button
+        type="button"
+        onclick={() => void refresh('refresh')}
+        disabled={loading}
+        aria-busy={loading && loadingSource === 'refresh' ? 'true' : undefined}
+        class="btn btn-secondary"
+      >
+        {#if loading && loadingSource === 'refresh'}
+          <Spinner size="xs" tone="current" decorative />
+          <span>Atualizando…</span>
+        {:else}
+          <Icon name="refresh" size={15} />
+          <span>Atualizar</span>
+        {/if}
       </button>
     {/snippet}
   </PageHeader>
@@ -162,12 +194,22 @@
       </div>
 
       <div class="flex items-center gap-2">
-        <button type="submit" class="btn btn-primary flex-1 sm:flex-none">
-          <Icon name="filter" size={14} />
-          <span>Filtrar</span>
+        <button
+          type="submit"
+          disabled={loading}
+          aria-busy={loading && loadingSource === 'filter' ? 'true' : undefined}
+          class="btn btn-primary flex-1 sm:flex-none"
+        >
+          {#if loading && loadingSource === 'filter'}
+            <Spinner size="xs" tone="light" decorative />
+            <span>Filtrando…</span>
+          {:else}
+            <Icon name="filter" size={14} />
+            <span>Filtrar</span>
+          {/if}
         </button>
         {#if hasActiveFilters || eventType || outcome}
-          <button type="button" onclick={clearFilters} class="btn btn-secondary">
+          <button type="button" disabled={loading} onclick={clearFilters} class="btn btn-secondary">
             Limpar
           </button>
         {/if}
@@ -198,9 +240,12 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando registros de auditoria…
-    </div>
+    <TableSkeleton
+      columns={auditSkeletonCols}
+      rows={PAGE_SIZE}
+      labelledBy="audit-heading"
+      statusText="Carregando registros de auditoria…"
+    />
   {:else if events.length === 0}
     <div class="surface-card">
       <EmptyState

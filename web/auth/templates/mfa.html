@@ -23,7 +23,7 @@
     <input id="mfa_code" name="code" type="text" autocomplete="one-time-code" maxlength="32" required autofocus>
   </div>
 
-  <button class="btn" type="submit">{{.Msg.MFASubmitButton}}</button>
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingMFAVerify}}">{{.Msg.MFASubmitButton}}</button>
 </form>
 
 <div class="footer-link">

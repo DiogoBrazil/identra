@@ -36,9 +36,9 @@
     <label for="confirm_password">{{.Msg.ConfirmPasswordLabel}}<span class="required-mark" aria-hidden="true">*</span></label>
     <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" required>
   </div>
-  <button class="btn" type="submit">{{.Msg.VerifyPasswordButton}}</button>
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingVerify}}">{{.Msg.VerifyPasswordButton}}</button>
   {{else}}
-  <button class="btn" type="submit">{{.Msg.VerifyButton}}</button>
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingVerify}}">{{.Msg.VerifyButton}}</button>
   {{end}}
 </form>
 {{end}}

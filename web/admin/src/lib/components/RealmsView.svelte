@@ -25,11 +25,14 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
   interface Props {
     actor: SessionActor;
     realms: Realm[];
+    loading?: boolean;
     selectedRealmID: string;
     publicBaseURL?: string;
     onSelectRealm: (id: string) => void;
@@ -39,11 +42,20 @@
   let {
     actor,
     realms,
+    loading = false,
     selectedRealmID,
     publicBaseURL = typeof window !== 'undefined' ? window.location.origin : '',
     onSelectRealm,
     onChanged
   }: Props = $props();
+
+  const realmSkeletonCols: SkeletonColumn[] = [
+    { label: 'Nome', kind: 'primary' },
+    { label: 'Status', kind: 'badge' },
+    { label: 'MFA', kind: 'badge' },
+    { label: 'Autocadastro', kind: 'badge' },
+    { label: 'Ações', kind: 'actions' }
+  ];
 
   const PAGE_SIZE = 5;
 
@@ -56,6 +68,8 @@
   let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
   let currentPage = $state(1);
   let busy = $state(false);
+  let enablingRealmID = $state<string | null>(null);
+  let editSaveStep = $state<'settings' | 'logo' | null>(null);
   let feedback = $state('');
   let errorMsg = $state('');
   let modalError = $state('');
@@ -268,6 +282,7 @@
       return;
     }
     busy = true;
+    editSaveStep = 'settings';
     modalError = '';
     let saved: Realm;
     try {
@@ -295,15 +310,18 @@
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o domínio de identidade.';
       busy = false;
+      editSaveStep = null;
       return;
     }
 
     // The logo has its own endpoint and bumps the version again.
     try {
       if (editLogo.kind === 'replace') {
+        editSaveStep = 'logo';
         saved = await uploadRealmLogo(saved.id, saved.version, editLogo.file);
         URL.revokeObjectURL(editLogo.url);
       } else if (editLogo.kind === 'remove') {
+        editSaveStep = 'logo';
         saved = await removeRealmLogo(saved.id, saved.version);
       }
       editLogo = { kind: 'keep' };
@@ -316,6 +334,7 @@
         fallback
       )}`;
       busy = false;
+      editSaveStep = null;
       await onChanged();
       return;
     }
@@ -323,6 +342,7 @@
     editModal?.close();
     feedback = `Configurações do domínio de identidade "${saved.slug}" atualizadas.`;
     busy = false;
+    editSaveStep = null;
     await onChanged();
   }
 
@@ -345,6 +365,7 @@
 
   async function handleEnable(r: Realm) {
     busy = true;
+    enablingRealmID = r.id;
     errorMsg = '';
     try {
       await enableRealm(r.id, r.version);
@@ -353,6 +374,7 @@
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o domínio de identidade.';
     } finally {
+      enablingRealmID = null;
       busy = false;
     }
   }
@@ -430,7 +452,7 @@
     {/snippet}
   </PageHeader>
 
-  <StatStrip items={stats} />
+  <StatStrip items={stats} loading={loading && realms.length === 0} />
 
   {#if feedback}
     <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
@@ -474,7 +496,14 @@
   {/if}
 
   <!-- Table / Empty State -->
-  {#if realms.length === 0}
+  {#if loading && realms.length === 0}
+    <TableSkeleton
+      columns={realmSkeletonCols}
+      rows={PAGE_SIZE}
+      labelledBy="realms-heading"
+      statusText="Carregando domínios de identidade…"
+    />
+  {:else if realms.length === 0}
     <div class="surface-card">
       <EmptyState
         icon="layers"
@@ -606,7 +635,8 @@
                         icon="power"
                         variant="success"
                         disabled={busy}
-                        label="Reativar domínio de identidade"
+                        loading={enablingRealmID === realmItem.id}
+                        label={enablingRealmID === realmItem.id ? 'Reativando domínio de identidade…' : 'Reativar domínio de identidade'}
                         onclick={() => handleEnable(realmItem)}
                       />
                     {/if}
@@ -639,6 +669,7 @@
 <!-- Create Realm Modal -->
 <Modal
   bind:this={createModal}
+  busy={busy}
   title="Criar novo domínio de identidade"
   subtitle="O identificador (slug) define a rota do emissor OpenID Connect e não pode ser alterado após a criação."
   titleId="create-realm-title"
@@ -646,7 +677,8 @@
   {#if modalError}
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
-  <form id="create-realm-form" onsubmit={submitCreate} class="space-y-4">
+  <form id="create-realm-form" onsubmit={submitCreate}>
+    <fieldset disabled={busy} class="space-y-4">
     <div>
       <label for="new-realm-slug" class="field-label">Identificador (slug)</label>
       <span class="field-hint">De 3 a 63 caracteres: letras minúsculas, números e hífens. Ex.: acme-corp.</span>
@@ -708,14 +740,20 @@
       O autocadastro pode ser ativado depois de publicar os atributos do usuário com um campo de e-mail:
       o novo usuário define a senha pelo link de confirmação enviado por e-mail.
     </p>
+    </fieldset>
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => createModal?.close()} class="btn btn-secondary">
+    <button type="button" disabled={busy} onclick={() => createModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="submit" form="create-realm-form" disabled={busy} class="btn btn-primary">
-      {busy ? 'Criando…' : 'Criar domínio'}
+    <button type="submit" form="create-realm-form" disabled={busy} aria-busy={busy ? 'true' : undefined} class="btn btn-primary">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+        <span>Criando domínio…</span>
+      {:else}
+        <span>Criar domínio</span>
+      {/if}
     </button>
   {/snippet}
 </Modal>
@@ -724,6 +762,7 @@
 <Modal
   bind:this={editModal}
   wide
+  busy={busy}
   title={`Editar domínio ${editing?.slug ?? ''}`}
   subtitle="Personalize a página de login e ajuste as políticas de autenticação do domínio de identidade."
   titleId="edit-realm-title"
@@ -731,7 +770,8 @@
   {#if modalError}
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
-  <form id="edit-realm-form" onsubmit={submitEdit} class="space-y-4">
+  <form id="edit-realm-form" onsubmit={submitEdit}>
+    <fieldset disabled={busy} class="space-y-4">
     <fieldset class="space-y-3">
       <legend class="text-sm font-semibold text-[#141619]">Personalização da página de login</legend>
       <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,18rem)] gap-4 items-start">
@@ -925,7 +965,15 @@
       </div>
       {#if editClaimsMode === 'custom'}
         {#if !editSchemaLoaded}
-          <p class="text-xs text-[#656b75]">Carregando atributos do usuário…</p>
+          <div class="rounded-lg border border-[#e3e2db] p-3 space-y-2.5 skeleton" aria-busy="true" aria-hidden="true">
+            <span class="skeleton-line skeleton-w-sm"></span>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div class="skeleton-block h-10 w-full"></div>
+              <div class="skeleton-block h-10 w-full"></div>
+              <div class="skeleton-block h-10 w-full"></div>
+              <div class="skeleton-block h-10 w-full"></div>
+            </div>
+          </div>
         {:else if editSchemaAttrs.length === 0}
           <Alert tone="warning" message="Publique os atributos do usuário antes de mapear declarações do token." />
         {:else}
@@ -969,14 +1017,20 @@
         <span>Permitir que usuários redefinam a senha por e-mail</span>
       </label>
     </fieldset>
+    </fieldset>
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => editModal?.close()} class="btn btn-secondary">
+    <button type="button" disabled={busy} onclick={() => editModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="submit" form="edit-realm-form" disabled={busy} class="btn btn-primary">
-      {busy ? 'Salvando…' : 'Salvar alterações'}
+    <button type="submit" form="edit-realm-form" disabled={busy} aria-busy={busy ? 'true' : undefined} class="btn btn-primary">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+        <span>{editSaveStep === 'logo' ? 'Enviando logotipo…' : 'Salvando alterações…'}</span>
+      {:else}
+        <span>Salvar alterações</span>
+      {/if}
     </button>
   {/snippet}
 </Modal>
@@ -984,6 +1038,7 @@
 <!-- Disable Realm Confirmation Modal -->
 <Modal
   bind:this={disableModal}
+  busy={busy}
   title={`Desativar domínio "${disabling?.slug ?? ''}"?`}
   titleId="disable-realm-title"
 >
@@ -998,12 +1053,16 @@
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => disableModal?.close()} class="btn btn-secondary">
+    <button type="button" autofocus disabled={busy} onclick={() => disableModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="button" disabled={busy} onclick={confirmDisable} class="btn btn-danger">
-      <Icon name="ban" size={15} />
-      <span>{busy ? 'Desativando…' : 'Confirmar desativação'}</span>
+    <button type="button" disabled={busy} aria-busy={busy ? 'true' : undefined} onclick={confirmDisable} class="btn btn-danger">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name="ban" size={15} />
+      {/if}
+      <span>{busy ? 'Desativando domínio…' : 'Confirmar desativação'}</span>
     </button>
   {/snippet}
 </Modal>
@@ -1011,6 +1070,7 @@
 <!-- Delete Realm Safe Confirmation Modal -->
 <Modal
   bind:this={deleteModal}
+  busy={busy}
   title={`Excluir domínio "${deleting?.display_name ?? ''}"?`}
   subtitle={deleting ? `Identificador (slug): ${deleting.slug}` : undefined}
   titleId="delete-realm-title"
@@ -1043,7 +1103,8 @@
       </p>
     </div>
   {:else if deleting}
-    <form id="delete-realm-form" onsubmit={confirmDelete} class="space-y-4">
+    <form id="delete-realm-form" onsubmit={confirmDelete}>
+      <fieldset disabled={busy} class="space-y-4">
       <Alert
         tone="error"
         title="Exclusão permanente e irreversível"
@@ -1065,27 +1126,37 @@
           class="input-field font-mono"
         />
       </div>
+      </fieldset>
     </form>
   {/if}
 
   {#snippet footer()}
-    <button type="button" onclick={() => deleteModal?.close()} class="btn btn-secondary">
+    <button type="button" disabled={busy} onclick={() => deleteModal?.close()} class="btn btn-secondary">
       {deleteBlocked ? 'Entendi' : 'Cancelar'}
     </button>
     {#if !deleteBlocked && deleting?.status === 'active'}
-      <button type="button" disabled={busy} onclick={disableFromDeleteModal} class="btn btn-danger">
-        <Icon name="ban" size={15} />
-        <span>{busy ? 'Desativando…' : 'Desativar domínio agora'}</span>
+      <button type="button" disabled={busy} aria-busy={busy ? 'true' : undefined} onclick={disableFromDeleteModal} class="btn btn-danger">
+        {#if busy}
+          <Spinner size="sm" tone="light" decorative />
+        {:else}
+          <Icon name="ban" size={15} />
+        {/if}
+        <span>{busy ? 'Desativando domínio…' : 'Desativar domínio agora'}</span>
       </button>
     {:else if !deleteBlocked && deleting?.status === 'disabled'}
       <button
         type="submit"
         form="delete-realm-form"
         disabled={busy || deleteConfirmSlug.trim() !== deleting.slug}
+        aria-busy={busy ? 'true' : undefined}
         class="btn btn-danger"
       >
-        <Icon name="trash" size={15} />
-        <span>{busy ? 'Excluindo…' : 'Excluir domínio permanentemente'}</span>
+        {#if busy}
+          <Spinner size="sm" tone="light" decorative />
+        {:else}
+          <Icon name="trash" size={15} />
+        {/if}
+        <span>{busy ? 'Excluindo domínio…' : 'Excluir domínio permanentemente'}</span>
       </button>
     {/if}
   {/snippet}

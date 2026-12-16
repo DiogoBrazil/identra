@@ -66,13 +66,13 @@ func TestAccountPortalLayoutCSPProfileSeparationAndAccessibility(t *testing.T) {
 		return rec
 	}
 
-	// Profile tab: strict Zero-JS CSP, skip link, per-tab title, editable vs managed separation, verified email badge, branding
+	// Profile tab: strict CSP (script-src 'self', no unsafe-inline), skip link, per-tab title, editable vs managed separation, verified email badge, branding
 	wProfile := getTab("profile")
 	if wProfile.Code != http.StatusOK {
 		t.Fatalf("profile status = %d", wProfile.Code)
 	}
 	csp := wProfile.Header().Get("Content-Security-Policy")
-	if !strings.Contains(csp, "script-src 'none'") || !strings.Contains(csp, "style-src 'self'") {
+	if !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "style-src 'self'") || strings.Contains(csp, "unsafe-inline") {
 		t.Fatalf("unexpected CSP: %q", csp)
 	}
 	body := wProfile.Body.String()

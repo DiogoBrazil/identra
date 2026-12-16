@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { getMe, getServerInfo, listAllRealms, logout, setUnauthorizedHandler } from './lib/api';
   import { actorInitials } from './lib/format';
   import type { Realm, SessionActor } from './lib/types';
@@ -16,6 +17,8 @@
   import CopyButton from './lib/components/ui/CopyButton.svelte';
   import EmptyState from './lib/components/ui/EmptyState.svelte';
   import Icon, { type IconName } from './lib/components/ui/Icon.svelte';
+  import Spinner from './lib/components/ui/Spinner.svelte';
+  import TopProgressBar from './lib/components/ui/TopProgressBar.svelte';
 
   type Section = 'realms' | 'clients' | 'users' | 'schema' | 'keys' | 'audit' | 'security';
 
@@ -41,6 +44,7 @@
   const realmNav = navItems.filter((i) => i.group === 'realm');
 
   let initializing = $state(true);
+  let realmsLoading = $state(false);
   let actor: SessionActor | null = $state(null);
   let realms: Realm[] = $state([]);
   let selectedRealmID = $state('');
@@ -67,6 +71,7 @@
 
   async function loadRealms() {
     shellError = '';
+    realmsLoading = true;
     try {
       const list = await listAllRealms();
       realms = list;
@@ -77,6 +82,8 @@
       }
     } catch (err) {
       shellError = err instanceof Error ? err.message : 'Não foi possível carregar os domínios de identidade.';
+    } finally {
+      realmsLoading = false;
     }
   }
 
@@ -117,7 +124,7 @@
     }
   }
 
-  $effect(() => {
+  onMount(() => {
     let active = true;
     setUnauthorizedHandler(() => {
       if (!active) return;
@@ -148,12 +155,21 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
+<TopProgressBar />
+
 {#if initializing}
-  <main class="min-h-dvh flex flex-col items-center justify-center gap-3.5 bg-[#f6f6f3] text-[#4a4f57] p-6">
-    <div class="flex items-center justify-center size-12 rounded-xl bg-[#111315] border border-[#262a30] p-1.5 shadow-sm">
-      <BrandMark size={32} />
+  <main class="min-h-dvh flex flex-col items-center justify-center bg-[#f6f6f3] text-[#4a4f57] p-6">
+    <div class="surface-card surface-card-progress w-full max-w-xs p-7 flex flex-col items-center text-center gap-4">
+      <progress class="modal-progress-bar" aria-label="Carregando painel administrativo"></progress>
+      <div class="flex items-center justify-center size-12 rounded-xl bg-[#111315] border border-[#262a30] p-1.5 shadow-sm">
+        <BrandMark size={32} />
+      </div>
+      <div class="flex items-center gap-2.5 text-sm font-medium text-[#141619]">
+        <Spinner size="sm" tone="brand" decorative />
+        <p role="status">Carregando painel do Identra…</p>
+      </div>
+      <p class="text-xs text-[#656b75]">Verificando sessão e domínios de identidade.</p>
     </div>
-    <p class="text-sm font-medium text-[#141619]">Carregando painel do Identra…</p>
   </main>
 {:else if !actor}
   <LoginView onSuccess={handleAuthenticated} />
@@ -221,9 +237,13 @@
           <select
             id="realm-switcher"
             bind:value={selectedRealmID}
+            disabled={realmsLoading && realms.length === 0}
+            aria-busy={realmsLoading ? 'true' : undefined}
             class="rail-select"
           >
-            {#if realms.length === 0}
+            {#if realmsLoading && realms.length === 0}
+              <option value="">Carregando domínios…</option>
+            {:else if realms.length === 0}
               <option value="">Nenhum domínio de identidade cadastrado</option>
             {:else}
               {#each realms as r (r.id)}
@@ -303,11 +323,16 @@
         <button
           type="button"
           disabled={loggingOut}
+          aria-busy={loggingOut ? 'true' : undefined}
           onclick={handleLogout}
-          class="flex items-center justify-center gap-2 w-full min-h-10 rounded-md border border-[#2d323a] bg-[#171a1e] px-3 py-1.5 text-xs font-medium text-[#d4d8df] hover:bg-[#23272e] hover:text-white transition cursor-pointer disabled:opacity-50"
+          class="flex items-center justify-center gap-2 w-full min-h-10 rounded-md border border-[#2d323a] bg-[#171a1e] px-3 py-1.5 text-xs font-medium text-[#d4d8df] hover:bg-[#23272e] hover:text-white transition cursor-pointer disabled:opacity-70"
         >
-          <Icon name="logout" size={14} />
-          <span>{loggingOut ? 'Encerrando…' : 'Encerrar sessão'}</span>
+          {#if loggingOut}
+            <Spinner size="xs" tone="light" decorative />
+          {:else}
+            <Icon name="logout" size={14} />
+          {/if}
+          <span>{loggingOut ? 'Encerrando sessão…' : 'Encerrar sessão'}</span>
         </button>
       </div>
     </aside>
@@ -374,6 +399,7 @@
           <RealmsView
             {actor}
             {realms}
+            loading={realmsLoading}
             {selectedRealmID}
             {publicBaseURL}
             onSelectRealm={(id) => {

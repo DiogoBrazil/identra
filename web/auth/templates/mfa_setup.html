@@ -47,7 +47,7 @@
     <label for="setup_code">{{.Msg.MFAConfirmCodeLabel}}</label>
     <input id="setup_code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus>
   </div>
-  <button class="btn" type="submit">{{.Msg.MFAConfirmButton}}</button>
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingMFAConfirm}}">{{.Msg.MFAConfirmButton}}</button>
 </form>
 
 <div class="footer-link">

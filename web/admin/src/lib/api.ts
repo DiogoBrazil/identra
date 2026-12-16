@@ -1,3 +1,4 @@
+import { beginRequest, endRequest } from './loading.svelte';
 import type {
   AuditEvent,
   Client,
@@ -67,16 +68,17 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
 
 async function request<T>(
   path: string,
-  init: RequestInit & { expectedVersion?: number } = {}
+  init: RequestInit & { expectedVersion?: number; silent?: boolean } = {}
 ): Promise<T> {
-  const method = (init.method ?? 'GET').toUpperCase();
-  const headers = new Headers(init.headers);
+  const { expectedVersion, silent = false, ...fetchInit } = init;
+  const method = (fetchInit.method ?? 'GET').toUpperCase();
+  const headers = new Headers(fetchInit.headers);
 
-  if (init.body !== undefined && !headers.has('Content-Type')) {
+  if (fetchInit.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (init.expectedVersion !== undefined) {
-    headers.set('If-Match', `"${init.expectedVersion}"`);
+  if (expectedVersion !== undefined) {
+    headers.set('If-Match', `"${expectedVersion}"`);
   }
   if (MUTATING_METHODS.has(method)) {
     const csrf = getStoredCSRFToken();
@@ -85,23 +87,31 @@ async function request<T>(
     }
   }
 
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    method,
-    headers,
-    credentials: 'same-origin'
-  });
+  if (!silent) beginRequest();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...fetchInit,
+      method,
+      headers,
+      credentials: 'same-origin'
+    });
 
-  if (res.status === 401 && path !== '/auth/login') {
-    clearStoredCSRFToken();
-    unauthorizedHandler?.();
+    if (res.status === 401 && path !== '/auth/login') {
+      clearStoredCSRFToken();
+      unauthorizedHandler?.();
+    }
+
+    if (res.status === 204) {
+      return undefined as T;
+    }
+
+    text = await res.text();
+  } finally {
+    if (!silent) endRequest();
   }
 
-  if (res.status === 204) {
-    return undefined as T;
-  }
-
-  const text = await res.text();
   let parsed: unknown = null;
   if (text) {
     try {

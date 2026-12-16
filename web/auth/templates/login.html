@@ -14,7 +14,7 @@
 {{if .EmailUnverified}}
 <form method="post" action="/realms/{{.RealmSlug}}/verify-email/resend" class="inline-form">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-  <button class="btn btn-secondary" type="submit">{{.Msg.VerifyResendButton}}</button>
+  <button class="btn btn-secondary" type="submit" data-loading-text="{{.Msg.LoadingResendVerify}}">{{.Msg.VerifyResendButton}}</button>
 </form>
 {{end}}
 {{end}}
@@ -43,7 +43,7 @@
     {{if .PasswordResetAvailable}}<a class="field-link" href="/realms/{{.RealmSlug}}/forgot-password{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.ForgotLink}}</a>{{end}}
   </div>
 
-  <button class="btn" type="submit">{{.Msg.SignInButton}}</button>
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingSignIn}}">{{.Msg.SignInButton}}</button>
 </form>
 
 {{if .SelfRegistrationEnabled}}

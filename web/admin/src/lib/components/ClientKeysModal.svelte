@@ -8,6 +8,7 @@
   import EmptyState from './ui/EmptyState.svelte';
   import Icon from './ui/Icon.svelte';
   import Modal from './ui/Modal.svelte';
+  import Spinner from './ui/Spinner.svelte';
 
   interface Props {
     realmID: string;
@@ -23,7 +24,9 @@
   let loadedClientID = $state<string | null>(null);
   let loadRequestVersion = 0;
   let loading = $state(false);
-  let busy = $state(false);
+  let registering = $state(false);
+  let revokingKeyID = $state<string | null>(null);
+  const busy = $derived(registering || revokingKeyID !== null);
   let errorMsg = $state('');
   let feedback = $state('');
 
@@ -103,7 +106,7 @@
       return;
     }
 
-    busy = true;
+    registering = true;
     try {
       const created = await registerClientKey(realmID, client.id, {
         purpose,
@@ -124,7 +127,7 @@
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível cadastrar a chave.';
     } finally {
-      busy = false;
+      registering = false;
     }
   }
 
@@ -134,7 +137,7 @@
       errorMsg = 'Sua conta não possui delegação para gerenciar credenciais neste domínio de identidade.';
       return;
     }
-    busy = true;
+    revokingKeyID = k.id;
     errorMsg = '';
     feedback = '';
     try {
@@ -145,7 +148,7 @@
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível revogar a chave.';
     } finally {
-      busy = false;
+      revokingKeyID = null;
     }
   }
 
@@ -181,6 +184,7 @@
 <Modal
   bind:this={modal}
   wide
+  busy={busy}
   title={`Credenciais e chaves públicas · ${client?.client_id ?? ''}`}
   subtitle="Cadastre chaves públicas ECDSA P-256 distintas para private_key_jwt (client_auth) e HTTP Message Signatures (http_signature)."
   titleId="client-keys-title"
@@ -252,9 +256,14 @@
       </div>
 
       <div class="flex justify-end">
-        <button type="submit" disabled={busy} class="btn btn-primary btn-sm">
-          <Icon name="plus" size={14} />
-          <span>{busy ? 'Salvando…' : 'Cadastrar chave pública'}</span>
+        <button type="submit" disabled={busy} aria-busy={registering ? 'true' : undefined} class="btn btn-primary btn-sm">
+          {#if registering}
+            <Spinner size="xs" tone="light" decorative />
+            <span>Cadastrando chave…</span>
+          {:else}
+            <Icon name="plus" size={14} />
+            <span>Cadastrar chave pública</span>
+          {/if}
         </button>
       </div>
       </fieldset>
@@ -265,7 +274,22 @@
         Chaves cadastradas{loadedClientID === client?.id ? ` (${keys.length})` : ''}
       </h3>
       {#if loading}
-        <p class="text-xs text-[#656b75]">Carregando chaves…</p>
+        <div class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db] skeleton" aria-busy="true" aria-hidden="true">
+          <div class="p-3 space-y-2">
+            <div class="flex items-center gap-2">
+              <span class="skeleton-code skeleton-w-sm"></span>
+              <span class="skeleton-pill"></span>
+            </div>
+            <span class="skeleton-line skeleton-w-lg"></span>
+          </div>
+          <div class="p-3 space-y-2">
+            <div class="flex items-center gap-2">
+              <span class="skeleton-code skeleton-w-md"></span>
+              <span class="skeleton-pill"></span>
+            </div>
+            <span class="skeleton-line skeleton-w-md"></span>
+          </div>
+        </div>
       {:else if loadedClientID !== client?.id}
         <p class="text-xs text-[#656b75]">Não foi possível carregar as chaves desta aplicação.</p>
       {:else if keys.length === 0}
@@ -301,10 +325,16 @@
                   <button
                     type="button"
                     disabled={busy || !mayManage}
+                    aria-busy={revokingKeyID === k.id ? 'true' : undefined}
                     onclick={() => handleRevoke(k)}
                     class="btn btn-secondary btn-sm text-[#b42318]"
                   >
-                    Revogar
+                    {#if revokingKeyID === k.id}
+                      <Spinner size="xs" tone="current" decorative />
+                      <span>Revogando…</span>
+                    {:else}
+                      <span>Revogar</span>
+                    {/if}
                   </button>
                 {/if}
               </div>

@@ -28,6 +28,15 @@
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
   import StatStrip from './ui/StatStrip.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
+
+  const schemaSkeletonCols: SkeletonColumn[] = [
+    { label: 'Ordem', kind: 'text' },
+    { label: 'Atributo', kind: 'text' },
+    { label: 'Tipo', kind: 'badge' },
+    { label: 'Regras', kind: 'badge' },
+    { label: 'Ações', kind: 'actions' }
+  ];
 
   interface Props {
     realmID: string;
@@ -314,9 +323,7 @@
     {/snippet}
   </PageHeader>
 
-  {#if !loading}
-    <StatStrip items={stats} />
-  {/if}
+  <StatStrip items={stats} loading={loading} />
 
   {#if feedback}
     <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
@@ -356,7 +363,27 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">Carregando atributos do usuário…</div>
+    <TableSkeleton
+      columns={schemaSkeletonCols}
+      rows={PAGE_SIZE}
+      labelledBy="schema-heading"
+      statusText="Carregando atributos do usuário…"
+    />
+    <div class="schema-tools-grid skeleton" aria-busy="true" inert aria-hidden="true">
+      {#each [0, 1, 2] as idx (idx)}
+        <article class="schema-tool-card">
+          <header>
+            <span class="skeleton-line skeleton-w-md"></span>
+            <span class="skeleton-pill"></span>
+          </header>
+          <span class="skeleton-line skeleton-w-full"></span>
+          <footer>
+            <span class="skeleton-line skeleton-w-xs"></span>
+            <span class="skeleton-block h-9 w-28"></span>
+          </footer>
+        </article>
+      {/each}
+    </div>
   {:else}
     <!-- Toolbar -->
     {#if attrs.length > 0}

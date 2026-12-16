@@ -16,7 +16,9 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
   interface Props {
     globalAdmin: boolean;
@@ -26,9 +28,17 @@
 
   let { globalAdmin, realmID, realmSlug = '' }: Props = $props();
 
+  const clientSkeletonCols: SkeletonColumn[] = [
+    { label: 'Nome', kind: 'primary' },
+    { label: 'Tipo', kind: 'badge' },
+    { label: 'Status', kind: 'badge' },
+    { label: 'Ações', kind: 'actions' }
+  ];
+
   let mayManageKeys = $state(false);
   let delegates: CredentialDelegate[] = $state([]);
   let changingDelegation = $state(false);
+  let delegatingAdminID = $state<string | null>(null);
 
   $effect(() => {
     const realm = realmID;
@@ -45,12 +55,16 @@
   async function changeDelegation(member: CredentialDelegate) {
     const realm = realmID;
     changingDelegation = true;
+    delegatingAdminID = member.administrator_id;
     try {
       await setCredentialDelegation(realm, member.administrator_id, !member.granted);
       const result = await credentialDelegates(realm);
       if (realm === realmID) delegates = result.items ?? [];
     } catch (err) { errorMsg = err instanceof Error ? err.message : 'Falha ao alterar a delegação.'; }
-    finally { changingDelegation = false; }
+    finally {
+      delegatingAdminID = null;
+      changingDelegation = false;
+    }
   }
 
   const PAGE_SIZE = 5;
@@ -58,6 +72,7 @@
   let items: Client[] = $state([]);
   let loading = $state(false);
   let busy = $state(false);
+  let enablingClientID = $state<string | null>(null);
   let errorMsg = $state('');
   let modalError = $state('');
   let feedback = $state('');
@@ -237,6 +252,7 @@
 
   async function handleEnable(c: Client) {
     busy = true;
+    enablingClientID = c.id;
     errorMsg = '';
     try {
       await enableClient(realmID, c.id, c.version);
@@ -245,6 +261,7 @@
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar a aplicação.';
     } finally {
+      enablingClientID = null;
       busy = false;
     }
   }
@@ -299,8 +316,19 @@
                 label={member.granted ? 'Autorizado' : 'Sem delegação'}
               />
             </div>
-            <button type="button" class="btn btn-secondary btn-sm" disabled={changingDelegation} onclick={() => changeDelegation(member)}>
-              {member.granted ? 'Revogar autorização' : 'Conceder autorização'}
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              disabled={changingDelegation}
+              aria-busy={delegatingAdminID === member.administrator_id ? 'true' : undefined}
+              onclick={() => changeDelegation(member)}
+            >
+              {#if delegatingAdminID === member.administrator_id}
+                <Spinner size="xs" tone="current" decorative />
+                <span>Atualizando…</span>
+              {:else}
+                <span>{member.granted ? 'Revogar autorização' : 'Conceder autorização'}</span>
+              {/if}
             </button>
           </div>
         {/each}
@@ -308,7 +336,7 @@
     </section>
   {/if}
 
-  <StatStrip items={stats} />
+  <StatStrip items={stats} loading={loading && items.length === 0} />
 
   {#if feedback}
     <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
@@ -361,9 +389,12 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando aplicações…
-    </div>
+    <TableSkeleton
+      columns={clientSkeletonCols}
+      rows={PAGE_SIZE}
+      labelledBy="clients-heading"
+      statusText="Carregando aplicações do domínio de identidade…"
+    />
   {:else if items.length === 0}
     <div class="surface-card">
       <EmptyState
@@ -480,7 +511,8 @@
                       icon="power"
                       variant="success"
                       disabled={busy}
-                      label="Reativar aplicação"
+                      loading={enablingClientID === c.id}
+                      label={enablingClientID === c.id ? 'Reativando aplicação…' : 'Reativar aplicação'}
                       onclick={() => handleEnable(c)}
                     />
                   {/if}
@@ -526,6 +558,7 @@
 <!-- Create Client Modal -->
 <Modal
   bind:this={createModal}
+  busy={busy}
   title="Cadastrar aplicação"
   subtitle="Configure o identificador, tipo de autenticação e URIs exatas de retorno."
   titleId="create-client-title"
@@ -533,7 +566,8 @@
   {#if modalError}
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
-  <form id="create-client-form" onsubmit={submitCreate} class="space-y-4">
+  <form id="create-client-form" onsubmit={submitCreate}>
+    <fieldset disabled={busy} class="space-y-4">
     <div>
       <label for="client-id" class="field-label">Identificador da aplicação (client_id)</label>
       <span class="field-hint">De 3 a 128 caracteres: letras, números, ponto, sublinhado e hífen.</span>
@@ -623,14 +657,20 @@
         {/if}
       </div>
     {/if}
+    </fieldset>
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => createModal?.close()} class="btn btn-secondary">
+    <button type="button" disabled={busy} onclick={() => createModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="submit" form="create-client-form" disabled={busy} class="btn btn-primary">
-      {busy ? 'Cadastrando…' : 'Cadastrar aplicação'}
+    <button type="submit" form="create-client-form" disabled={busy} aria-busy={busy ? 'true' : undefined} class="btn btn-primary">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+        <span>Cadastrando aplicação…</span>
+      {:else}
+        <span>Cadastrar aplicação</span>
+      {/if}
     </button>
   {/snippet}
 </Modal>
@@ -638,6 +678,7 @@
 <!-- Disable Client Confirmation Modal -->
 <Modal
   bind:this={disableModal}
+  busy={busy}
   title={`Desativar aplicação "${disabling?.client_id ?? ''}"?`}
   titleId="disable-client-title"
 >
@@ -652,12 +693,16 @@
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => disableModal?.close()} class="btn btn-secondary">
+    <button type="button" autofocus disabled={busy} onclick={() => disableModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="button" disabled={busy} onclick={confirmDisable} class="btn btn-danger">
-      <Icon name="ban" size={15} />
-      <span>{busy ? 'Desativando…' : 'Desativar aplicação'}</span>
+    <button type="button" disabled={busy} aria-busy={busy ? 'true' : undefined} onclick={confirmDisable} class="btn btn-danger">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name="ban" size={15} />
+      {/if}
+      <span>{busy ? 'Desativando aplicação…' : 'Desativar aplicação'}</span>
     </button>
   {/snippet}
 </Modal>
@@ -746,6 +791,7 @@
 <!-- Delete Client Confirmation Modal -->
 <Modal
   bind:this={deleteModal}
+  busy={busy}
   title={`Excluir aplicação "${deleting?.client_id ?? ''}" permanentemente?`}
   titleId="delete-client-title"
 >
@@ -760,12 +806,16 @@
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => deleteModal?.close()} class="btn btn-secondary">
+    <button type="button" autofocus disabled={busy} onclick={() => deleteModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="button" disabled={busy} onclick={confirmDelete} class="btn btn-danger">
-      <Icon name="trash" size={15} />
-      <span>{busy ? 'Excluindo…' : 'Excluir aplicação'}</span>
+    <button type="button" disabled={busy} aria-busy={busy ? 'true' : undefined} onclick={confirmDelete} class="btn btn-danger">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name="trash" size={15} />
+      {/if}
+      <span>{busy ? 'Excluindo aplicação…' : 'Excluir aplicação'}</span>
     </button>
   {/snippet}
 </Modal>

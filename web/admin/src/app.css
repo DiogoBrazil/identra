@@ -1470,3 +1470,456 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
     outline-offset: -2px;
   }
 }
+
+/* ============================================================================
+   Modern Loaders: Spinner, Indeterminate Progress Bar & Semantic Skeleton
+   (modern-web-guidance: spinner, progress, skeleton)
+   ============================================================================ */
+
+@property --arc-start {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --arc-end {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --progress-dash-animation {
+  syntax: "*";
+  inherits: false;
+  initial-value: , identra-spinner-dash 2.6s ease-in-out infinite;
+}
+
+/* Hide native indeterminate progress bars when styled as circular spinner */
+progress.loading-spinner:indeterminate::-webkit-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::slider-fill {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate {
+  --_from: calc(90deg + var(--arc-start, 0deg));
+  --_to: calc(90deg + var(--arc-end, 158deg));
+  --size: 1rem;
+  --thickness: 2px;
+  --spinner-color: currentColor;
+  --track-color: color-mix(in oklab, currentColor 22%, transparent);
+  --spinner-duration: 1.2s;
+  --_used-spinner-duration: var(--spinner-duration);
+
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+  position: relative;
+  inline-size: var(--size);
+  block-size: var(--size);
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  appearance: none;
+  background: conic-gradient(
+      from var(--_from),
+      var(--spinner-color) calc(var(--_to) - var(--_from)),
+      transparent 0
+    )
+    var(--track-color);
+
+  @supports (background-clip: border-area) {
+    background-clip: border-area;
+    border: var(--thickness) solid transparent;
+    background-origin: border-box;
+  }
+
+  @supports not (background-clip: border-area) {
+    --clip-boundary: calc(100% - var(--thickness));
+    mask-image: radial-gradient(
+      farthest-side,
+      transparent var(--clip-boundary),
+      black var(--clip-boundary)
+    );
+    border: 0;
+  }
+
+  @media (forced-colors: active) {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+
+  animation:
+    identra-spinner-spin var(--_used-spinner-duration) linear infinite
+    var(--progress-dash-animation, );
+}
+
+progress.loading-spinner.loading-spinner-xs:indeterminate {
+  --size: 0.875rem;
+  --thickness: 2px;
+}
+
+progress.loading-spinner.loading-spinner-sm:indeterminate {
+  --size: 1rem;
+  --thickness: 2px;
+}
+
+progress.loading-spinner.loading-spinner-md:indeterminate {
+  --size: 1.75rem;
+  --thickness: 2.5px;
+}
+
+progress.loading-spinner.loading-spinner-lg:indeterminate {
+  --size: 2.25rem;
+  --thickness: 3px;
+}
+
+progress.loading-spinner.loading-spinner-brand:indeterminate {
+  --spinner-color: var(--brand);
+  --track-color: color-mix(in oklab, var(--brand) 18%, transparent);
+}
+
+progress.loading-spinner.loading-spinner-current:indeterminate {
+  --spinner-color: currentColor;
+  --track-color: color-mix(in oklab, currentColor 24%, transparent);
+}
+
+progress.loading-spinner.loading-spinner-light:indeterminate {
+  --spinner-color: #ffffff;
+  --track-color: rgb(255 255 255 / 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.loading-spinner:indeterminate {
+    --_used-spinner-duration: 6s;
+    --progress-dash-animation: ;
+    --arc-end: 158deg;
+  }
+}
+
+@keyframes identra-spinner-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@keyframes identra-spinner-dash {
+  from {
+    --arc-start: 0deg;
+    --arc-end: 6deg;
+  }
+  50% {
+    --arc-start: 100deg;
+    --arc-end: 356deg;
+  }
+  to {
+    --arc-start: 360deg;
+    --arc-end: 366deg;
+  }
+}
+
+/* Global & Modal Indeterminate Progress Bars (modern-web-guidance: progress) */
+.top-progress-wrap {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+
+progress.top-progress-bar,
+progress.modal-progress-bar {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  display: block;
+  inline-size: 100%;
+  block-size: 3px;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: color-mix(in oklab, var(--brand) 14%, transparent);
+  container-type: inline-size;
+  --progress-bar-fill: var(--brand);
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.35s;
+}
+
+progress.modal-progress-bar {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 5;
+  block-size: 2.5px;
+}
+
+progress.top-progress-bar:dir(rtl),
+progress.modal-progress-bar:dir(rtl) {
+  --progress-bar-indeterminate-animation: identra-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.top-progress-bar,
+  progress.modal-progress-bar {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+progress.top-progress-bar:indeterminate,
+progress.modal-progress-bar:indeterminate {
+  --progress-bar-animation: var(
+    --progress-bar-indeterminate-animation,
+    identra-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
+  );
+}
+
+progress.top-progress-bar::-webkit-progress-bar,
+progress.modal-progress-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.top-progress-bar::-webkit-progress-value,
+progress.modal-progress-bar::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: 999px;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+progress.top-progress-bar::-moz-progress-bar,
+progress.modal-progress-bar::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: 999px;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@media (forced-colors: active) {
+  progress.top-progress-bar,
+  progress.modal-progress-bar {
+    --progress-bar-fill: Highlight;
+    background: Canvas;
+  }
+}
+
+@keyframes identra-progress-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}
+
+/* Modal relative anchor for top indeterminate bar */
+dialog.identra-dialog {
+  position: relative;
+}
+
+/* Busy button & disabled fieldset ergonomics */
+.btn[aria-busy="true"] {
+  opacity: 0.86;
+  cursor: progress;
+}
+
+.icon-action-btn[aria-busy="true"] {
+  opacity: 0.82;
+  cursor: progress;
+}
+
+fieldset:disabled {
+  opacity: 0.72;
+  transition: opacity 0.15s ease;
+}
+
+/* Semantic Skeleton Placeholders (modern-web-guidance: skeleton) */
+.skeleton[aria-busy="true"] {
+  --skeleton-tone: color-mix(in oklab, var(--ink-primary) 9%, var(--surface-card));
+  --skeleton-highlight: color-mix(in oklab, var(--surface-card) 86%, transparent);
+}
+
+.skeleton[aria-busy="true"] :is(.skeleton-line, .skeleton-pill, .skeleton-code, .skeleton-action, .skeleton-block) {
+  display: block;
+  user-select: none;
+  color: transparent;
+  background-color: var(--skeleton-tone);
+}
+
+.skeleton[aria-busy="true"] .skeleton-line {
+  --bar-height: 1.25cap;
+  --bar-radius: calc(var(--bar-height) / 4);
+  --bar-gap: calc(1lh - var(--bar-height));
+  --lines: 1;
+  min-block-size: calc(var(--lines) * 1lh);
+  line-clamp: var(--lines);
+  overflow: hidden;
+  border-radius: var(--bar-radius);
+  inline-size: 9rem;
+  max-inline-size: 100%;
+}
+
+@supports (clip-path: shape(from 0 0, close)) {
+  .skeleton[aria-busy="true"] .skeleton-line {
+    border-radius: 0;
+    --bars: shape(
+      from var(--bar-radius) calc(var(--bar-gap) / 2),
+      hline to calc(100% - var(--bar-radius)),
+      arc to 100% calc(var(--bar-gap) / 2 + var(--bar-radius)) of var(--bar-radius) var(--bar-radius) cw,
+      vline to calc(var(--bar-gap) / 2 + var(--bar-height) - var(--bar-radius)),
+      arc to calc(100% - var(--bar-radius)) calc(var(--bar-gap) / 2 + var(--bar-height)) of var(--bar-radius) var(--bar-radius) cw,
+      hline to var(--bar-radius),
+      arc to 0 calc(var(--bar-gap) / 2 + var(--bar-height) - var(--bar-radius)) of var(--bar-radius) var(--bar-radius) cw,
+      vline to calc(var(--bar-gap) / 2 + var(--bar-radius)),
+      arc to var(--bar-radius) calc(var(--bar-gap) / 2) of var(--bar-radius) var(--bar-radius) cw,
+      close
+    );
+    clip-path: var(--bars);
+  }
+}
+
+@supports not (line-clamp: 1) {
+  .skeleton[aria-busy="true"] .skeleton-line {
+    max-block-size: calc(var(--lines, 1) * 1lh);
+  }
+}
+
+.skeleton[aria-busy="true"] .skeleton-w-xs { inline-size: 4.5rem; }
+.skeleton[aria-busy="true"] .skeleton-w-sm { inline-size: 6.5rem; }
+.skeleton[aria-busy="true"] .skeleton-w-md { inline-size: 9.5rem; }
+.skeleton[aria-busy="true"] .skeleton-w-lg { inline-size: 13rem; }
+.skeleton[aria-busy="true"] .skeleton-w-full { inline-size: 100%; }
+
+.skeleton[aria-busy="true"] .skeleton-pill {
+  inline-size: 5.25rem;
+  block-size: 1.5rem;
+  border-radius: 999px;
+}
+
+.skeleton[aria-busy="true"] .skeleton-code {
+  inline-size: 7.5rem;
+  block-size: 1.5rem;
+  border-radius: var(--radius-sm);
+}
+
+.skeleton[aria-busy="true"] .skeleton-action {
+  inline-size: 2.125rem;
+  block-size: 2.125rem;
+  border-radius: var(--radius-md);
+}
+
+.skeleton[aria-busy="true"] .skeleton-block {
+  border-radius: var(--radius-md);
+}
+
+.skeleton[aria-busy="true"] .skeleton-stat-value {
+  inline-size: 4.25rem;
+  block-size: 1.625rem;
+  margin-top: 0.25rem;
+  border-radius: var(--radius-sm);
+}
+
+.skeleton[aria-busy="true"] .skeleton-stat-meta {
+  inline-size: 8.5rem;
+  block-size: 0.875rem;
+  margin-top: 0.25rem;
+  border-radius: var(--radius-sm);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton[aria-busy="true"] :is(.skeleton-line, .skeleton-pill, .skeleton-code, .skeleton-action, .skeleton-block) {
+    background-image: linear-gradient(
+      110deg,
+      transparent 28%,
+      var(--skeleton-highlight) 50%,
+      transparent 72%
+    );
+    background-size: 200% 100%;
+    background-attachment: fixed;
+    animation: identra-skeleton-shimmer 1.65s linear infinite;
+  }
+}
+
+@keyframes identra-skeleton-shimmer {
+  from {
+    background-position: 160% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .skeleton[aria-busy="true"] {
+    --skeleton-tone: GrayText;
+    --skeleton-highlight: GrayText;
+  }
+
+  /* Opt only the placeholder elements out, never the container */
+  .skeleton[aria-busy="true"] :is(.skeleton-line, .skeleton-pill, .skeleton-code, .skeleton-action, .skeleton-block) {
+    forced-color-adjust: none;
+  }
+}
+
+/* QR Code skeleton container */
+.qr-skeleton-box {
+  position: relative;
+  inline-size: 200px;
+  block-size: 200px;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-card);
+  flex-shrink: 0;
+}
+
+.qr-skeleton-box img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  transition: opacity 0.2s ease;
+}
+
+.qr-skeleton-box.is-loading img {
+  opacity: 0;
+}
+
+.qr-skeleton-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--surface-subtle);
+}
+
+/* Surface card top progress anchor (e.g. Login card) */
+.surface-card-progress {
+  position: relative;
+  overflow: hidden;
+}
+
+/* Responsive table subtle busy state during pagination refresh */
+.table-wrapper[data-refreshing="true"] {
+  opacity: 0.65;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}

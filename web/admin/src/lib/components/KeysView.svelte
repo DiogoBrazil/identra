@@ -10,7 +10,18 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
+
+  const keySkeletonCols: SkeletonColumn[] = [
+    { label: 'KID', kind: 'code' },
+    { label: 'Algoritmo', kind: 'badge' },
+    { label: 'Status', kind: 'badge' },
+    { label: 'Versão', kind: 'text' },
+    { label: 'Expira em', kind: 'text' },
+    { label: 'Criado em', kind: 'text' }
+  ];
 
   interface Props {
     realmID: string;
@@ -129,7 +140,7 @@
     {/snippet}
   </PageHeader>
 
-  <StatStrip items={stats} />
+  <StatStrip items={stats} loading={loading && keys.length === 0} />
 
   {#if jwksPath}
     <div class="surface-card px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -150,9 +161,12 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando chaves de assinatura…
-    </div>
+    <TableSkeleton
+      columns={keySkeletonCols}
+      rows={PAGE_SIZE}
+      labelledBy="keys-heading"
+      statusText="Carregando chaves de assinatura…"
+    />
   {:else if keys.length === 0}
     <div class="surface-card">
       <EmptyState
@@ -232,6 +246,7 @@
 <!-- Rotate Key Modal -->
 <Modal
   bind:this={rotateModal}
+  busy={busy}
   title={`Rotacionar chave de ${realmName}`}
   subtitle="Selecione o modo de rotação adequado à situação operacional."
   titleId="rotate-key-title"
@@ -240,7 +255,8 @@
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
 
-  <form id="rotate-key-form" onsubmit={submitRotate} class="space-y-4">
+  <form id="rotate-key-form" onsubmit={submitRotate}>
+    <fieldset disabled={busy} class="space-y-4">
     <fieldset class="space-y-2.5">
       <legend class="field-label">Modo de rotação</legend>
 
@@ -279,21 +295,27 @@
         />
       </div>
     {/if}
+    </fieldset>
   </form>
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => rotateModal?.close()} class="btn btn-secondary">
+    <button type="button" autofocus disabled={busy} onclick={() => rotateModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
     <button
       type="submit"
       form="rotate-key-form"
       disabled={busy}
+      aria-busy={busy ? 'true' : undefined}
       class={`btn ${mode === 'emergency' ? 'btn-danger' : 'btn-primary'}`}
     >
-      <Icon name={mode === 'emergency' ? 'shield-alert' : 'rotate'} size={15} />
-      <span>{busy ? 'Rotacionando…' : mode === 'emergency' ? 'Revogar e rotacionar' : 'Confirmar rotação'}</span>
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name={mode === 'emergency' ? 'shield-alert' : 'rotate'} size={15} />
+      {/if}
+      <span>{busy ? (mode === 'emergency' ? 'Revogando e rotacionando…' : 'Rotacionando chave…') : mode === 'emergency' ? 'Revogar e rotacionar' : 'Confirmar rotação'}</span>
     </button>
   {/snippet}
 </Modal>

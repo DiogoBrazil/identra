@@ -63,8 +63,9 @@ type Deps struct {
 
 // Handler serves SSR authentication, registration, and account management pages under /realms/{slug}/...
 type Handler struct {
-	// authCSS is the embedded stylesheet, read once; nil when missing.
+	// authCSS and authJS are the embedded static assets, read once; nil when missing.
 	authCSS        []byte
+	authJS         []byte
 	logoMark       []byte
 	authSvc        inbound.AuthUseCase
 	identitySvc    inbound.IdentityUseCase
@@ -94,9 +95,11 @@ func NewHandler(deps Deps) (*Handler, error) {
 		mfaCookieKey = generateFallbackCookieKey()
 	}
 	authCSS, _ := fs.ReadFile(authweb.StaticFS(), "auth.css")
+	authJS, _ := fs.ReadFile(authweb.StaticFS(), "auth.js")
 	logoMark, _ := fs.ReadFile(authweb.StaticFS(), "logo-mark.png")
 	return &Handler{
 		authCSS:        authCSS,
+		authJS:         authJS,
 		logoMark:       logoMark,
 		authSvc:        deps.Auth,
 		identitySvc:    deps.Identity,
@@ -225,7 +228,17 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		_, _ = w.Write(h.authCSS)
+	case "auth.js":
+		if h.authJS == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(h.authJS)
 	case "logo-mark.png":
 		if len(h.logoMark) == 0 {
 			http.NotFound(w, r)
@@ -1237,7 +1250,7 @@ func (h *Handler) renderWithFormAction(w http.ResponseWriter, status int, name s
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action "+formAction)
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; img-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action "+formAction)
 	w.WriteHeader(status)
 	_ = tmpl.ExecuteTemplate(w, "layout.html", data)
 }

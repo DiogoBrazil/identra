@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed templates/*.html static/*.css static/*.png
+//go:embed templates/*.html static/*.css static/*.js static/*.png
 var rawFS embed.FS
 
 // StaticFS returns the embedded static stylesheet filesystem.

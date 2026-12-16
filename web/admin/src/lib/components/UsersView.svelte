@@ -22,7 +22,9 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
   interface Props {
     realmID: string;
@@ -31,6 +33,12 @@
   let { realmID }: Props = $props();
 
   const PAGE_SIZE = 5;
+  const userSkeletonCols: SkeletonColumn[] = [
+    { label: 'Nome completo', kind: 'text' },
+    { label: 'E-mail', kind: 'text' },
+    { label: 'Status', kind: 'badge' },
+    { label: 'Ações', kind: 'actions' }
+  ];
 
   let users: User[] = $state([]);
   let schemaAttrs: AttributeDefinition[] = $state([]);
@@ -41,6 +49,7 @@
 
   let loading = $state(false);
   let busy = $state(false);
+  let resendingUserID = $state<string | null>(null);
   let errorMsg = $state('');
   let modalError = $state('');
   let feedback = $state('');
@@ -508,6 +517,7 @@
 
   async function resendVerification(u: User) {
     busy = true;
+    resendingUserID = u.id;
     errorMsg = '';
     try {
       await sendUserVerification(realmID, u.id);
@@ -515,6 +525,7 @@
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível enviar o e-mail de confirmação.';
     } finally {
+      resendingUserID = null;
       busy = false;
     }
   }
@@ -594,7 +605,7 @@
     {/snippet}
   </PageHeader>
 
-  <StatStrip items={stats} />
+  <StatStrip items={stats} loading={loading && users.length === 0} />
 
   {#if feedback}
     <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
@@ -632,9 +643,12 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando usuários do domínio de identidade…
-    </div>
+    <TableSkeleton
+      columns={userSkeletonCols}
+      rows={PAGE_SIZE}
+      labelledBy="users-heading"
+      statusText="Carregando usuários do domínio de identidade…"
+    />
   {:else if users.length === 0 && offset === 0}
     <div class="surface-card">
       <EmptyState
@@ -738,7 +752,9 @@
                   {#if !isEmailVerified(u) && emailDelivery}
                     <IconAction
                       icon="mail"
-                      label="Reenviar e-mail de confirmação"
+                      disabled={busy}
+                      loading={resendingUserID === u.id}
+                      label={resendingUserID === u.id ? 'Reenviando e-mail de confirmação…' : 'Reenviar e-mail de confirmação'}
                       onclick={() => resendVerification(u)}
                     />
                   {/if}
@@ -894,6 +910,7 @@
 <Modal
   bind:this={createModal}
   wide
+  busy={busy}
   title="Criar usuário"
   subtitle="Preencha os atributos do usuário definidos para este domínio de identidade."
   titleId="create-user-title"
@@ -904,16 +921,17 @@
 
   {#if schemaAttrs.length > 0}
     <div class="flex items-center gap-1.5 mb-4" role="group" aria-label="Modo de edição">
-      <button type="button" aria-pressed={createMode === 'form'} onclick={() => switchCreateMode('form')} class={`btn btn-sm ${createMode === 'form' ? 'btn-primary' : 'btn-secondary'}`}>
+      <button type="button" disabled={busy} aria-pressed={createMode === 'form'} onclick={() => switchCreateMode('form')} class={`btn btn-sm ${createMode === 'form' ? 'btn-primary' : 'btn-secondary'}`}>
         Formulário guiado
       </button>
-      <button type="button" aria-pressed={createMode === 'json'} onclick={() => switchCreateMode('json')} class={`btn btn-sm ${createMode === 'json' ? 'btn-primary' : 'btn-secondary'}`}>
+      <button type="button" disabled={busy} aria-pressed={createMode === 'json'} onclick={() => switchCreateMode('json')} class={`btn btn-sm ${createMode === 'json' ? 'btn-primary' : 'btn-secondary'}`}>
         JSON avançado
       </button>
     </div>
   {/if}
 
-  <form id="create-user-form" onsubmit={submitCreate} class="space-y-4">
+  <form id="create-user-form" onsubmit={submitCreate}>
+    <fieldset disabled={busy} class="space-y-4">
     {#if createMode === 'form' && schemaAttrs.length > 0}
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         {#each schemaAttrs as attr (attr.name)}
@@ -1029,12 +1047,24 @@
         </button>
       </div>
     </div>
+    </fieldset>
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => createModal?.close()} class="btn btn-secondary">Cancelar</button>
-    <button type="submit" form="create-user-form" disabled={busy || (createMode === 'json' && !createJSONState.valid)} class="btn btn-primary">
-      {busy ? 'Salvando…' : 'Criar usuário'}
+    <button type="button" disabled={busy} onclick={() => createModal?.close()} class="btn btn-secondary">Cancelar</button>
+    <button
+      type="submit"
+      form="create-user-form"
+      disabled={busy || (createMode === 'json' && !createJSONState.valid)}
+      aria-busy={busy ? 'true' : undefined}
+      class="btn btn-primary"
+    >
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+        <span>Criando usuário…</span>
+      {:else}
+        <span>Criar usuário</span>
+      {/if}
     </button>
   {/snippet}
 </Modal>
@@ -1043,6 +1073,7 @@
 <Modal
   bind:this={editModal}
   wide
+  busy={busy}
   title="Editar atributos do usuário"
   subtitle={editing ? `UUID: ${editing.id} · revisão ${editing.version}` : undefined}
   titleId="edit-user-title"
@@ -1053,16 +1084,17 @@
 
   {#if schemaAttrs.length > 0}
     <div class="flex items-center gap-1.5 mb-4" role="group" aria-label="Modo de edição">
-      <button type="button" aria-pressed={editMode === 'form'} onclick={() => switchEditMode('form')} class={`btn btn-sm ${editMode === 'form' ? 'btn-primary' : 'btn-secondary'}`}>
+      <button type="button" disabled={busy} aria-pressed={editMode === 'form'} onclick={() => switchEditMode('form')} class={`btn btn-sm ${editMode === 'form' ? 'btn-primary' : 'btn-secondary'}`}>
         Formulário guiado
       </button>
-      <button type="button" aria-pressed={editMode === 'json'} onclick={() => switchEditMode('json')} class={`btn btn-sm ${editMode === 'json' ? 'btn-primary' : 'btn-secondary'}`}>
+      <button type="button" disabled={busy} aria-pressed={editMode === 'json'} onclick={() => switchEditMode('json')} class={`btn btn-sm ${editMode === 'json' ? 'btn-primary' : 'btn-secondary'}`}>
         JSON avançado
       </button>
     </div>
   {/if}
 
-  <form id="edit-user-form" onsubmit={submitEdit} class="space-y-4">
+  <form id="edit-user-form" onsubmit={submitEdit}>
+    <fieldset disabled={busy} class="space-y-4">
     {#if editMode === 'form' && schemaAttrs.length > 0}
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         {#each schemaAttrs as attr (attr.name)}
@@ -1181,12 +1213,24 @@
         </span>
       </label>
     </div>
+    </fieldset>
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => editModal?.close()} class="btn btn-secondary">Cancelar</button>
-    <button type="submit" form="edit-user-form" disabled={busy || (editMode === 'json' && !editJSONState.valid)} class="btn btn-primary">
-      {busy ? 'Salvando…' : 'Salvar alterações'}
+    <button type="button" disabled={busy} onclick={() => editModal?.close()} class="btn btn-secondary">Cancelar</button>
+    <button
+      type="submit"
+      form="edit-user-form"
+      disabled={busy || (editMode === 'json' && !editJSONState.valid)}
+      aria-busy={busy ? 'true' : undefined}
+      class="btn btn-primary"
+    >
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+        <span>Salvando alterações…</span>
+      {:else}
+        <span>Salvar alterações</span>
+      {/if}
     </button>
   {/snippet}
 </Modal>
@@ -1194,6 +1238,7 @@
 <!-- User Sessions Modal -->
 <Modal
   bind:this={sessionsModal}
+  busy={busy}
   title="Sessões ativas"
   subtitle={sessionsUser ? extractUserPrimaryLabel(sessionsUser).primary : undefined}
   titleId="user-sessions-title"
@@ -1202,7 +1247,16 @@
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
   {#if sessionsLoading}
-    <p class="text-sm text-[#656b75]">Carregando sessões…</p>
+    <div class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db] skeleton" aria-busy="true" aria-hidden="true">
+      <div class="px-3 py-2.5 flex justify-between gap-2">
+        <span class="skeleton-line skeleton-w-lg"></span>
+        <span class="skeleton-line skeleton-w-sm"></span>
+      </div>
+      <div class="px-3 py-2.5 flex justify-between gap-2">
+        <span class="skeleton-line skeleton-w-md"></span>
+        <span class="skeleton-line skeleton-w-sm"></span>
+      </div>
+    </div>
   {:else if sessions.length === 0}
     <p class="text-sm text-[#656b75]">Nenhuma sessão ativa.</p>
   {:else}
@@ -1220,10 +1274,20 @@
   </p>
 
   {#snippet footer()}
-    <button type="button" onclick={() => sessionsModal?.close()} class="btn btn-secondary">Fechar</button>
-    <button type="button" disabled={busy || sessionsLoading || Boolean(modalError) || sessions.length === 0} onclick={confirmRevokeSessions} class="btn btn-danger">
-      <Icon name="logout" size={15} />
-      <span>{busy ? 'Encerrando…' : 'Encerrar todas as sessões'}</span>
+    <button type="button" disabled={busy} onclick={() => sessionsModal?.close()} class="btn btn-secondary">Fechar</button>
+    <button
+      type="button"
+      disabled={busy || sessionsLoading || Boolean(modalError) || sessions.length === 0}
+      aria-busy={busy ? 'true' : undefined}
+      onclick={confirmRevokeSessions}
+      class="btn btn-danger"
+    >
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name="logout" size={15} />
+      {/if}
+      <span>{busy ? 'Encerrando sessões…' : 'Encerrar todas as sessões'}</span>
     </button>
   {/snippet}
 </Modal>
@@ -1231,6 +1295,7 @@
 <!-- Delete User Confirmation Modal -->
 <Modal
   bind:this={deleteModal}
+  busy={busy}
   title="Excluir usuário permanentemente?"
   titleId="delete-user-title"
 >
@@ -1245,10 +1310,14 @@
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => deleteModal?.close()} class="btn btn-secondary">Cancelar</button>
-    <button type="button" disabled={busy} onclick={confirmDelete} class="btn btn-danger">
-      <Icon name="trash" size={15} />
-      <span>{busy ? 'Excluindo…' : 'Excluir usuário'}</span>
+    <button type="button" autofocus disabled={busy} onclick={() => deleteModal?.close()} class="btn btn-secondary">Cancelar</button>
+    <button type="button" disabled={busy} aria-busy={busy ? 'true' : undefined} onclick={confirmDelete} class="btn btn-danger">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name="trash" size={15} />
+      {/if}
+      <span>{busy ? 'Excluindo usuário…' : 'Excluir usuário'}</span>
     </button>
   {/snippet}
 </Modal>

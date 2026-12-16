@@ -11,6 +11,7 @@
   import { LOGO_ACCEPT, checkLogoFile } from '../branding';
   import Alert from './ui/Alert.svelte';
   import Icon from './ui/Icon.svelte';
+  import Spinner from './ui/Spinner.svelte';
 
   interface Props {
     /** URL of the logo currently saved for the realm, or null for the default mark. */
@@ -90,8 +91,12 @@
         aria-hidden="true"
         onchange={onFile}
       />
-      <button type="button" class="btn btn-secondary btn-sm" disabled={disabled || checking} onclick={() => input?.click()}>
-        <Icon name="upload" size={14} />
+      <button type="button" class="btn btn-secondary btn-sm" disabled={disabled || checking} aria-busy={checking ? 'true' : undefined} onclick={() => input?.click()}>
+        {#if checking}
+          <Spinner size="xs" tone="current" decorative />
+        {:else}
+          <Icon name="upload" size={14} />
+        {/if}
         <span>{checking ? 'Verificando…' : hasCustom ? 'Substituir' : 'Enviar logotipo'}</span>
       </button>
       {#if hasCustom}

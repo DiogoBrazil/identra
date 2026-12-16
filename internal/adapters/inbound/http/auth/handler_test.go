@@ -42,7 +42,7 @@ func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 
-	// 1. GET /realms/acme/login renders SSR with strict CSP script-src 'none' and realm-scoped CSRF cookie
+	// 1. GET /realms/acme/login renders SSR with strict CSP script-src 'self' (no unsafe-inline) and realm-scoped CSRF cookie
 	recGet := httptest.NewRequest(http.MethodGet, "/realms/acme/login", nil)
 	wGet := httptest.NewRecorder()
 	mux.ServeHTTP(wGet, recGet)
@@ -50,8 +50,17 @@ func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 		t.Fatalf("expected 200 on GET login, got %d: %s", wGet.Code, wGet.Body.String())
 	}
 	csp := wGet.Header().Get("Content-Security-Policy")
-	if !strings.Contains(csp, "script-src 'none'") {
-		t.Fatalf("expected strict CSP with script-src 'none', got %q", csp)
+	if !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") {
+		t.Fatalf("expected strict CSP with script-src 'self' and no unsafe directives, got %q", csp)
+	}
+	loginBody := wGet.Body.String()
+	if !strings.Contains(loginBody, `/realms/acme/static/auth.js`) || !strings.Contains(loginBody, `data-loading-text=`) {
+		t.Fatalf("expected login page to include auth.js loader script and data-loading-text attributes")
+	}
+	wJS := httptest.NewRecorder()
+	mux.ServeHTTP(wJS, httptest.NewRequest(http.MethodGet, "/realms/acme/static/auth.js", nil))
+	if wJS.Code != http.StatusOK || !strings.Contains(wJS.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("expected 200 text/javascript for auth.js, got %d (%q)", wJS.Code, wJS.Header().Get("Content-Type"))
 	}
 	var csrfCookie *http.Cookie
 	for _, c := range wGet.Result().Cookies() {

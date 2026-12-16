@@ -1,9 +1,11 @@
 <script lang="ts">
   import { ApiError, login } from '../api';
+  import { createStatusAnnouncer } from '../loading.svelte';
   import type { SessionActor } from '../types';
   import Alert from './ui/Alert.svelte';
   import BrandMark from './ui/BrandMark.svelte';
   import Icon from './ui/Icon.svelte';
+  import Spinner from './ui/Spinner.svelte';
 
   interface Props {
     onSuccess: (actor: SessionActor) => void;
@@ -18,15 +20,22 @@
   let mfaRequired = $state(false);
   let loading = $state(false);
   let errorMsg = $state('');
+  const announcer = createStatusAnnouncer();
+
+  const verifyingMFA = $derived(mfaRequired || totpCode.trim() !== '');
+  const loadingLabel = $derived(verifyingMFA ? 'Verificando código 2FA…' : 'Verificando credenciais…');
 
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
     errorMsg = '';
     loading = true;
+    announcer.announce(loadingLabel, 0);
     try {
       const actor = await login(email, password, totpCode);
+      announcer.clear();
       onSuccess(actor);
     } catch (err) {
+      announcer.clear();
       if (err instanceof ApiError && err.problem?.type.endsWith('/mfa_required')) {
         mfaRequired = true;
         errorMsg = 'Digite o código TOTP de 6 dígitos do seu aplicativo autenticador para concluir o acesso.';
@@ -136,8 +145,14 @@
         </div>
       {/if}
 
-      <div class="surface-card p-6 sm:p-7">
-        <form onsubmit={handleSubmit} class="space-y-4">
+      <p class="visually-hidden" role="status">{announcer.message}</p>
+
+      <div class="surface-card surface-card-progress p-6 sm:p-7">
+        {#if loading}
+          <progress class="modal-progress-bar" aria-label={loadingLabel}></progress>
+        {/if}
+        <form onsubmit={handleSubmit} aria-busy={loading ? 'true' : undefined}>
+          <fieldset disabled={loading} class="space-y-4">
           <div>
             <label for="admin-email" class="field-label">E-mail</label>
             <input
@@ -202,11 +217,16 @@
           {/if}
 
           <div class="pt-1">
-            <button type="submit" disabled={loading} class="btn btn-primary w-full">
-              <Icon name="lock" size={15} />
-              <span>{loading ? 'Verificando credenciais…' : 'Entrar'}</span>
+            <button type="submit" disabled={loading} aria-busy={loading ? 'true' : undefined} class="btn btn-primary w-full">
+              {#if loading}
+                <Spinner size="sm" tone="light" decorative />
+              {:else}
+                <Icon name="lock" size={15} />
+              {/if}
+              <span>{loading ? loadingLabel : verifyingMFA ? 'Verificar e entrar' : 'Entrar'}</span>
             </button>
           </div>
+          </fieldset>
         </form>
       </div>
 
