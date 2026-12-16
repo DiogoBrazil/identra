@@ -29,6 +29,7 @@
   let offset = $state(0);
   let hasMore = $state(false);
   let requestVersion = 0;
+  let lastRealmID = '';
   let events: AuditEvent[] = $state([]);
   let loading = $state(false);
   let errorMsg = $state('');
@@ -83,7 +84,16 @@
   }
 
   $effect(() => {
-    void realmID;
+    const currentRealm = realmID;
+    if (lastRealmID && lastRealmID !== currentRealm) {
+      lastRealmID = currentRealm;
+      if (offset !== 0) {
+        offset = 0;
+        return;
+      }
+    } else {
+      lastRealmID = currentRealm;
+    }
     void scope;
     void appliedFilters;
     void offset;
@@ -197,17 +207,25 @@
         icon="activity"
         title={scope === 'realm' && !realmID
           ? 'Selecione um domínio de identidade para consultar registros'
-          : hasActiveFilters
-            ? 'Nenhum registro corresponde aos filtros'
-            : 'Nenhum registro de auditoria encontrado'}
+          : offset > 0
+            ? 'Nenhum registro nesta página'
+            : hasActiveFilters
+              ? 'Nenhum registro corresponde aos filtros'
+              : 'Nenhum registro de auditoria encontrado'}
         description={scope === 'realm' && !realmID
           ? 'Escolha um domínio de identidade no menu lateral ou altere o escopo para "Plano de controle global".'
-          : hasActiveFilters
-            ? 'Ajuste ou limpe os filtros acima para ampliar a consulta.'
-            : 'Operações administrativas, acessos, rotações de chaves e eventos OpenID Connect aparecerão aqui automaticamente.'}
+          : offset > 0
+            ? 'Esta página não possui registros. Retorne para a primeira página para visualizar o histórico.'
+            : hasActiveFilters
+              ? 'Ajuste ou limpe os filtros acima para ampliar a consulta.'
+              : 'Operações administrativas, acessos, rotações de chaves e eventos OpenID Connect aparecerão aqui automaticamente.'}
       >
         {#snippet action()}
-          {#if hasActiveFilters}
+          {#if offset > 0}
+            <button type="button" onclick={() => { offset = 0; }} class="btn btn-secondary btn-sm">
+              Voltar para a primeira página
+            </button>
+          {:else if hasActiveFilters}
             <button type="button" onclick={clearFilters} class="btn btn-secondary btn-sm">
               Limpar filtros
             </button>

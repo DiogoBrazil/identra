@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { createClient, deleteClient, disableClient, enableClient, getPublishedSchema, getServerInfo, listClients } from '../api';
+  import { createClient, deleteClient, disableClient, enableClient, getPublishedSchema, getServerInfo, listAllClients } from '../api';
   import type { AttributeDefinition, Client } from '../types';
   import { credentialAuthority, credentialDelegates, setCredentialDelegation, type CredentialDelegate } from '../api';
   import ClientEditor from './ClientEditor.svelte';
@@ -135,7 +135,7 @@
     errorMsg = '';
     try {
       const [clients, schema, info] = await Promise.all([
-        listClients(realmID),
+        listAllClients(realmID),
         getPublishedSchema(realmID).catch(() => null),
         getServerInfo().catch(() => null)
       ]);

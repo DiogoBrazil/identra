@@ -46,9 +46,16 @@
     return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
 
+  const hasRedirectURIs = $derived((client?.redirect_uris?.length ?? 0) > 0);
+
   /** Builds an example authorization request with fresh PKCE S256, state and nonce. */
   async function generate() {
-    if (!client) return;
+    if (!client || client.redirect_uris.length === 0) {
+      verifier = '';
+      dpopJKT = '';
+      exampleURL = '';
+      return;
+    }
     const random = (n: number) => base64url(crypto.getRandomValues(new Uint8Array(n)));
     verifier = random(32);
     const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
@@ -145,6 +152,7 @@
       </dl>
     </section>
 
+    {#if hasRedirectURIs}
     <section aria-labelledby="int-example" class="space-y-3">
       <h2 id="int-example" class="text-sm font-semibold text-[#141619]">URL de autorização de exemplo</h2>
       {#if client && client.redirect_uris.length > 1}
@@ -184,5 +192,6 @@
         message="Exemplo para testes: a aplicação deve gerar state, nonce, PKCE e a chave DPoP a cada acesso, preservar a chave privada e enviar uma prova DPoP nova na troca do código e em cada recurso."
       />
     </section>
+    {/if}
   </div>
 </Modal>

@@ -16,9 +16,15 @@
     realmID: string;
     realmName: string;
     realmSlug?: string;
+    publicBaseURL?: string;
   }
 
-  let { realmID, realmName, realmSlug = '' }: Props = $props();
+  let {
+    realmID,
+    realmName,
+    realmSlug = '',
+    publicBaseURL = typeof window !== 'undefined' ? window.location.origin : ''
+  }: Props = $props();
 
   const PAGE_SIZE = 5;
 
@@ -132,7 +138,7 @@
         <span class="font-medium text-[#4a4f57]">Endpoint público JWKS:</span>
         <code class="code-pill truncate">{jwksPath}</code>
       </div>
-      <CopyButton value={`${window.location.origin}${jwksPath}`} label="Copiar URL JWKS" compact={false} />
+      <CopyButton value={`${publicBaseURL.replace(/\/+$/, '')}${jwksPath}`} label="Copiar URL JWKS" compact={false} />
     </div>
   {/if}
 

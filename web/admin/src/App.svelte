@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getMe, listRealms, logout } from './lib/api';
+  import { getMe, getServerInfo, listAllRealms, logout, setUnauthorizedHandler } from './lib/api';
   import { actorInitials } from './lib/format';
   import type { Realm, SessionActor } from './lib/types';
   import AccountSecurityView from './lib/components/AccountSecurityView.svelte';
@@ -49,14 +49,26 @@
   let content = $state<HTMLElement>();
   let menuOpen = $state(false);
   let loggingOut = $state(false);
+  let publicBaseURL = $state(typeof window !== 'undefined' ? window.location.origin : '');
 
   const selectedRealm = $derived(realms.find((r) => r.id === selectedRealmID) ?? null);
   const currentNav = $derived(navItems.find((i) => i.id === activeSection) ?? navItems[0]);
 
+  async function loadPublicBaseURL() {
+    try {
+      const info = await getServerInfo();
+      if (info?.public_base_url) {
+        publicBaseURL = info.public_base_url.replace(/\/+$/, '');
+      }
+    } catch {
+      /* keep current origin fallback */
+    }
+  }
+
   async function loadRealms() {
     shellError = '';
     try {
-      const list = await listRealms(100, 0);
+      const list = await listAllRealms();
       realms = list;
       if (list.length === 0) {
         selectedRealmID = '';
@@ -70,7 +82,7 @@
 
   async function handleAuthenticated(nextActor: SessionActor) {
     actor = nextActor;
-    await loadRealms();
+    await Promise.all([loadRealms(), loadPublicBaseURL()]);
   }
 
   async function handleLogout() {
@@ -107,12 +119,20 @@
 
   $effect(() => {
     let active = true;
+    setUnauthorizedHandler(() => {
+      if (!active) return;
+      actor = null;
+      realms = [];
+      selectedRealmID = '';
+      menuOpen = false;
+      shellError = '';
+    });
     (async () => {
       try {
         const me = await getMe();
         if (!active) return;
         actor = me;
-        await loadRealms();
+        await Promise.all([loadRealms(), loadPublicBaseURL()]);
       } catch {
         if (active) actor = null;
       } finally {
@@ -121,6 +141,7 @@
     })();
     return () => {
       active = false;
+      setUnauthorizedHandler(null);
     };
   });
 </script>
@@ -326,7 +347,7 @@
             <div class="hidden md:flex items-center gap-1.5 rounded-md border border-[#e3e2db] bg-[#f6f6f3] pl-2.5 pr-1 py-0.5">
               <span class="text-[11px] text-[#656b75]">Emissor</span>
               <code class="text-[11px] font-medium text-[#141619]">/realms/{selectedRealm.slug}</code>
-              <CopyButton value={`${window.location.origin}/realms/${selectedRealm.slug}/.well-known/openid-configuration`} label="Copiar URL de descoberta OpenID Connect" />
+              <CopyButton value={`${publicBaseURL}/realms/${selectedRealm.slug}/.well-known/openid-configuration`} label="Copiar URL de descoberta OpenID Connect" />
             </div>
             <Badge
               tone={selectedRealm.status === 'active' ? 'success' : 'neutral'}
@@ -354,6 +375,7 @@
             {actor}
             {realms}
             {selectedRealmID}
+            {publicBaseURL}
             onSelectRealm={(id) => {
               selectedRealmID = id;
             }}
@@ -373,7 +395,7 @@
           {/key}
         {:else if activeSection === 'keys' && selectedRealm}
           {#key selectedRealm.id}
-            <KeysView realmID={selectedRealm.id} realmName={selectedRealm.display_name} realmSlug={selectedRealm.slug} />
+            <KeysView realmID={selectedRealm.id} realmName={selectedRealm.display_name} realmSlug={selectedRealm.slug} {publicBaseURL} />
           {/key}
         {:else}
           <div class="surface-card">

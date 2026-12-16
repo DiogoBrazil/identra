@@ -209,6 +209,7 @@ export function normalizeSingleAttribute(a: EditableAttribute, displayOrder: num
     if (v.min_length != null) validation.min_length = v.min_length;
     if (v.max_length != null) validation.max_length = v.max_length;
     if (v.pattern) validation.pattern = v.pattern;
+    if (d.type === 'string' && v.case_sensitive !== undefined) validation.case_sensitive = v.case_sensitive;
   }
   if (d.type === 'integer' || d.type === 'decimal') {
     if (v.min != null) validation.min = v.min;
@@ -227,7 +228,8 @@ export function normalizeSingleAttribute(a: EditableAttribute, displayOrder: num
     name: d.name.trim(),
     label: d.label.trim(),
     description: d.description?.trim() || undefined,
-    unique: d.unique || d.login_identifier,
+    unique: TEXT_TYPES.includes(d.type) && (d.unique || d.login_identifier),
+    editable_by_user: d.visible_to_user && d.editable_by_user,
     verification_required: d.verification_required && (d.type === 'email' || d.type === 'phone'),
     display_order: displayOrder,
     validation: Object.keys(validation).length ? validation : undefined
@@ -273,6 +275,9 @@ export function attributeErrorDetails(a: EditableAttribute, all: EditableAttribu
 
   if (d.login_identifier && !LOGIN_TYPES.includes(d.type)) {
     rules.push('Somente texto, e-mail, telefone ou CPF podem ser identificador de login.');
+  }
+  if (d.unique && !TEXT_TYPES.includes(d.type)) {
+    rules.push('Somente texto, e-mail, telefone ou CPF podem ser marcados como únicos.');
   }
 
   if (TEXT_TYPES.includes(d.type)) {

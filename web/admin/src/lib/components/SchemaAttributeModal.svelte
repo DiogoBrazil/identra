@@ -69,6 +69,7 @@
   function setType(t: AttrType) {
     draft.def.type = t;
     if (!LOGIN_TYPES.includes(t)) draft.def.login_identifier = false;
+    if (!TEXT_TYPES.includes(t)) draft.def.unique = false;
     if (t !== 'email' && t !== 'phone') draft.def.verification_required = false;
   }
 
@@ -284,7 +285,11 @@
             <span>Obrigatório</span>
           </label>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.unique} disabled={draft.def.login_identifier} />
+            <input
+              type="checkbox"
+              bind:checked={draft.def.unique}
+              disabled={draft.def.login_identifier || !TEXT_TYPES.includes(draft.def.type)}
+            />
             <span>Valor único no domínio de identidade</span>
           </label>
           <label class="check-option">
@@ -326,7 +331,15 @@
             <span>Exibir no cadastro{draft.def.required ? ' (obrigatório)' : ''}</span>
           </label>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.visible_to_user} />
+            <input
+              type="checkbox"
+              checked={draft.def.visible_to_user}
+              onchange={(e) => {
+                const visible = (e.currentTarget as HTMLInputElement).checked;
+                draft.def.visible_to_user = visible;
+                if (!visible) draft.def.editable_by_user = false;
+              }}
+            />
             <span>Exibir na página Minha Conta</span>
           </label>
           <label class="check-option">

@@ -31,11 +31,19 @@
     actor: SessionActor;
     realms: Realm[];
     selectedRealmID: string;
+    publicBaseURL?: string;
     onSelectRealm: (id: string) => void;
     onChanged: () => Promise<void>;
   }
 
-  let { actor, realms, selectedRealmID, onSelectRealm, onChanged }: Props = $props();
+  let {
+    actor,
+    realms,
+    selectedRealmID,
+    publicBaseURL = typeof window !== 'undefined' ? window.location.origin : '',
+    onSelectRealm,
+    onChanged
+  }: Props = $props();
 
   const PAGE_SIZE = 5;
 
@@ -59,6 +67,7 @@
   let newDisplayName = $state('');
   let newMfaPolicy = $state<'optional' | 'required'>('optional');
   let newMinPwLen = $state(15);
+  const newMinPwBound = $derived(newMfaPolicy === 'required' ? 8 : 15);
 
   // Edit form state
   let editing: Realm | null = $state(null);
@@ -69,10 +78,15 @@
   let editSelfDelete = $state(false);
   let editMfaPolicy = $state<'optional' | 'required'>('optional');
   let editMinPwLen = $state(15);
+  const editMinPwBound = $derived(editMfaPolicy === 'required' ? 8 : 15);
   let editPrimaryColor = $state('#0d5c63');
-  let editDefaultLocale = $state<'pt-BR' | 'en'>('pt-BR');
+  let editDefaultLocale = $state<'pt-BR' | 'en' | ''>('');
   let editSessionHours = $state(24);
   let editIdleMinutes = $state(120);
+  let editSessionTTLOriginal = $state(86400);
+  let editIdleOriginal = $state(7200);
+  let editSessionTTLTouched = $state(false);
+  let editIdleTouched = $state(false);
   let editClaimsMode = $state<'legacy' | 'custom'>('legacy');
   let editClaims = $state<Record<string, string>>({});
   let editResetEnabled = $state(false);
@@ -161,9 +175,13 @@
     editMfaPolicy = r.settings.mfa_policy || 'optional';
     editMinPwLen = r.settings.password_min_length || 15;
     editPrimaryColor = r.theme?.primary_color || '#0d5c63';
-    editDefaultLocale = (r.theme?.default_locale as 'pt-BR' | 'en') || 'pt-BR';
-    editSessionHours = Math.round((r.settings.session_ttl_seconds || 86400) / 3600);
-    editIdleMinutes = Math.round((r.settings.session_idle_seconds || 7200) / 60);
+    editDefaultLocale = (r.theme?.default_locale as 'pt-BR' | 'en' | '') || '';
+    editSessionTTLOriginal = r.settings.session_ttl_seconds || 86400;
+    editIdleOriginal = r.settings.session_idle_seconds || 7200;
+    editSessionHours = Math.max(1, Math.round(editSessionTTLOriginal / 3600));
+    editIdleMinutes = Math.max(1, Math.round(editIdleOriginal / 60));
+    editSessionTTLTouched = false;
+    editIdleTouched = false;
     editClaimsMode = r.settings.standard_claims ? 'custom' : 'legacy';
     editClaims = { ...(r.settings.standard_claims ?? {}) };
     editResetEnabled = r.settings.password_reset_enabled;
@@ -262,8 +280,8 @@
           self_deletion_enabled: editSelfDelete,
           mfa_policy: editMfaPolicy,
           password_min_length: editMinPwLen,
-          session_ttl_seconds: editSessionHours * 3600,
-          session_idle_seconds: editIdleMinutes * 60,
+          session_ttl_seconds: editSessionTTLTouched ? editSessionHours * 3600 : editSessionTTLOriginal,
+          session_idle_seconds: editIdleTouched ? editIdleMinutes * 60 : editIdleOriginal,
           standard_claims: editClaimsMode === 'custom' ? { ...editClaims } : null,
           password_reset_enabled: editResetEnabled,
           recovery_email_attribute: editRecoveryAttr || undefined
@@ -271,7 +289,7 @@
         theme: {
           ...editing.theme,
           primary_color: editPrimaryColor,
-          default_locale: editDefaultLocale
+          default_locale: editDefaultLocale || ''
         }
       });
     } catch (err) {
@@ -555,7 +573,7 @@
                   {#if realmItem.status === 'active'}
                     <IconAction
                       icon="external"
-                      href={`/realms/${realmItem.slug}/login`}
+                      href={`${publicBaseURL.replace(/\/+$/, '')}/realms/${realmItem.slug}/login`}
                       target="_blank"
                       label="Abrir página de login"
                     />
@@ -662,7 +680,12 @@
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
       <div>
         <label for="new-realm-mfa" class="field-label">Política de MFA</label>
-        <select id="new-realm-mfa" bind:value={newMfaPolicy} class="select-field">
+        <select
+          id="new-realm-mfa"
+          bind:value={newMfaPolicy}
+          onchange={() => { if (newMfaPolicy === 'optional' && newMinPwLen < 15) newMinPwLen = 15; }}
+          class="select-field"
+        >
           <option value="optional">Opcional</option>
           <option value="required">Obrigatória</option>
         </select>
@@ -672,11 +695,12 @@
         <input
           id="new-realm-pwlen"
           type="number"
-          min="8"
+          min={newMinPwBound}
           max="128"
           bind:value={newMinPwLen}
           class="input-field tabular-nums"
         />
+        <span class="field-hint mt-1">Mínimo {newMinPwBound} caracteres ({newMfaPolicy === 'required' ? 'com MFA obrigatório' : 'com MFA opcional'}).</span>
       </div>
     </div>
 
@@ -774,13 +798,16 @@
             <div>
               <label for="edit-realm-locale" class="field-label">Idioma padrão</label>
               <select id="edit-realm-locale" bind:value={editDefaultLocale} class="select-field">
+                <option value="">Automático (idioma do navegador)</option>
                 <option value="pt-BR">Português (Brasil)</option>
                 <option value="en">Inglês (EN)</option>
               </select>
             </div>
           </div>
 
-          <LogoUploader currentURL={editSavedLogoURL} bind:change={editLogo} disabled={busy} />
+          {#key editing?.id ?? 'none'}
+            <LogoUploader currentURL={editSavedLogoURL} bind:change={editLogo} disabled={busy} />
+          {/key}
         </div>
 
         <RealmBrandingPreview
@@ -798,7 +825,12 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
           <label for="edit-realm-mfa" class="field-label">Política de MFA</label>
-          <select id="edit-realm-mfa" bind:value={editMfaPolicy} class="select-field">
+          <select
+            id="edit-realm-mfa"
+            bind:value={editMfaPolicy}
+            onchange={() => { if (editMfaPolicy === 'optional' && editMinPwLen < 15) editMinPwLen = 15; }}
+            class="select-field"
+          >
             <option value="optional">Opcional</option>
             <option value="required">Obrigatória</option>
           </select>
@@ -808,11 +840,12 @@
           <input
             id="edit-realm-pwlen"
             type="number"
-            min="8"
+            min={editMinPwBound}
             max="128"
             bind:value={editMinPwLen}
             class="input-field tabular-nums"
           />
+          <span class="field-hint mt-1">Mínimo {editMinPwBound} caracteres ({editMfaPolicy === 'required' ? 'com MFA obrigatório' : 'com MFA opcional'}).</span>
         </div>
       </div>
 
@@ -838,13 +871,39 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
           <label for="edit-realm-ttl" class="field-label">Duração máxima (horas)</label>
-          <span class="field-hint">Limite absoluto das sessões e dos tokens de atualização (refresh tokens). 1 a 720.</span>
-          <input id="edit-realm-ttl" type="number" min="1" max="720" bind:value={editSessionHours} class="input-field tabular-nums" />
+          <span class="field-hint">
+            Limite absoluto das sessões e dos tokens de atualização (refresh tokens). 1 a 720.
+            {#if !editSessionTTLTouched && editSessionTTLOriginal % 3600 !== 0}
+              Valor atual exato ({editSessionTTLOriginal} s) será preservado se não for alterado.
+            {/if}
+          </span>
+          <input
+            id="edit-realm-ttl"
+            type="number"
+            min="1"
+            max="720"
+            bind:value={editSessionHours}
+            oninput={() => { editSessionTTLTouched = true; }}
+            class="input-field tabular-nums"
+          />
         </div>
         <div>
           <label for="edit-realm-idle" class="field-label">Inatividade (minutos)</label>
-          <span class="field-hint">Renovada a cada login ou uso de token de atualização. 1 a 10.080.</span>
-          <input id="edit-realm-idle" type="number" min="1" max="10080" bind:value={editIdleMinutes} class="input-field tabular-nums" />
+          <span class="field-hint">
+            Renovada a cada login ou uso de token de atualização. 1 a 10.080.
+            {#if !editIdleTouched && editIdleOriginal % 60 !== 0}
+              Valor atual exato ({editIdleOriginal} s) será preservado se não for alterado.
+            {/if}
+          </span>
+          <input
+            id="edit-realm-idle"
+            type="number"
+            min="1"
+            max="10080"
+            bind:value={editIdleMinutes}
+            oninput={() => { editIdleTouched = true; }}
+            class="input-field tabular-nums"
+          />
         </div>
       </div>
     </fieldset>

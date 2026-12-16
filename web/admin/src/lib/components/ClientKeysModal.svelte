@@ -20,6 +20,8 @@
   let modal: Modal | undefined = $state();
   let client = $state<Client | null>(null);
   let keys = $state<ClientPublicKey[]>([]);
+  let loadedClientID = $state<string | null>(null);
+  let loadRequestVersion = 0;
   let loading = $state(false);
   let busy = $state(false);
   let errorMsg = $state('');
@@ -33,25 +35,40 @@
   let expiresAt = $state('');
 
   async function loadKeys() {
-    if (!client) return;
+    const target = client;
+    if (!target) return;
+    const version = ++loadRequestVersion;
     loading = true;
     errorMsg = '';
     if (!mayManage) {
       keys = [];
+      loadedClientID = null;
       loading = false;
       return;
     }
     try {
-      keys = await listClientKeys(realmID, client.id);
+      const list = await listClientKeys(realmID, target.id);
+      if (version === loadRequestVersion && client?.id === target.id) {
+        keys = list;
+        loadedClientID = target.id;
+      }
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar as credenciais da aplicação.';
+      if (version === loadRequestVersion && client?.id === target.id) {
+        keys = [];
+        loadedClientID = null;
+        errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar as credenciais da aplicação.';
+      }
     } finally {
-      loading = false;
+      if (version === loadRequestVersion && client?.id === target.id) {
+        loading = false;
+      }
     }
   }
 
   export function open(c: Client) {
     client = c;
+    keys = [];
+    loadedClientID = null;
     purpose = 'client_auth';
     kid = '';
     jwkText = '';
@@ -244,9 +261,13 @@
     </form>
 
     <div>
-      <h3 class="text-sm font-semibold text-[#141619] mb-2">Chaves cadastradas ({keys.length})</h3>
+      <h3 class="text-sm font-semibold text-[#141619] mb-2">
+        Chaves cadastradas{loadedClientID === client?.id ? ` (${keys.length})` : ''}
+      </h3>
       {#if loading}
         <p class="text-xs text-[#656b75]">Carregando chaves…</p>
+      {:else if loadedClientID !== client?.id}
+        <p class="text-xs text-[#656b75]">Não foi possível carregar as chaves desta aplicação.</p>
       {:else if keys.length === 0}
         <EmptyState
           icon="key"

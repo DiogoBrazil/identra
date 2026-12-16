@@ -8,7 +8,7 @@
     color: string;
     /** Custom logo (saved or chosen), or null for the default Identra mark. */
     logoURL: string | null;
-    locale: 'pt-BR' | 'en';
+    locale: 'pt-BR' | 'en' | '';
   }
 
   let { name, subtitle, color, logoURL, locale }: Props = $props();

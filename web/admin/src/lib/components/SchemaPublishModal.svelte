@@ -16,7 +16,10 @@
     isDirty: boolean;
     isValid: boolean;
     busy: boolean;
+    errorMsg?: string;
+    conflict?: boolean;
     onDiscard: () => void;
+    onReload?: () => Promise<void> | void;
     onPublish: () => Promise<boolean>;
   }
 
@@ -29,7 +32,10 @@
     isDirty,
     isValid,
     busy,
+    errorMsg = '',
+    conflict = false,
     onDiscard,
+    onReload,
     onPublish
   }: Props = $props();
 
@@ -63,6 +69,10 @@
   titleId="schema-publish-modal-title"
 >
   <div class="space-y-4">
+    {#if errorMsg}
+      <Alert tone="error" title={conflict ? 'Conflito de versão' : 'Falha ao publicar'} message={errorMsg} />
+    {/if}
+
     {#if globalErrors.length > 0 || attributeErrorCount > 0}
       <Alert
         tone="error"
@@ -136,7 +146,12 @@
   </div>
 
   {#snippet footer()}
-    {#if isDirty && published}
+    {#if conflict && onReload}
+      <button type="button" disabled={busy} onclick={() => void onReload()} class="btn btn-primary mr-auto">
+        <Icon name="refresh" size={15} />
+        <span>Recarregar versão atual</span>
+      </button>
+    {:else if isDirty && published}
       <button
         type="button"
         disabled={busy}
@@ -152,7 +167,7 @@
     <button type="button" onclick={() => modal?.close()} class="btn btn-secondary">Cancelar</button>
     <button
       type="button"
-      disabled={busy || !isValid || !isDirty}
+      disabled={busy || !isValid || !isDirty || conflict}
       onclick={handlePublish}
       class="btn btn-primary"
     >

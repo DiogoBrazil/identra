@@ -58,6 +58,13 @@ export function clearStoredCSRFToken(): void {
   sessionStorage.removeItem(CSRF_STORAGE_KEY);
 }
 
+let unauthorizedHandler: (() => void) | null = null;
+
+/** Registers a callback invoked when any authenticated admin request returns HTTP 401. */
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
+}
+
 async function request<T>(
   path: string,
   init: RequestInit & { expectedVersion?: number } = {}
@@ -87,6 +94,7 @@ async function request<T>(
 
   if (res.status === 401 && path !== '/auth/login') {
     clearStoredCSRFToken();
+    unauthorizedHandler?.();
   }
 
   if (res.status === 204) {
@@ -178,6 +186,24 @@ export async function listRealms(limit = 100, offset = 0): Promise<Realm[]> {
   return res.items ?? [];
 }
 
+/** Fetches all authorized realms across consecutive pages (API caps each request at 100). */
+export async function listAllRealms(): Promise<Realm[]> {
+  const pageSize = 100;
+  const all: Realm[] = [];
+  const seen = new Set<string>();
+  for (let offset = 0; offset < 100_000; offset += pageSize) {
+    const batch = await listRealms(pageSize, offset);
+    for (const r of batch) {
+      if (!seen.has(r.id)) {
+        seen.add(r.id);
+        all.push(r);
+      }
+    }
+    if (batch.length < pageSize) break;
+  }
+  return all;
+}
+
 export async function createRealm(input: {
   slug: string;
   display_name: string;
@@ -249,6 +275,24 @@ export async function deleteRealm(realmID: string, expectedVersion: number): Pro
 export async function listClients(realmID: string, limit = 100, offset = 0): Promise<Client[]> {
   const res = await request<{ items: Client[] }>(`/realms/${realmID}/clients?limit=${limit}&offset=${offset}`);
   return res.items ?? [];
+}
+
+/** Fetches all clients in a realm across consecutive pages (API caps each request at 100). */
+export async function listAllClients(realmID: string): Promise<Client[]> {
+  const pageSize = 100;
+  const all: Client[] = [];
+  const seen = new Set<string>();
+  for (let offset = 0; offset < 100_000; offset += pageSize) {
+    const batch = await listClients(realmID, pageSize, offset);
+    for (const c of batch) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        all.push(c);
+      }
+    }
+    if (batch.length < pageSize) break;
+  }
+  return all;
 }
 
 export async function createClient(

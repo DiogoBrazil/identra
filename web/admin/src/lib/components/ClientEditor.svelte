@@ -319,7 +319,7 @@
           <span>Incluir declarações padrão no ID token</span>
         </label>
         <label class="check-option">
-          <input type="checkbox" bind:checked={claimsInAccessToken} disabled={tokenFormat === 'opaque'} />
+          <input type="checkbox" bind:checked={claimsInAccessToken} disabled={tokenFormat === 'opaque' && !claimsInAccessToken} />
           <span>Incluir declarações padrão no token de acesso</span>
         </label>
       </div>
@@ -363,7 +363,7 @@
                   <input
                     type="checkbox"
                     checked={m.destinations?.includes(d.value)}
-                    disabled={d.value === 'access_token' && tokenFormat === 'opaque'}
+                    disabled={d.value === 'access_token' && tokenFormat === 'opaque' && !m.destinations?.includes(d.value)}
                     onchange={(e) => toggleDestination(m, d.value, (e.currentTarget as HTMLInputElement).checked)}
                   />
                   <span>{d.label}</span>

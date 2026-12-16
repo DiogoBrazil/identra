@@ -54,6 +54,8 @@
   let sessionsUser = $state<User | null>(null);
   let sessions = $state<UserSession[]>([]);
   let sessionsLoading = $state(false);
+  let sessionsRequestVersion = 0;
+  let usersRequestVersion = 0;
 
   // Create modal state (supports both schema-driven form & JSON mode)
   let createMode = $state<'form' | 'json'>('form');
@@ -71,6 +73,9 @@
   let editFormVals = $state<Record<string, unknown>>({});
   let editAttrJSON = $state('{}');
   let editEmailVerified = $state(false);
+  let editInitialEmailVerified = $state(false);
+  let editAttrsSaved = $state(false);
+  let editMaskedSensitive = $state<Set<string>>(new Set());
   let deleting: User | null = $state(null);
 
   const sensitiveSet = $derived(new Set(schemaAttrs.filter((a) => a.sensitive).map((a) => a.name)));
@@ -120,16 +125,19 @@
   const createJSONState = $derived(checkValidJSON(attrJSON));
   const editJSONState = $derived(checkValidJSON(editAttrJSON));
 
-  async function refresh() {
+  async function refresh(targetOffset = offset) {
     if (!realmID) return;
+    const version = ++usersRequestVersion;
     loading = true;
     errorMsg = '';
     try {
       const [userList, schema, info] = await Promise.all([
-        listUsers(realmID, PAGE_SIZE + 1, offset),
+        listUsers(realmID, PAGE_SIZE + 1, targetOffset),
         getPublishedSchema(realmID).catch(() => null),
         getServerInfo().catch(() => null)
       ]);
+      if (version !== usersRequestVersion) return;
+      offset = targetOffset;
       emailDelivery = info ? info.password_reset_delivery : null;
       hasMore = userList.length > PAGE_SIZE;
       users = hasMore ? userList.slice(0, PAGE_SIZE) : userList;
@@ -137,16 +145,16 @@
         ? [...schema.definition.attributes].sort((a, b) => a.display_order - b.display_order)
         : [];
     } catch (err) {
+      if (version !== usersRequestVersion) return;
       errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os usuários.';
     } finally {
-      loading = false;
+      if (version === usersRequestVersion) loading = false;
     }
   }
 
   $effect(() => {
     void realmID;
-    void offset;
-    refresh();
+    void refresh(0);
   });
 
   function defaultsFromSchema(): Record<string, unknown> {
@@ -161,37 +169,104 @@
     return out;
   }
 
-  function formToAttributes(vals: Record<string, unknown>): Record<string, unknown> {
+  function pad2(n: number): string {
+    return String(n).padStart(2, '0');
+  }
+
+  function rfc3339ToDatetimeLocal(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const base = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return d.getSeconds() !== 0 ? `${base}:${pad2(d.getSeconds())}` : base;
+  }
+
+  function datetimeLocalToRFC3339(raw: string, label: string): string {
+    if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw)) {
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) {
+        throw new Error(`"${label}": data e hora inválida.`);
+      }
+      return raw;
+    }
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) {
+      throw new Error(`"${label}": informe uma data e hora válida.`);
+    }
+    return d.toISOString();
+  }
+
+  function parseStrictNumber(raw: string, integer: boolean, label: string): number {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) {
+      throw new Error(`"${label}": "${raw}" não é um número válido.`);
+    }
+    if (integer && !Number.isSafeInteger(n)) {
+      throw new Error(`"${label}": "${raw}" deve ser um número inteiro válido.`);
+    }
+    return n;
+  }
+
+  function formToAttributes(
+    vals: Record<string, unknown>,
+    opts?: { originalAttrs?: Record<string, unknown>; maskedSensitive?: Set<string> }
+  ): Record<string, unknown> {
     const out: Record<string, unknown> = {};
+    const original = opts?.originalAttrs;
+    const masked = opts?.maskedSensitive;
+
     for (const a of schemaAttrs) {
       const raw = vals[a.name];
+      const fieldLabel = a.label || a.name;
+      const isMasked = masked?.has(a.name) ?? false;
+      const hadOriginal = original !== undefined && original[a.name] !== undefined && original[a.name] !== null;
+
       if (a.type === 'boolean') {
-        out[a.name] = Boolean(raw);
+        if (isMasked) {
+          if (raw === '' || raw === undefined || raw === null) continue;
+          out[a.name] = raw === true || raw === 'true';
+        } else {
+          out[a.name] = Boolean(raw);
+        }
         continue;
       }
-      if (raw === undefined || raw === null) continue;
+
       if (a.type === 'array') {
-        const lines = Array.isArray(raw)
-          ? raw.map((x) => String(x).trim()).filter(Boolean)
-          : String(raw).split('\n').map((s) => s.trim()).filter(Boolean);
-        if (lines.length === 0) continue;
+        const lines =
+          raw === undefined || raw === null
+            ? []
+            : Array.isArray(raw)
+              ? raw.map((x) => String(x).trim()).filter(Boolean)
+              : String(raw).split('\n').map((s) => s.trim()).filter(Boolean);
+        if (lines.length === 0) {
+          if (!isMasked && hadOriginal) out[a.name] = null;
+          continue;
+        }
         const itemType = a.validation?.array_item_type || 'string';
-        out[a.name] = lines.map((line) => {
-          if (itemType === 'integer') return parseInt(line, 10);
-          if (itemType === 'decimal') return parseFloat(line);
-          if (itemType === 'boolean') return line === 'true';
+        out[a.name] = lines.map((line, idx) => {
+          const itemLabel = `${fieldLabel} (linha ${idx + 1})`;
+          if (itemType === 'integer') return parseStrictNumber(line, true, itemLabel);
+          if (itemType === 'decimal') return parseStrictNumber(line, false, itemLabel);
+          if (itemType === 'boolean') {
+            if (line === 'true') return true;
+            if (line === 'false') return false;
+            throw new Error(`"${itemLabel}": informe "true" ou "false".`);
+          }
           return line;
         });
         continue;
       }
-      const str = String(raw).trim();
-      if (str === '') continue;
+
+      const str = raw === undefined || raw === null ? '' : String(raw).trim();
+      if (str === '') {
+        if (!isMasked && hadOriginal) out[a.name] = null;
+        continue;
+      }
       if (a.type === 'integer') {
-        const parsed = parseInt(str, 10);
-        if (!Number.isNaN(parsed)) out[a.name] = parsed;
+        out[a.name] = parseStrictNumber(str, true, fieldLabel);
       } else if (a.type === 'decimal') {
-        const parsed = parseFloat(str);
-        if (!Number.isNaN(parsed)) out[a.name] = parsed;
+        out[a.name] = parseStrictNumber(str, false, fieldLabel);
+      } else if (a.type === 'datetime') {
+        out[a.name] = datetimeLocalToRFC3339(str, fieldLabel);
       } else {
         out[a.name] = str;
       }
@@ -199,14 +274,20 @@
     return out;
   }
 
-  function attributesToForm(attrs: Record<string, unknown>): Record<string, unknown> {
+  function attributesToForm(attrs: Record<string, unknown>, maskedSensitive?: Set<string>): Record<string, unknown> {
     const out: Record<string, unknown> = { ...attrs };
     for (const a of schemaAttrs) {
+      if (maskedSensitive?.has(a.name)) {
+        out[a.name] = '';
+        continue;
+      }
       const raw = attrs[a.name];
       if (a.type === 'boolean') {
         out[a.name] = Boolean(raw);
       } else if (a.type === 'array' && Array.isArray(raw)) {
         out[a.name] = raw.map((x) => String(x)).join('\n');
+      } else if (a.type === 'datetime' && typeof raw === 'string' && raw.trim() !== '') {
+        out[a.name] = rfc3339ToDatetimeLocal(raw);
       } else if (raw !== undefined && raw !== null) {
         out[a.name] = String(raw);
       } else {
@@ -230,8 +311,14 @@
 
   function switchCreateMode(next: 'form' | 'json') {
     if (next === createMode) return;
+    modalError = '';
     if (next === 'json') {
-      attrJSON = JSON.stringify(formToAttributes(createFormVals), null, 2);
+      try {
+        attrJSON = JSON.stringify(formToAttributes(createFormVals), null, 2);
+      } catch (err) {
+        modalError = err instanceof Error ? err.message : 'Corrija os valores inválidos antes de alternar para JSON.';
+        return;
+      }
     } else if (createJSONState.valid) {
       createFormVals = attributesToForm(JSON.parse(attrJSON) as Record<string, unknown>);
     }
@@ -246,35 +333,69 @@
   function openEdit(u: User) {
     modalError = '';
     editing = u;
-    editFormVals = attributesToForm(u.attributes ?? {});
-    editAttrJSON = JSON.stringify(u.attributes ?? {}, null, 2);
+    const masked = new Set<string>();
+    const rawAttrs = u.attributes ?? {};
+    for (const a of schemaAttrs) {
+      if (a.sensitive && rawAttrs[a.name] === '[SENSITIVE]') {
+        masked.add(a.name);
+      }
+    }
+    editMaskedSensitive = masked;
+    editFormVals = attributesToForm(rawAttrs, masked);
+    const jsonSeed: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawAttrs)) {
+      if (!masked.has(k)) jsonSeed[k] = v;
+    }
+    editAttrJSON = JSON.stringify(jsonSeed, null, 2);
     editEmailVerified = isEmailVerified(u);
+    editInitialEmailVerified = editEmailVerified;
+    editAttrsSaved = false;
     editMode = schemaAttrs.length > 0 ? 'form' : 'json';
     editModal?.open();
   }
 
   function switchEditMode(next: 'form' | 'json') {
     if (next === editMode) return;
+    modalError = '';
     if (next === 'json') {
-      editAttrJSON = JSON.stringify(formToAttributes(editFormVals), null, 2);
+      try {
+        editAttrJSON = JSON.stringify(
+          formToAttributes(editFormVals, { originalAttrs: editing?.attributes, maskedSensitive: editMaskedSensitive }),
+          null,
+          2
+        );
+      } catch (err) {
+        modalError = err instanceof Error ? err.message : 'Corrija os valores inválidos antes de alternar para JSON.';
+        return;
+      }
     } else if (editJSONState.valid) {
-      editFormVals = attributesToForm(JSON.parse(editAttrJSON) as Record<string, unknown>);
+      editFormVals = attributesToForm(JSON.parse(editAttrJSON) as Record<string, unknown>, editMaskedSensitive);
     }
+    editAttrsSaved = false;
     editMode = next;
   }
 
   async function openSessions(u: User) {
+    const version = ++sessionsRequestVersion;
     modalError = '';
     sessionsUser = u;
     sessions = [];
     sessionsLoading = true;
     sessionsModal?.open();
     try {
-      sessions = await listUserSessions(realmID, u.id);
+      const list = await listUserSessions(realmID, u.id);
+      if (version === sessionsRequestVersion && sessionsUser?.id === u.id) {
+        sessions = list;
+      }
     } catch (err) {
-      modalError = err instanceof Error ? err.message : 'Não foi possível carregar as sessões.';
+      if (version === sessionsRequestVersion && sessionsUser?.id === u.id) {
+        sessions = [];
+        modalError = err instanceof Error ? err.message : 'Não foi possível carregar as sessões.';
+      }
     } finally {
-      sessionsLoading = false;
+      if (version === sessionsRequestVersion && sessionsUser?.id === u.id) {
+        sessionsLoading = false;
+      }
     }
   }
 
@@ -345,18 +466,31 @@
     busy = true;
     modalError = '';
     try {
-      const attrs =
-        editMode === 'form' && schemaAttrs.length > 0
-          ? formToAttributes(editFormVals)
-          : (JSON.parse(editAttrJSON) as Record<string, unknown>);
-      let updated = await updateUser(realmID, editing.id, editing.version, attrs);
+      let updated = editing;
+      if (!editAttrsSaved) {
+        const attrs =
+          editMode === 'form' && schemaAttrs.length > 0
+            ? formToAttributes(editFormVals, { originalAttrs: editing.attributes, maskedSensitive: editMaskedSensitive })
+            : (JSON.parse(editAttrJSON) as Record<string, unknown>);
+        updated = await updateUser(realmID, editing.id, editing.version, attrs);
+        editing = updated;
+        editAttrsSaved = true;
+      }
       // Only an explicit change of the switch is sent: a new e-mail address is unverified by the server.
-      if (editEmailVerified !== isEmailVerified(editing) && editEmailVerified !== isEmailVerified(updated)) {
-        updated = await setUserEmailVerified(realmID, updated.id, updated.version, editEmailVerified);
+      if (editEmailVerified !== editInitialEmailVerified && editEmailVerified !== isEmailVerified(updated)) {
+        try {
+          updated = await setUserEmailVerified(realmID, updated.id, updated.version, editEmailVerified);
+          editing = updated;
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : 'Não foi possível atualizar a verificação de e-mail.';
+          modalError = `Os atributos foram salvos (revisão ${updated.version}), mas não foi possível atualizar o estado de verificação do e-mail: ${detail}. Clique em "Salvar alterações" para tentar novamente.`;
+          void refresh();
+          return;
+        }
       }
       editModal?.close();
       // The switch stayed on but the server cleared it: the e-mail address itself changed.
-      const emailChanged = editEmailVerified && isEmailVerified(editing) && !isEmailVerified(updated);
+      const emailChanged = editEmailVerified && editInitialEmailVerified && !isEmailVerified(updated);
       feedback = emailChanged
         ? 'Atributos atualizados. O novo e-mail precisa ser confirmado: enviamos um link ao usuário.'
         : 'Atributos do usuário atualizados.';
@@ -394,9 +528,9 @@
       deleteModal?.close();
       feedback = 'Usuário excluído permanentemente.';
       if (users.length === 1 && offset > 0) {
-        offset = Math.max(0, offset - PAGE_SIZE);
+        await refresh(Math.max(0, offset - PAGE_SIZE));
       } else {
-        await refresh();
+        await refresh(offset);
       }
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível excluir o usuário.';
@@ -516,6 +650,20 @@
         {/snippet}
       </EmptyState>
     </div>
+  {:else if users.length === 0 && offset > 0}
+    <div class="surface-card">
+      <EmptyState
+        icon="users"
+        title="Nenhum usuário nesta página"
+        description="Esta página não possui registros no momento. Retorne para a página anterior ou inicial."
+      >
+        {#snippet action()}
+          <button type="button" onclick={() => void refresh(Math.max(0, offset - PAGE_SIZE))} class="btn btn-secondary btn-sm">
+            Voltar para a página anterior
+          </button>
+        {/snippet}
+      </EmptyState>
+    </div>
   {:else if filteredUsers.length === 0}
     <div class="surface-card">
       <EmptyState
@@ -615,7 +763,7 @@
       {hasMore}
       {loading}
       onPageChange={(nextPage) => {
-        offset = Math.max(0, (nextPage - 1) * PAGE_SIZE);
+        void refresh(Math.max(0, (nextPage - 1) * PAGE_SIZE));
       }}
     />
   {/if}
@@ -918,57 +1066,93 @@
     {#if editMode === 'form' && schemaAttrs.length > 0}
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         {#each schemaAttrs as attr (attr.name)}
+          {@const isMasked = editMaskedSensitive.has(attr.name)}
           <div class={attr.type === 'boolean' || attr.type === 'array' ? 'sm:col-span-2' : ''}>
             {#if attr.type === 'boolean'}
-              <label class="check-option">
-                <input
-                  type="checkbox"
-                  checked={Boolean(editFormVals[attr.name])}
-                  onchange={(e) => { editFormVals[attr.name] = (e.currentTarget as HTMLInputElement).checked; }}
-                />
-                <span>{attr.label}</span>
-              </label>
+              {#if isMasked}
+                <label for={`ef_${attr.name}`} class="field-label">{attr.label} (sensível)</label>
+                <span class="field-hint">Valor atual oculto por segurança. Selecione apenas se desejar substituir.</span>
+                <select
+                  id={`ef_${attr.name}`}
+                  class="select-field"
+                  value={String(editFormVals[attr.name] ?? '')}
+                  onchange={(e) => {
+                    editFormVals[attr.name] = (e.currentTarget as HTMLSelectElement).value;
+                    editAttrsSaved = false;
+                  }}
+                >
+                  <option value="">Manter valor atual</option>
+                  <option value="true">Sim</option>
+                  <option value="false">Não</option>
+                </select>
+              {:else}
+                <label class="check-option">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editFormVals[attr.name])}
+                    onchange={(e) => {
+                      editFormVals[attr.name] = (e.currentTarget as HTMLInputElement).checked;
+                      editAttrsSaved = false;
+                    }}
+                  />
+                  <span>{attr.label}</span>
+                </label>
+              {/if}
             {:else if attr.type === 'enum'}
               <label for={`ef_${attr.name}`} class="field-label">
-                {attr.label}{#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label}{#if attr.required && !isMasked}<span class="text-[#b42318]"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              {#if isMasked}<span class="field-hint">Valor sensível mantido — selecione apenas para substituir.</span>{/if}
               <select
                 id={`ef_${attr.name}`}
-                required={attr.required}
+                required={attr.required && !isMasked}
                 class="select-field"
                 value={String(editFormVals[attr.name] ?? '')}
-                onchange={(e) => { editFormVals[attr.name] = (e.currentTarget as HTMLSelectElement).value; }}
+                onchange={(e) => {
+                  editFormVals[attr.name] = (e.currentTarget as HTMLSelectElement).value;
+                  editAttrsSaved = false;
+                }}
               >
-                <option value="">--</option>
+                <option value="">{isMasked ? 'Manter valor atual' : '--'}</option>
                 {#each attr.validation?.enum_options ?? [] as opt}<option value={opt}>{opt}</option>{/each}
               </select>
             {:else if attr.type === 'array'}
               <label for={`ef_${attr.name}`} class="field-label">
-                {attr.label} (um item por linha){#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label} (um item por linha){#if attr.required && !isMasked}<span class="text-[#b42318]"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              {#if isMasked}<span class="field-hint">Valor sensível mantido — deixe em branco para preservar.</span>{/if}
               <textarea
                 id={`ef_${attr.name}`}
                 rows="3"
-                required={attr.required}
+                required={attr.required && !isMasked}
+                placeholder={isMasked ? 'Deixe em branco para manter o valor atual' : undefined}
                 class="textarea-field font-mono text-xs"
                 value={String(editFormVals[attr.name] ?? '')}
-                oninput={(e) => { editFormVals[attr.name] = (e.currentTarget as HTMLTextAreaElement).value; }}
+                oninput={(e) => {
+                  editFormVals[attr.name] = (e.currentTarget as HTMLTextAreaElement).value;
+                  editAttrsSaved = false;
+                }}
               ></textarea>
             {:else}
               <label for={`ef_${attr.name}`} class="field-label">
-                {attr.label}{#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label}{#if attr.required && !isMasked}<span class="text-[#b42318]"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
+              {#if isMasked}<span class="field-hint">Valor sensível mantido — deixe em branco para preservar.</span>{/if}
               <input
                 id={`ef_${attr.name}`}
                 type={inputTypeForAttr(attr.type)}
                 step={attr.type === 'decimal' ? 'any' : attr.type === 'integer' ? '1' : undefined}
-                required={attr.required}
+                required={attr.required && !isMasked}
+                placeholder={isMasked ? 'Deixe em branco para manter o valor atual' : undefined}
                 class="form-control input-field"
                 value={String(editFormVals[attr.name] ?? '')}
-                oninput={(e) => { editFormVals[attr.name] = (e.currentTarget as HTMLInputElement).value; }}
+                oninput={(e) => {
+                  editFormVals[attr.name] = (e.currentTarget as HTMLInputElement).value;
+                  editAttrsSaved = false;
+                }}
               />
             {/if}
           </div>
@@ -983,7 +1167,7 @@
             <button type="button" onclick={formatEditJSON} class="btn btn-ghost btn-sm py-1 px-2 min-h-7 text-xs">Formatar</button>
           </div>
         </div>
-        <textarea id="edit-user-attrs" rows="9" required bind:value={editAttrJSON} class="form-control textarea-field font-mono text-xs"></textarea>
+        <textarea id="edit-user-attrs" rows="9" required bind:value={editAttrJSON} oninput={() => { editAttrsSaved = false; }} class="form-control textarea-field font-mono text-xs"></textarea>
         {#if !editJSONState.valid}<p class="mt-1 text-xs text-[#991b1b]">{editJSONState.error}</p>{/if}
       </div>
     {/if}
@@ -1037,7 +1221,7 @@
 
   {#snippet footer()}
     <button type="button" onclick={() => sessionsModal?.close()} class="btn btn-secondary">Fechar</button>
-    <button type="button" disabled={busy || sessionsLoading || sessions.length === 0} onclick={confirmRevokeSessions} class="btn btn-danger">
+    <button type="button" disabled={busy || sessionsLoading || Boolean(modalError) || sessions.length === 0} onclick={confirmRevokeSessions} class="btn btn-danger">
       <Icon name="logout" size={15} />
       <span>{busy ? 'Encerrando…' : 'Encerrar todas as sessões'}</span>
     </button>

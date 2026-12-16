@@ -48,6 +48,9 @@
   let loading = $state(false);
   let busy = $state(false);
   let errorMsg = $state('');
+  let publishError = $state('');
+  let publishConflict = $state(false);
+  let pendingDraft = $state<{ version: number; definitionJSON: string } | null>(null);
   let feedback = $state('');
   let lastImpact = $state<SchemaImpactReport | null>(null);
 
@@ -68,6 +71,9 @@
           .map((a) => toEditable(a, true, allocKey()))
       : starterAttributes(allocKey);
     currentPage = 1;
+    pendingDraft = null;
+    publishError = '';
+    publishConflict = false;
   }
 
   const errorsByKey = $derived(new Map(attrs.map((a) => [a.key, attributeErrors(a, attrs)])));
@@ -213,18 +219,49 @@
     if (!isValid || !isDirty) return false;
     busy = true;
     errorMsg = '';
+    publishError = '';
+    publishConflict = false;
     feedback = '';
     lastImpact = null;
     try {
-      const draft = await createSchemaDraft(realmID, buildDefinition(attrs));
-      const res = await publishSchemaDraft(realmID, draft.version_number);
+      let latest: SchemaVersion | null = null;
+      try {
+        latest = await getPublishedSchema(realmID);
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+      }
+      const localVer = published?.version_number ?? 0;
+      const remoteVer = latest?.version_number ?? 0;
+      if (remoteVer !== localVer) {
+        pendingDraft = null;
+        publishConflict = true;
+        publishError = latest
+          ? `A versão publicada mudou no servidor (agora v${latest.version_number}) enquanto você editava. Recarregue os atributos atuais antes de publicar para evitar sobrescrever alterações concorrentes.`
+          : 'A versão publicada mudou no servidor enquanto você editava. Recarregue os atributos atuais antes de publicar.';
+        return false;
+      }
+
+      const def = buildDefinition(attrs);
+      const defJSON = JSON.stringify(def);
+      let draftVersion: number;
+      if (pendingDraft && pendingDraft.definitionJSON === defJSON) {
+        draftVersion = pendingDraft.version;
+      } else {
+        const draft = await createSchemaDraft(realmID, def);
+        draftVersion = draft.version_number;
+        pendingDraft = { version: draftVersion, definitionJSON: defJSON };
+      }
+
+      const res = await publishSchemaDraft(realmID, draftVersion);
       published = res.schema;
       lastImpact = res.impact;
       loadFrom(published);
       feedback = `Atributos do usuário v${res.schema.version_number} publicados com sucesso.`;
       return true;
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Não foi possível publicar os atributos do usuário.';
+      const msg = err instanceof Error ? err.message : 'Não foi possível publicar os atributos do usuário.';
+      publishError = msg;
+      errorMsg = msg;
       return false;
     } finally {
       busy = false;
@@ -253,7 +290,11 @@
       {#if !loading}
         <button
           type="button"
-          onclick={() => publishModal?.open()}
+          onclick={() => {
+            publishError = '';
+            publishConflict = false;
+            publishModal?.open();
+          }}
           disabled={busy || (!isDirty && Boolean(published))}
           class={`btn ${isDirty ? 'btn-primary' : 'btn-secondary'}`}
         >
@@ -608,7 +649,13 @@
   {isDirty}
   {isValid}
   {busy}
+  errorMsg={publishError}
+  conflict={publishConflict}
   onDiscard={() => loadFrom(published)}
+  onReload={async () => {
+    publishModal?.close();
+    await refresh();
+  }}
   onPublish={publishChanges}
 />
 
