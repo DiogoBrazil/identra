@@ -15,7 +15,9 @@ import (
 	"uuid"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/telemetry"
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
@@ -43,6 +45,8 @@ type Dependencies struct {
 	AdminHost   string
 	// TrustedProxies are the peers whose X-Forwarded-Host selects the public or admin host.
 	TrustedProxies []netip.Prefix
+	// PublicRateLimiter optionally bounds public non-realm routes such as /docs.
+	PublicRateLimiter outbound.RateLimiter
 }
 
 // NewRouter builds the root http.Handler with security headers, request IDs, payload limits,
@@ -91,11 +95,15 @@ func NewRouter(deps Dependencies) http.Handler {
 		deps.RegisterAPI(adminMux)
 	}
 	if deps.DocsHandler != nil {
-		mux.Handle("/docs", deps.DocsHandler)
-		mux.Handle("/docs/", deps.DocsHandler)
+		docsHandler := deps.DocsHandler
+		if deps.PublicRateLimiter != nil {
+			docsHandler = publicRateLimitMiddleware(deps.PublicRateLimiter, deps.TrustedProxies, docsHandler)
+		}
+		mux.Handle("/docs", docsHandler)
+		mux.Handle("/docs/", docsHandler)
 		if adminMux != mux {
-			adminMux.Handle("/docs", deps.DocsHandler)
-			adminMux.Handle("/docs/", deps.DocsHandler)
+			adminMux.Handle("/docs", docsHandler)
+			adminMux.Handle("/docs/", docsHandler)
 		}
 	}
 
@@ -166,6 +174,24 @@ func requestContextAndLogMiddleware(logger *slog.Logger, metrics *telemetry.Metr
 				"duration_ms", dur.Milliseconds(),
 			)
 		}
+	})
+}
+
+func publicRateLimitMiddleware(limiter outbound.RateLimiter, trustedProxies []netip.Prefix, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dec, err := limiter.Allow(r.Context(), outbound.PolicyPublicRead, uuid.Nil(),
+			outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: clientip.From(r, trustedProxies)},
+		)
+		if err != nil {
+			http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !dec.Allowed {
+			httpapi.SetRetryAfter(w, dec.RetryAfter)
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

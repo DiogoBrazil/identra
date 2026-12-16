@@ -26,6 +26,7 @@ const (
 	replayNonceRetention  = 5 * time.Minute
 	dpopNonceRetention    = 5 * time.Minute
 	idempotencyRetention  = 24 * time.Hour
+	rateLimitRetention    = 5 * time.Minute
 )
 
 // Logger is the subset of *slog.Logger the janitor uses.
@@ -58,6 +59,7 @@ func (s *Service) cutoffs() outbound.RetentionCutoffs {
 		ReplayNonces:         now.Add(-replayNonceRetention),
 		DPoPNonces:           now.Add(-dpopNonceRetention),
 		IdempotentOperations: now.Add(-idempotencyRetention),
+		RateLimitBuckets:     now.Add(-rateLimitRetention),
 	}
 }
 

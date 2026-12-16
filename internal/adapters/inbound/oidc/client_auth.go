@@ -14,6 +14,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
 
@@ -152,7 +153,7 @@ func writeUserInfoUnauthorized(w http.ResponseWriter, oauthError, desc string) {
 	})
 }
 
-func userinfoHandler(provider *op.Provider, repo RealmRepository, dpop *httpsec.DPoPVerifier) http.Handler {
+func userinfoHandler(provider *op.Provider, repo RealmRepository, dpop *httpsec.DPoPVerifier, limiter outbound.RateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
@@ -182,6 +183,11 @@ func userinfoHandler(provider *op.Provider, repo RealmRepository, dpop *httpsec.
 		tokenID, subject, _, ok := resolveUserAccessToken(req.Context(), provider, accessToken)
 		if !ok {
 			writeUserInfoUnauthorized(w, "invalid_token", "invalid or expired access token")
+			return
+		}
+		if !allowOIDCLimit(w, req, limiter, outbound.PolicyOIDCUserInfo,
+			outbound.RateLimitSubject{Dimension: outbound.DimSub, Key: subject},
+		) {
 			return
 		}
 		bindingReader, hasBinding := repo.(accessTokenBindingReader)
@@ -228,7 +234,7 @@ func userinfoHandler(provider *op.Provider, repo RealmRepository, dpop *httpsec.
 	})
 }
 
-func introspectHandler(provider *op.Provider, assertions *httpsec.ClientAssertionVerifier) http.Handler {
+func introspectHandler(provider *op.Provider, assertions *httpsec.ClientAssertionVerifier, limiter outbound.RateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
@@ -245,6 +251,11 @@ func introspectHandler(provider *op.Provider, assertions *httpsec.ClientAssertio
 		client, err := authenticateBackchannelClient(req, form, provider.Storage(), assertions, true)
 		if err != nil {
 			writeBackchannelError(w, req, err)
+			return
+		}
+		if !allowOIDCLimit(w, req, limiter, outbound.PolicyOIDCIntrospect,
+			outbound.RateLimitSubject{Dimension: outbound.DimClient, Key: client.GetID()},
+		) {
 			return
 		}
 		rawToken := httpsec.FormValue(form, "token")
@@ -268,7 +279,7 @@ func introspectHandler(provider *op.Provider, assertions *httpsec.ClientAssertio
 	})
 }
 
-func revokeHandler(provider *op.Provider, assertions *httpsec.ClientAssertionVerifier) http.Handler {
+func revokeHandler(provider *op.Provider, assertions *httpsec.ClientAssertionVerifier, limiter outbound.RateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
@@ -289,6 +300,11 @@ func revokeHandler(provider *op.Provider, assertions *httpsec.ClientAssertionVer
 				return
 			}
 			op.RevocationRequestError(w, req, err)
+			return
+		}
+		if !allowOIDCLimit(w, req, limiter, outbound.PolicyOIDCRevoke,
+			outbound.RateLimitSubject{Dimension: outbound.DimClient, Key: client.GetID()},
+		) {
 			return
 		}
 		rawToken := httpsec.FormValue(form, "token")

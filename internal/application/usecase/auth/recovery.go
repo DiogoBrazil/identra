@@ -27,7 +27,7 @@ type RecoveryDeps struct {
 	Identity    inbound.IdentityUseCase
 	Hasher      outbound.PasswordHasher
 	Notifier    inbound.RecoveryNotifier
-	RateLimiter outbound.AuthRateLimiter
+	RateLimiter outbound.RateLimiter
 	Logout      outbound.LogoutNotifier
 	Tx          outbound.TxManager
 	Audit       inbound.AuditUseCase
@@ -40,7 +40,7 @@ type RecoveryService struct {
 	identity    inbound.IdentityUseCase
 	hasher      outbound.PasswordHasher
 	notifier    inbound.RecoveryNotifier
-	rateLimiter outbound.AuthRateLimiter
+	rateLimiter outbound.RateLimiter
 	logout      outbound.LogoutNotifier
 	tx          outbound.TxManager
 	audit       inbound.AuditUseCase
@@ -83,8 +83,14 @@ func (s *RecoveryService) RequestPasswordReset(ctx context.Context, rl realmenti
 	if !s.Available(rl) {
 		return authentity.ErrRecoveryUnavailable
 	}
-	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "reset:"+rateLimitKey(identifier)) {
-		return authentity.ErrRateLimited
+	subjects := []outbound.RateLimitSubject{
+		{Dimension: outbound.DimIPPrefix, Key: clientIP},
+	}
+	if normID := rateLimitKey(identifier); normID != "" {
+		subjects = append(subjects, outbound.RateLimitSubject{Dimension: outbound.DimID, Key: normID})
+	}
+	if err := allowRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthRecoveryRequest, rl.ID, subjects...); err != nil {
+		return err
 	}
 	s.inflight.Add(1)
 	go func() {
@@ -113,6 +119,13 @@ func (s *RecoveryService) deliverPasswordReset(ctx context.Context, rl realmenti
 	// changed the recovery e-mail could receive the link at an address they never proved they own.
 	// The model tracks verification for the realm e-mail attribute (EmailVerifiedAt).
 	if !user.EmailVerified() {
+		return nil
+	}
+	// Canonical user_id cap defeats multi-identifier (email + CPF + phone) mail bombing silently,
+	// preserving anti-enumeration on the HTTP response already returned to the caller.
+	if err := allowRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthRecoveryUser, rl.ID,
+		outbound.RateLimitSubject{Dimension: outbound.DimUser, Key: user.ID.String()},
+	); err != nil {
 		return nil
 	}
 

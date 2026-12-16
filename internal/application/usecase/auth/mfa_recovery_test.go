@@ -351,7 +351,10 @@ func TestMFAVerificationAttemptsAreRateLimitedPerUser(t *testing.T) {
 	authSvc, _, _, _, rl := setupAuthTestService(t, true)
 	cipher, _ := cryptoadapter.NewEnvelopeCipher([]byte("0123456789abcdef0123456789abcdef"))
 	totpProvider := cryptoadapter.NewOTPProvider()
-	limiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{MaxAttempts: 5, Window: 5 * time.Minute})
+	limiter, err := ratelimit.NewMemoryLimiter(ratelimit.MemoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	mfaSvc := NewMFAService(newMemMFARepo(), cipher, totpProvider, nil, nil, limiter, nil)
 	fixedNow := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
 	mfaSvc.now = func() time.Time { return fixedNow }

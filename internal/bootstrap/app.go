@@ -11,8 +11,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	inboundhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http"
 	adminhttp "github.com/DiogoBrazil/identra/internal/adapters/inbound/http/admin"
@@ -27,6 +30,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	adminusecase "github.com/DiogoBrazil/identra/internal/application/usecase/admin"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
 	authusecase "github.com/DiogoBrazil/identra/internal/application/usecase/auth"
@@ -77,11 +81,47 @@ func RunServe() error {
 	keyGen := cryptoadapter.NewES256KeyGenerator(cipher)
 	totpProvider := cryptoadapter.NewOTPProvider()
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(cfg.MasterKey)
-	rateLimiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{})
-	// Second-factor codes get their own, tighter per-user budget.
-	// Administrator sign-in: per client IP and per e-mail, attempts of both steps counted together.
-	adminLimiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{MaxAttempts: 20, Window: 5 * time.Minute}, ratelimit.RateLimitRule{MaxAttempts: 20, Window: 5 * time.Minute}, ratelimit.RateLimitRule{MaxAttempts: 10, Window: 5 * time.Minute})
-	mfaLimiter := ratelimit.NewMultiDimRateLimiter(ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{}, ratelimit.RateLimitRule{MaxAttempts: 5, Window: 5 * time.Minute})
+	metrics := telemetry.NewMetrics()
+	rlObserver := metricsRateLimitObserver{metrics: metrics}
+	rlCatalog, err := buildRateLimitCatalog(cfg.RateLimit)
+	if err != nil {
+		return fmt.Errorf("configure rate limit catalog: %w", err)
+	}
+	rlHasher := ratelimit.NewKeyHasher(cfg.MasterKey)
+	memLimiter, err := ratelimit.NewMemoryLimiter(ratelimit.MemoryOptions{
+		Catalog:    rlCatalog,
+		Hasher:     rlHasher,
+		MaxBuckets: cfg.RateLimit.MemoryMaxBuckets,
+		Observer:   rlObserver,
+	})
+	if err != nil {
+		return fmt.Errorf("configure memory rate limiter: %w", err)
+	}
+	var pgLimiter *ratelimit.PostgresLimiter
+	if cfg.RateLimit.SharedStore == "postgres" {
+		pgLimiter, err = ratelimit.NewPostgresLimiter(ratelimit.PostgresOptions{
+			Pool:     pool,
+			Catalog:  rlCatalog,
+			Hasher:   rlHasher,
+			Timeout:  cfg.RateLimit.PostgresTimeout,
+			Observer: rlObserver,
+		})
+		if err != nil {
+			return fmt.Errorf("configure postgres rate limiter: %w", err)
+		}
+	}
+	rateLimiter, err := ratelimit.NewHybridLimiter(ratelimit.HybridOptions{
+		Enabled:  cfg.RateLimit.Enabled,
+		Catalog:  rlCatalog,
+		Memory:   memLimiter,
+		Postgres: pgLimiter,
+		Observer: rlObserver,
+		Logger:   logger,
+	})
+	if err != nil {
+		return fmt.Errorf("configure hybrid rate limiter: %w", err)
+	}
+	rateLimiter.StartJanitor(ctx, 15*time.Second)
 	logoutDispatcher := httpclient.NewBackChannelLogoutDispatcher(cfg.Env != config.EnvProduction)
 
 	// Outbound PostgreSQL repositories
@@ -103,7 +143,7 @@ func RunServe() error {
 	auditUC := auditusecase.NewService(auditRepo)
 	realmUC := realmusecase.NewService(realmRepo, keyGen, txManager, auditUC, identityRepo,
 		realmusecase.WithLogoSanitizer(imaging.NewLogoSanitizer()))
-	adminUC := adminusecase.NewService(adminRepo, hasher, cipher, totpProvider, txManager, auditUC, adminLimiter)
+	adminUC := adminusecase.NewService(adminRepo, hasher, cipher, totpProvider, txManager, auditUC, rateLimiter)
 	if err := EnsureBootstrapAdmin(ctx, adminUC, logger); err != nil {
 		return err
 	}
@@ -157,7 +197,7 @@ func RunServe() error {
 	go maintenanceusecase.NewService(postgres.NewMaintenanceRepository(pool)).Run(ctx, 15*time.Minute, logger)
 
 	// Auth, MFA, Recovery, and Verification use cases (all explicit constructor DI)
-	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, mfaLimiter, oidcRepo)
+	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, rateLimiter, oidcRepo)
 	recoveryUC := authusecase.NewRecoveryService(authusecase.RecoveryDeps{
 		Tokens:      actionTokenRepo,
 		Identity:    identityUC,
@@ -201,6 +241,7 @@ func RunServe() error {
 		Key:            keyUC,
 		Auth:           authUC,
 		Verification:   verificationUC,
+		RateLimiter:    rateLimiter,
 		TrustedProxies: cfg.TrustedProxies,
 		Logger:         logger,
 		ServerInfo: inbound.ServerInfo{
@@ -221,6 +262,7 @@ func RunServe() error {
 		Recovery:       recoveryUC,
 		Verification:   verificationUC,
 		MFA:            mfaUC,
+		RateLimiter:    rateLimiter,
 		MFACookieKey:   mfaCookieKey[:],
 		CookieSecure:   cfg.CookieSecure,
 		TrustedProxies: cfg.TrustedProxies,
@@ -243,12 +285,8 @@ func RunServe() error {
 		Identity:     identityUC,
 		Realms:       realmUC,
 		Verification: verificationUC,
-		Audit:        auditUC,
-		Limiter: ratelimit.NewMultiDimRateLimiter(
-			ratelimit.RateLimitRule{MaxAttempts: 1200, Window: time.Minute},
-			ratelimit.RateLimitRule{MaxAttempts: 600, Window: time.Minute},
-			ratelimit.RateLimitRule{},
-		),
+		Audit:          auditUC,
+		Limiter:        rateLimiter,
 		TrustedProxies: cfg.TrustedProxies,
 		Logger:         logger,
 	})
@@ -265,15 +303,9 @@ func RunServe() error {
 		Tx:            txManager,
 		ClientKeys:    clientKeyRepo,
 		Replay:        secStore,
-		DPoPNonces:    secStore,
-		// Generous per-IP budgets: they bound floods of client-authentication and token lookups
-		// without throttling a busy confidential client behind one address.
-		EndpointLimiter: ratelimit.NewMultiDimRateLimiter(
-			ratelimit.RateLimitRule{MaxAttempts: 600, Window: time.Minute},
-			ratelimit.RateLimitRule{MaxAttempts: 300, Window: time.Minute},
-			ratelimit.RateLimitRule{},
-		),
-		TrustedProxies: cfg.TrustedProxies,
+		DPoPNonces:      secStore,
+		EndpointLimiter: rateLimiter,
+		TrustedProxies:  cfg.TrustedProxies,
 		Management:     managementHandler,
 	})
 	if err != nil {
@@ -288,7 +320,6 @@ func RunServe() error {
 		oidcHandler.ServeHTTP(w, r)
 	})
 
-	metrics := telemetry.NewMetrics()
 	var metricsSrv *http.Server
 	if cfg.MetricsAddr != "" {
 		metricsMux := http.NewServeMux()
@@ -317,9 +348,10 @@ func RunServe() error {
 		AdminUIHandler: adminweb.Handler(),
 		DocsHandler:    docsweb.Handler(),
 		RegisterAPI:    adminHandler.RegisterRoutes,
-		PublicHost:     cfg.PublicBaseParsedURL.Host,
-		AdminHost:      adminHost,
-		TrustedProxies: cfg.TrustedProxies,
+		PublicHost:        cfg.PublicBaseParsedURL.Host,
+		AdminHost:         adminHost,
+		TrustedProxies:    cfg.TrustedProxies,
+		PublicRateLimiter: rateLimiter,
 	})
 
 	srv := httpserver.NewServer(cfg.HTTPAddr, router)
@@ -369,4 +401,57 @@ func (a serviceAccountVerifier) Verify(ctx context.Context, raw string) (managem
 		return managementhttp.Token{}, err
 	}
 	return managementhttp.Token{ClientID: tok.ClientID, Scopes: tok.Scopes, DPoPJKT: tok.DPoPJKT}, nil
+}
+
+// metricsRateLimitObserver bridges ratelimit.Observer to telemetry.Metrics.
+type metricsRateLimitObserver struct {
+	metrics *telemetry.Metrics
+}
+
+func (o metricsRateLimitObserver) ObserveDecision(policy outbound.RateLimitPolicy, allowed bool, dimension, store string, dur time.Duration) {
+	o.metrics.ObserveRateLimitDecision(string(policy), allowed, dimension, store, dur)
+}
+
+func (o metricsRateLimitObserver) ObserveActiveBuckets(store string, count int64) {
+	o.metrics.ObserveRateLimitActiveBuckets(store, count)
+}
+
+func (o metricsRateLimitObserver) ObserveEvictions(reason ratelimit.EvictionReason, count int64) {
+	o.metrics.ObserveRateLimitEvictions(string(reason), count)
+}
+
+func (o metricsRateLimitObserver) ObserveStoreError(store, action string) {
+	o.metrics.ObserveRateLimitStoreError(store, action)
+}
+
+func buildRateLimitCatalog(cfg config.RateLimitConfig) (ratelimit.Catalog, error) {
+	cat := ratelimit.DefaultCatalog()
+	for key, ov := range cfg.Overrides {
+		parts := strings.SplitN(key, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		pol := outbound.RateLimitPolicy(parts[0])
+		dim := parts[1]
+		spec, ok := cat.Policies[pol]
+		if !ok {
+			return ratelimit.Catalog{}, fmt.Errorf("unknown rate limit policy %q", pol)
+		}
+		rule, ok := spec.Rules[dim]
+		if !ok {
+			return ratelimit.Catalog{}, fmt.Errorf("unknown dimension %q for policy %q", dim, pol)
+		}
+		if ov.RatePerSec != nil {
+			rule.Rate = rate.Limit(*ov.RatePerSec)
+		}
+		if ov.Burst != nil {
+			rule.Burst = *ov.Burst
+		}
+		spec.Rules[dim] = rule
+		cat.Policies[pol] = spec
+	}
+	if err := cat.Validate(); err != nil {
+		return ratelimit.Catalog{}, err
+	}
+	return cat, nil
 }

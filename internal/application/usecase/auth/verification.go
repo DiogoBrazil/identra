@@ -26,7 +26,7 @@ type VerificationDeps struct {
 	Identity    inbound.IdentityUseCase
 	Hasher      outbound.PasswordHasher
 	Notifier    inbound.VerificationNotifier
-	RateLimiter outbound.AuthRateLimiter
+	RateLimiter outbound.RateLimiter
 	Tx          outbound.TxManager
 	Audit       inbound.AuditUseCase
 	PublicBase  string
@@ -39,7 +39,7 @@ type VerificationService struct {
 	identity    inbound.IdentityUseCase
 	hasher      outbound.PasswordHasher
 	notifier    inbound.VerificationNotifier
-	rateLimiter outbound.AuthRateLimiter
+	rateLimiter outbound.RateLimiter
 	tx          outbound.TxManager
 	audit       inbound.AuditUseCase
 	publicBase  string
@@ -116,8 +116,14 @@ func (s *VerificationService) SendIfDeliverable(ctx context.Context, rl realment
 }
 
 func (s *VerificationService) ResendForUser(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, clientIP, authRequestID string) error {
-	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "verify:"+userID.String()) {
-		return authentity.ErrRateLimited
+	subjects := []outbound.RateLimitSubject{
+		{Dimension: outbound.DimUser, Key: userID.String()},
+	}
+	if clientIP != "" {
+		subjects = append(subjects, outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: clientIP})
+	}
+	if err := allowRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthVerifyResend, rl.ID, subjects...); err != nil {
+		return err
 	}
 	user, err := s.identity.GetUser(ctx, rl.ID, userID)
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 )
 
@@ -40,7 +41,7 @@ const serviceAccountClockSkew = 5 * time.Second
 // (typ at+jwt) whose subject is the client itself, addressed only to the realm management API
 // and carrying the permissions granted, or the requested subset of them. No refresh or ID token
 // is issued, and nothing is stored: the management API re-checks the client on every call.
-func clientCredentialsHandler(provider *op.Provider, assertions *httpsec.ClientAssertionVerifier, dpop *httpsec.DPoPVerifier) http.Handler {
+func clientCredentialsHandler(provider *op.Provider, assertions *httpsec.ClientAssertionVerifier, dpop *httpsec.DPoPVerifier, limiter outbound.RateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if httpsec.TargetErrorFromContext(req.Context()) != nil {
 			op.RequestError(w, req, zoidc.ErrInvalidRequest().WithDescription("invalid request target"), nil)
@@ -62,6 +63,11 @@ func clientCredentialsHandler(provider *op.Provider, assertions *httpsec.ClientA
 		client, err := authenticateBackchannelClient(req, form, storage, assertions, true)
 		if err != nil {
 			writeBackchannelError(w, req, err)
+			return
+		}
+		if !allowOIDCLimit(w, req, limiter, outbound.PolicyOIDCToken,
+			outbound.RateLimitSubject{Dimension: outbound.DimClient, Key: client.GetID()},
+		) {
 			return
 		}
 		account, ok := client.(serviceAccountClient)

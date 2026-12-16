@@ -380,14 +380,21 @@ func TestUnknownRouteAndRateLimit(t *testing.T) {
 		t.Fatalf("other realms are not reachable: got %d", rec.Code)
 	}
 	h.h.deps.Limiter = denyAll{}
-	if rec := h.do(http.MethodGet, "/api/v1/users", "token-svc", ""); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("rate limit: got %d", rec.Code)
+	rec := h.do(http.MethodGet, "/api/v1/users", "token-svc", "")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "12" {
+		t.Fatalf("rate limit: got %d Retry-After=%q", rec.Code, rec.Header().Get("Retry-After"))
 	}
 }
 
 type denyAll struct{}
 
-func (denyAll) AllowAttempt(uuid.UUID, string, string) bool { return false }
+func (denyAll) Allow(context.Context, outbound.RateLimitPolicy, uuid.UUID, ...outbound.RateLimitSubject) (outbound.RateLimitDecision, error) {
+	return outbound.RateLimitDecision{Allowed: false, RetryAfter: 12 * time.Second, Dimension: outbound.DimIPPrefix}, nil
+}
+
+func (denyAll) Refund(context.Context, outbound.RateLimitPolicy, uuid.UUID, ...outbound.RateLimitSubject) error {
+	return nil
+}
 
 func TestProfileDependencyFailures(t *testing.T) {
 	perms := []string{cliententity.PermissionUsersRead, cliententity.PermissionUsersWrite}

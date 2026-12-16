@@ -39,6 +39,7 @@ type Deps struct {
 	Key          inbound.KeyUseCase
 	Auth         inbound.AuthUseCase
 	Verification inbound.VerificationUseCase
+	RateLimiter  outbound.RateLimiter
 	ServerInfo   inbound.ServerInfo
 	Logger       *slog.Logger
 	CookieSecure bool
@@ -57,6 +58,7 @@ type Handler struct {
 	trustedProxies []netip.Prefix
 	authSvc        inbound.AuthUseCase
 	verifySvc      inbound.VerificationUseCase
+	rateLimiter    outbound.RateLimiter
 	serverInfo     inbound.ServerInfo
 	cookieSecure   bool
 	logger         *slog.Logger
@@ -73,6 +75,7 @@ func NewHandler(deps Deps) *Handler {
 		keySvc:         deps.Key,
 		authSvc:        deps.Auth,
 		verifySvc:      deps.Verification,
+		rateLimiter:    deps.RateLimiter,
 		serverInfo:     deps.ServerInfo,
 		cookieSecure:   deps.CookieSecure,
 		logger:         deps.Logger,
@@ -112,13 +115,37 @@ func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessioncookie.AdminSessionCookieName)
 		if err != nil || cookie.Value == "" {
+			if !h.allowAdminUnauth(w, r) {
+				return
+			}
 			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required")
 			return
 		}
 		actor, err := h.adminSvc.ValidateSession(r.Context(), cookie.Value)
 		if err != nil {
+			if !h.allowAdminUnauth(w, r) {
+				return
+			}
 			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "unauthorized", "Invalid or expired session")
 			return
+		}
+
+		if h.rateLimiter != nil {
+			policy := outbound.PolicyAdminAPIWrite
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				policy = outbound.PolicyAdminAPIRead
+			}
+			dec, rlErr := h.rateLimiter.Allow(r.Context(), policy, uuid.Nil(),
+				outbound.RateLimitSubject{Dimension: outbound.DimAdmin, Key: actor.AdminID.String()},
+			)
+			if rlErr != nil {
+				httpapi.WriteRateLimitUnavailable(w, r)
+				return
+			}
+			if !dec.Allowed {
+				httpapi.WriteRateLimited(w, r, dec.RetryAfter, "Too many administrative requests; retry later")
+				return
+			}
 		}
 
 		if requireCSRF {
@@ -134,6 +161,28 @@ func (h *Handler) requireAuth(requireCSRF bool, next func(http.ResponseWriter, *
 
 		next(w, r, actor)
 	})
+}
+
+func (h *Handler) allowAdminUnauth(w http.ResponseWriter, r *http.Request) bool {
+	if h.rateLimiter == nil {
+		return true
+	}
+	ip := clientip.From(r, h.trustedProxies)
+	if ip == "" {
+		return true
+	}
+	dec, err := h.rateLimiter.Allow(r.Context(), outbound.PolicyAdminUnauth, uuid.Nil(),
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: ip},
+	)
+	if err != nil {
+		httpapi.WriteRateLimitUnavailable(w, r)
+		return false
+	}
+	if !dec.Allowed {
+		httpapi.WriteRateLimited(w, r, dec.RetryAfter, "Too many unauthorized requests; retry later")
+		return false
+	}
+	return true
 }
 
 type loginRequest struct {
@@ -169,8 +218,9 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, adminentity.ErrRateLimited):
-			w.Header().Set("Retry-After", "300")
-			httpapi.WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many sign-in attempts; try again later")
+			httpapi.WriteRateLimited(w, r, adminentity.RetryAfterFrom(err), "Too many sign-in attempts; try again later")
+		case errors.Is(err, adminentity.ErrRateLimitUnavailable):
+			httpapi.WriteRateLimitUnavailable(w, r)
 		case errors.Is(err, adminentity.ErrMFARequired):
 			httpapi.WriteProblem(w, r, http.StatusUnauthorized, "mfa_required", "TOTP verification code required")
 		case errors.Is(err, adminentity.ErrInvalidMFACode), errors.Is(err, adminentity.ErrMFACodeReused), errors.Is(err, adminentity.ErrInvalidCredentials):

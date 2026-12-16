@@ -8,18 +8,23 @@ import (
 	"strings"
 )
 
-// From returns the client IP for r. Forwarding headers are honored only when the connection comes
-// from a trusted proxy. X-Forwarded-For is read from the right, the end appended by our own proxies,
-// and the first address that is not a trusted proxy wins: entries further left are supplied by the
-// client and can be forged.
+// From returns the canonical client IP for r. Forwarding headers (X-Forwarded-For only) are honored
+// strictly when the direct TCP peer belongs to trusted. X-Forwarded-For is read from the right
+// (the end appended by our own proxies), and the first address outside trusted wins; entries
+// further left are client-supplied and may be forged. X-Real-IP is intentionally ignored because
+// Caddy and ADR-0011 standardize exclusively on X-Forwarded-For.
 func From(r *http.Request, trusted []netip.Prefix) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	remote, err := netip.ParseAddr(host)
-	if err != nil || !isTrusted(remote, trusted) {
+	if err != nil {
 		return host
+	}
+	remote = remote.Unmap()
+	if !isTrusted(remote, trusted) {
+		return remote.String()
 	}
 	if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
 		hops := strings.Split(strings.Join(xff, ","), ",")
@@ -29,17 +34,15 @@ func From(r *http.Request, trusted []netip.Prefix) string {
 			if err != nil {
 				break
 			}
+			addr = addr.Unmap()
 			client = addr
 			if !isTrusted(addr, trusted) {
 				break
 			}
 		}
-		return client.Unmap().String()
+		return client.String()
 	}
-	if realIP, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
-		return realIP.Unmap().String()
-	}
-	return host
+	return remote.String()
 }
 
 func isTrusted(addr netip.Addr, trusted []netip.Prefix) bool {

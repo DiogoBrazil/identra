@@ -32,7 +32,7 @@ func (s *Service) MFAStatus(ctx context.Context, actor adminentity.SessionActor)
 // Replacing an active factor also takes a current code from it (its timestep is consumed): a session
 // and the password alone cannot move the second factor to another device.
 func (s *Service) EnrollMFA(ctx context.Context, actor adminentity.SessionActor, password, code string) (inbound.AdminMFAEnrollment, error) {
-	if err := s.allowMFAAttempt(actor.AdminID); err != nil {
+	if err := s.allowMFAAttempt(ctx, actor.AdminID); err != nil {
 		return inbound.AdminMFAEnrollment{}, err
 	}
 	adm, err := s.adminWithPassword(ctx, actor, password)
@@ -95,7 +95,7 @@ func provisioningURI(account, secret string) string {
 // confirming session is marked MFA-verified and every other session of the administrator is revoked,
 // since none of them proved this factor.
 func (s *Service) ConfirmMFA(ctx context.Context, actor adminentity.SessionActor, code string) error {
-	if err := s.allowMFAAttempt(actor.AdminID); err != nil {
+	if err := s.allowMFAAttempt(ctx, actor.AdminID); err != nil {
 		return err
 	}
 	adm, err := s.repo.GetByID(ctx, actor.AdminID)
@@ -120,7 +120,7 @@ func (s *Service) ConfirmMFA(ctx context.Context, actor adminentity.SessionActor
 
 // DisableMFA requires the password and a current code from the active factor.
 func (s *Service) DisableMFA(ctx context.Context, actor adminentity.SessionActor, password, code string) error {
-	if err := s.allowMFAAttempt(actor.AdminID); err != nil {
+	if err := s.allowMFAAttempt(ctx, actor.AdminID); err != nil {
 		return err
 	}
 	adm, err := s.adminWithPassword(ctx, actor, password)
@@ -163,12 +163,9 @@ func (s *Service) adminWithPassword(ctx context.Context, actor adminentity.Sessi
 	return adm, nil
 }
 
-// allowMFAAttempt shares the sign-in limiter, keyed by administrator, for code-guessing endpoints.
-func (s *Service) allowMFAAttempt(adminID uuid.UUID) error {
-	if s.limiter != nil && !s.limiter.AllowAttempt(uuid.Nil(), "", "admin-mfa:"+adminID.String()) {
-		return adminentity.ErrRateLimited
-	}
-	return nil
+// allowMFAAttempt enforces the dedicated strict administrator MFA budget (5 attempts, +1/60s).
+func (s *Service) allowMFAAttempt(ctx context.Context, adminID uuid.UUID) error {
+	return s.allowMFAAttemptWithIP(ctx, adminID, "")
 }
 
 func (s *Service) withAudit(ctx context.Context, adminID uuid.UUID, event string, fn func(context.Context) error) error {

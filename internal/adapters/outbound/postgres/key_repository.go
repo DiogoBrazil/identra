@@ -326,7 +326,7 @@ func (k keyRotation) global(ctx context.Context, tx pgx.Tx) error {
 		Realm              *uuid.UUID
 		Recipient, Payload []byte
 	}
-	return rotatePages(ctx, tx, `SELECT id,realm_id,recipient_enc,payload_enc FROM notification_outbox WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 256 FOR UPDATE`, func(j job) error {
+	if err := rotatePages(ctx, tx, `SELECT id,realm_id,recipient_enc,payload_enc FROM notification_outbox WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 256 FOR UPDATE`, func(j job) error {
 		for _, secret := range []*[]byte{&j.Recipient, &j.Payload} {
 			enc, err := k.old.Reencrypt(notify.OutboxPurpose, notify.OutboxAAD(j.Realm, j.ID), *secret, k.next)
 			if err != nil {
@@ -336,5 +336,12 @@ func (k keyRotation) global(ctx context.Context, tx pgx.Tx) error {
 		}
 		_, err := tx.Exec(ctx, "UPDATE notification_outbox SET recipient_enc=$1,payload_enc=$2 WHERE id=$3", j.Recipient, j.Payload, j.ID)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	// Rate-limit bucket keys are one-way HMAC-SHA256 digests derived from MASTER_KEY (no plaintext
+	// identifier is stored). Purge old-key rows atomically with rotation so unreachable digests do
+	// not linger in the table; on rollback, the prior buckets remain intact.
+	_, err = tx.Exec(ctx, "DELETE FROM rate_limit_buckets")
+	return err
 }

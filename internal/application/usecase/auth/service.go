@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
 
 var _ inbound.AuthUseCase = (*Service)(nil)
@@ -32,7 +34,7 @@ type ServiceDeps struct {
 	Hasher      outbound.PasswordHasher
 	Tx          outbound.TxManager
 	Audit       inbound.AuditUseCase
-	RateLimiter outbound.AuthRateLimiter
+	RateLimiter outbound.RateLimiter
 	Logout      outbound.LogoutNotifier
 	MFA         inbound.MFAUseCase
 	Verify      inbound.VerificationUseCase
@@ -46,7 +48,7 @@ type Service struct {
 	hasher      outbound.PasswordHasher
 	tx          outbound.TxManager
 	audit       inbound.AuditUseCase
-	rateLimiter outbound.AuthRateLimiter
+	rateLimiter outbound.RateLimiter
 	notifier    outbound.LogoutNotifier
 	mfa         inbound.MFAUseCase
 	verify      inbound.VerificationUseCase
@@ -76,9 +78,36 @@ func (s *Service) notifyLogout(ctx context.Context, rl realmentity.Realm, target
 }
 
 func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm, rawIdentifier, password, clientIP, userAgent string) (authentity.AuthResult, error) {
-	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, rateLimitKey(rawIdentifier)) {
-		s.recordFailure(ctx, rl.ID, nil, "rate_limited")
-		return authentity.AuthResult{}, authentity.ErrRateLimited
+	// 1. Generous per-IP volume safety net (local memory, NAT/CGNAT-friendly).
+	if err := allowRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthLoginVolume, rl.ID,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: clientIP},
+	); err != nil {
+		if errors.Is(err, authentity.ErrRateLimited) {
+			s.recordFailure(ctx, rl.ID, nil, "rate_limited")
+		}
+		return authentity.AuthResult{}, err
+	}
+
+	// 2. Atomic pre-reservation on failure budgets (ip+id and distributed id) BEFORE Argon2id.
+	// Prevents concurrent Peek->Verify->Consume races; refunded immediately on valid password.
+	normID := rateLimitKey(rawIdentifier)
+	var failSubjects []outbound.RateLimitSubject
+	if normID != "" {
+		if ipID := ipIdentifierKey(clientIP, normID); ipID != "" {
+			failSubjects = append(failSubjects, outbound.RateLimitSubject{Dimension: outbound.DimIPID, Key: ipID})
+		}
+		failSubjects = append(failSubjects, outbound.RateLimitSubject{Dimension: outbound.DimID, Key: normID})
+	}
+	var failLease *outbound.RateLimitLease
+	if len(failSubjects) > 0 {
+		var err error
+		failLease, err = acquireRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthLoginFail, rl.ID, failSubjects...)
+		if err != nil {
+			if errors.Is(err, authentity.ErrRateLimited) {
+				s.recordFailure(ctx, rl.ID, nil, "rate_limited")
+			}
+			return authentity.AuthResult{}, err
+		}
 	}
 
 	user, err := s.identity.LookupByLoginIdentifier(ctx, rl.ID, rawIdentifier)
@@ -86,6 +115,19 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm
 		s.hasher.VerifyDummy(ctx, password)
 		s.recordFailure(ctx, rl.ID, nil, "user_not_found")
 		return authentity.AuthResult{}, authentity.ErrInvalidCredentials
+	}
+
+	// 3. Canonical user_id budget prevents multi-identifier rotation (email + CPF + phone).
+	// On denial, still execute VerifyDummy so timing stays indistinguishable from unknown users.
+	userSubject := outbound.RateLimitSubject{Dimension: outbound.DimUser, Key: user.ID.String()}
+	userLease, err := acquireRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthLoginFailUser, rl.ID, userSubject)
+	if err != nil {
+		_ = failLease.Refund(ctx)
+		if errors.Is(err, authentity.ErrRateLimited) {
+			s.hasher.VerifyDummy(ctx, password)
+			s.recordFailure(ctx, rl.ID, &user.ID, "rate_limited")
+		}
+		return authentity.AuthResult{}, err
 	}
 
 	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, user.ID)
@@ -105,6 +147,11 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm
 		s.recordFailure(ctx, rl.ID, &user.ID, "account_disabled_or_locked")
 		return authentity.AuthResult{}, authentity.ErrInvalidCredentials
 	}
+
+	// Password verified and account eligible to sign in: refund failure leases at most once
+	// so legitimate logins incur zero net failure penalty.
+	_ = failLease.Refund(ctx)
+	_ = userLease.Refund(ctx)
 	if authentity.EmailVerificationRequired(rl) && !user.EmailVerified() {
 		s.recordFailure(ctx, rl.ID, &user.ID, "email_not_verified")
 		return authentity.AuthResult{User: user}, authentity.ErrEmailNotVerified
@@ -150,10 +197,17 @@ func (s *Service) RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs 
 	if !rl.Settings.SelfRegistrationEnabled || s.verify == nil || !s.verify.CanSend(rl) {
 		return identityentity.User{}, authentity.ErrRegistrationDisabled
 	}
-	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(rl.ID, clientIP, "") {
-		return identityentity.User{}, authentity.ErrRateLimited
+	rawEmail, _ := attrs[rl.Settings.RecoveryEmailAttribute].(string)
+	regSubjects := []outbound.RateLimitSubject{
+		{Dimension: outbound.DimIPPrefix, Key: clientIP},
 	}
-	if email, _ := attrs[rl.Settings.RecoveryEmailAttribute].(string); strings.TrimSpace(email) == "" {
+	if normEmail := rateLimitKey(rawEmail); normEmail != "" {
+		regSubjects = append(regSubjects, outbound.RateLimitSubject{Dimension: outbound.DimEmail, Key: normEmail})
+	}
+	if err := allowRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthRegister, rl.ID, regSubjects...); err != nil {
+		return identityentity.User{}, err
+	}
+	if strings.TrimSpace(rawEmail) == "" {
 		return identityentity.User{}, authentity.ErrNoEmailAddress
 	}
 
@@ -178,13 +232,26 @@ func (s *Service) CompleteMFALogin(ctx context.Context, rl realmentity.Realm, us
 	return s.issueSessionWithAMR(ctx, rl, user, userAgent, "", "", []string{"pwd", "otp"}, "urn:identra:acr:mfa")
 }
 
-// allowPasswordCheck spends one attempt of the user's budget for re-proving the current password, so a
-// hijacked session cannot guess the password through the account portal.
-func (s *Service) allowPasswordCheck(realmID, userID uuid.UUID) error {
-	if s.rateLimiter != nil && !s.rateLimiter.AllowAttempt(realmID, "", "pwd-check:"+userID.String()) {
-		return authentity.ErrRateLimited
+// reauthSubjects builds contextual rate-limit subjects for re-proving the current password.
+func reauthSubjects(ctx context.Context, userID uuid.UUID, sessionID *uuid.UUID) []outbound.RateLimitSubject {
+	subjects := []outbound.RateLimitSubject{
+		{Dimension: outbound.DimUser, Key: userID.String()},
 	}
-	return nil
+	if sessionID != nil && *sessionID != uuid.Nil() {
+		subjects = append(subjects, outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sessionID.String()})
+	}
+	if ip := correlation.ClientIP(ctx); ip != "" {
+		subjects = append(subjects, outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: ip})
+	}
+	return subjects
+}
+
+// allowPasswordCheck reserves one attempt of the user's reauthentication budget so a hijacked
+// session cannot brute-force the password through the account portal. Valid checks are refunded
+// via the returned single-use RateLimitLease.
+func (s *Service) allowPasswordCheck(ctx context.Context, realmID, userID uuid.UUID, sessionID *uuid.UUID) (*outbound.RateLimitLease, error) {
+	subjects := reauthSubjects(ctx, userID, sessionID)
+	return acquireRateLimit(ctx, s.rateLimiter, outbound.PolicyAuthAccountReauth, realmID, subjects...)
 }
 
 // ChallengeBinding returns a digest of the user's current password credential. A sign-in challenge
@@ -199,7 +266,8 @@ func (s *Service) ChallengeBinding(ctx context.Context, realmID, userID uuid.UUI
 }
 
 func (s *Service) VerifyCurrentPassword(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, password string) error {
-	if err := s.allowPasswordCheck(rl.ID, userID); err != nil {
+	lease, err := s.allowPasswordCheck(ctx, rl.ID, userID, nil)
+	if err != nil {
 		return err
 	}
 	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, userID)
@@ -210,6 +278,7 @@ func (s *Service) VerifyCurrentPassword(ctx context.Context, rl realmentity.Real
 	if err != nil || !ok {
 		return authentity.ErrInvalidCredentials
 	}
+	_ = lease.Refund(ctx)
 	return nil
 }
 
@@ -294,7 +363,8 @@ func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, raw
 }
 
 func (s *Service) ChangePassword(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, newPassword string) error {
-	if err := s.allowPasswordCheck(rl.ID, sess.UserID); err != nil {
+	lease, err := s.allowPasswordCheck(ctx, rl.ID, sess.UserID, &sess.ID)
+	if err != nil {
 		return err
 	}
 	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, sess.UserID)
@@ -306,6 +376,7 @@ func (s *Service) ChangePassword(ctx context.Context, rl realmentity.Realm, sess
 		s.recordFailure(ctx, rl.ID, &sess.UserID, "change_password_invalid_current")
 		return authentity.ErrInvalidCredentials
 	}
+	_ = lease.Refund(ctx)
 
 	if err := authentity.CheckPasswordLength(rl.Settings, newPassword); err != nil {
 		return err
@@ -427,7 +498,8 @@ func (s *Service) DeleteOwnAccount(ctx context.Context, rl realmentity.Realm, se
 	if !rl.Settings.SelfDeletionEnabled {
 		return authentity.ErrSelfDeletionDisabled
 	}
-	if err := s.allowPasswordCheck(rl.ID, sess.UserID); err != nil {
+	lease, err := s.allowPasswordCheck(ctx, rl.ID, sess.UserID, &sess.ID)
+	if err != nil {
 		return err
 	}
 	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, sess.UserID)
@@ -439,6 +511,7 @@ func (s *Service) DeleteOwnAccount(ctx context.Context, rl realmentity.Realm, se
 		s.recordFailure(ctx, rl.ID, &sess.UserID, "delete_account_invalid_password")
 		return authentity.ErrInvalidCredentials
 	}
+	_ = lease.Refund(ctx)
 
 	if s.mfa != nil {
 		st, err := s.mfa.Status(ctx, rl.ID, sess.UserID)

@@ -26,6 +26,7 @@ import (
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -54,6 +55,7 @@ type Deps struct {
 	Recovery       inbound.RecoveryUseCase
 	Verification   inbound.VerificationUseCase
 	MFA            inbound.MFAUseCase
+	RateLimiter    outbound.RateLimiter
 	MFACookieKey   []byte
 	CookieSecure   bool
 	TrustedProxies []netip.Prefix
@@ -73,6 +75,7 @@ type Handler struct {
 	recovery       inbound.RecoveryUseCase
 	verify         inbound.VerificationUseCase
 	mfaSvc         inbound.MFAUseCase
+	rateLimiter    outbound.RateLimiter
 	mfaCookieKey   []byte
 	templates      map[string]*template.Template
 	staticHandler  http.Handler
@@ -104,6 +107,7 @@ func NewHandler(deps Deps) (*Handler, error) {
 		recovery:       deps.Recovery,
 		verify:         deps.Verification,
 		mfaSvc:         deps.MFA,
+		rateLimiter:    deps.RateLimiter,
 		mfaCookieKey:   mfaCookieKey,
 		templates:      tmpls,
 		staticHandler:  http.FileServer(http.FS(authweb.StaticFS())),
@@ -207,6 +211,11 @@ func (h *Handler) handleRealmRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if !h.checkRawRateLimit(w, r, uuid.Nil(), outbound.PolicyPublicRead,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	file := r.PathValue("file")
 	switch file {
 	case "auth.css":
@@ -314,6 +323,11 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyPublicRead,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 
 	authReqID := queryAuthRequestID(r)
@@ -376,10 +390,15 @@ func (h *Handler) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 
 		status := http.StatusUnauthorized
-		if errors.Is(err, authentity.ErrRateLimited) {
+		switch {
+		case errors.Is(err, authentity.ErrRateLimited):
 			status = http.StatusTooManyRequests
+			httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
 			data.Error = msg.RateLimited
-		} else {
+		case errors.Is(err, authentity.ErrRateLimitUnavailable):
+			status = http.StatusServiceUnavailable
+			data.Error = msg.FormUnavailable
+		default:
 			data.Error = msg.InvalidCredentials
 		}
 		h.render(w, r, status, "login.html", data)
@@ -424,6 +443,11 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyPublicRead,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if !h.selfRegistrationAvailable(rl) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationDisabled)
 		return
@@ -500,7 +524,11 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, authentity.ErrRateLimited):
 			status = http.StatusTooManyRequests
+			httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
 			data.Error = msg.RateLimited
+		case errors.Is(err, authentity.ErrRateLimitUnavailable):
+			status = http.StatusServiceUnavailable
+			data.Error = msg.FormUnavailable
 		default:
 			// Anti-enumeration: ErrDuplicateAttribute and schema validation return the same generic error.
 			data.Error = msg.RegistrationGeneric
@@ -524,6 +552,13 @@ func (h *Handler) selfRegistrationAvailable(rl realmentity.Realm) bool {
 func (h *Handler) handleAccountPage(w http.ResponseWriter, r *http.Request) {
 	rl, sess, user, ok := h.requireUserSession(w, r)
 	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
 		return
 	}
 	if lang := authweb.NormalizeLocale(r.URL.Query().Get("lang")); lang != "" {
@@ -573,7 +608,8 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	if changesSensitiveIdentity(rl, sv.Definition, user, patch) {
 		if err := h.authSvc.ReauthenticateForSensitiveChange(r.Context(), rl, user.ID,
 			r.PostFormValue("current_password"), strings.TrimSpace(r.PostFormValue("code"))); err != nil {
-			h.renderAccountWithTabState(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "reauth")
+			status := h.applyAccountErrorStatus(w, err)
+			h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "reauth", status)
 			return
 		}
 	}
@@ -632,7 +668,8 @@ func (h *Handler) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
 			return
 		default:
-			h.renderAccountWithTabState(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "delete")
+			status := h.applyAccountErrorStatus(w, err)
+			h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "delete", status)
 			return
 		}
 	}
@@ -665,13 +702,18 @@ func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) 
 	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.PostFormValue("current_password"), newPW)
 	if err != nil {
 		errMsg := msg.InvalidCredentials
+		status := http.StatusOK
 		switch {
 		case errors.Is(err, authentity.ErrWeakPassword):
 			errMsg = msg.WeakPassword
 		case errors.Is(err, authentity.ErrRateLimited):
 			errMsg = msg.RateLimited
+			status = h.applyAccountErrorStatus(w, err)
+		case errors.Is(err, authentity.ErrRateLimitUnavailable):
+			errMsg = msg.FormUnavailable
+			status = http.StatusServiceUnavailable
 		}
-		h.renderAccountWithTab(w, r, rl, sess, user, "security", errMsg, "", nil)
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "security", errMsg, "", nil, "", status)
 		return
 	}
 	h.renderAccountWithTab(w, r, rl, sess, user, "security", "", msg.SuccessPassword, nil)
@@ -685,6 +727,12 @@ func (h *Handler) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
 		return
 	}
 	targetID, err := uuid.Parse(r.PathValue("session_id"))
@@ -707,6 +755,12 @@ func (h *Handler) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	if err := h.authSvc.RevokeAllSessions(r.Context(), rl, sess.UserID, auditentity.ActorUser, &sess.UserID); err != nil {
 		h.renderError(w, r, rl, msg, http.StatusInternalServerError, msg.FormUnavailable)
 		return
@@ -723,6 +777,12 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
 		return
 	}
 	_ = h.authSvc.LogoutSession(r.Context(), rl, sess)
@@ -772,10 +832,60 @@ func accountTabTitle(tab string, msg authweb.Messages) string {
 }
 
 func (h *Handler) renderAccountWithTab(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, sess authentity.Session, user identityentity.User, tab, errMsg, successMsg string, freshCodes []string) {
-	h.renderAccountWithTabState(w, r, rl, sess, user, tab, errMsg, successMsg, freshCodes, "")
+	h.renderAccountWithTabStatus(w, r, rl, sess, user, tab, errMsg, successMsg, freshCodes, "", http.StatusOK)
 }
 
 func (h *Handler) renderAccountWithTabState(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, sess authentity.Session, user identityentity.User, tab, errMsg, successMsg string, freshCodes []string, openMFAAction string) {
+	h.renderAccountWithTabStatus(w, r, rl, sess, user, tab, errMsg, successMsg, freshCodes, openMFAAction, http.StatusOK)
+}
+
+func (h *Handler) applyAccountErrorStatus(w http.ResponseWriter, err error) int {
+	switch {
+	case errors.Is(err, authentity.ErrRateLimited):
+		httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
+		return http.StatusTooManyRequests
+	case errors.Is(err, authentity.ErrRateLimitUnavailable):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusOK
+	}
+}
+
+func (h *Handler) checkPageRateLimit(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, msg authweb.Messages, policy outbound.RateLimitPolicy, subjects ...outbound.RateLimitSubject) bool {
+	if h.rateLimiter == nil {
+		return true
+	}
+	dec, err := h.rateLimiter.Allow(r.Context(), policy, rl.ID, subjects...)
+	if err != nil {
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.FormUnavailable)
+		return false
+	}
+	if !dec.Allowed {
+		httpapi.SetRetryAfter(w, dec.RetryAfter)
+		h.renderError(w, r, rl, msg, http.StatusTooManyRequests, msg.RateLimited)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) checkRawRateLimit(w http.ResponseWriter, r *http.Request, realmID uuid.UUID, policy outbound.RateLimitPolicy, subjects ...outbound.RateLimitSubject) bool {
+	if h.rateLimiter == nil {
+		return true
+	}
+	dec, err := h.rateLimiter.Allow(r.Context(), policy, realmID, subjects...)
+	if err != nil {
+		http.Error(w, "service temporarily unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	if !dec.Allowed {
+		httpapi.SetRetryAfter(w, dec.RetryAfter)
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) renderAccountWithTabStatus(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, sess authentity.Session, user identityentity.User, tab, errMsg, successMsg string, freshCodes []string, openMFAAction string, status int) {
 	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
 	sv, _ := h.identitySvc.GetPublishedSchema(r.Context(), rl.ID)
 	sessions, _ := h.authSvc.ListUserSessions(r.Context(), rl.ID, user.ID)
@@ -888,7 +998,10 @@ func (h *Handler) renderAccountWithTabState(w http.ResponseWriter, r *http.Reque
 		})
 	}
 	data.SessionCount = len(data.Sessions)
-	h.render(w, r, http.StatusOK, "account.html", data)
+	if status <= 0 {
+		status = http.StatusOK
+	}
+	h.render(w, r, status, "account.html", data)
 }
 
 func (h *Handler) setRealmSessionCookies(w http.ResponseWriter, rl realmentity.Realm, rawSess, rawCSRF string) {

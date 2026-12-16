@@ -60,4 +60,24 @@ func TestMetricsConcurrentObserveAndPrometheusOutput(t *testing.T) {
 	if !strings.Contains(body, wantLine) {
 		t.Fatalf("expected prometheus counter %q in output:\n%s", wantLine, body)
 	}
+
+	// Verify HTTP 429 gets a dedicated status label and rate-limit metrics render cleanly.
+	m.ObserveHTTPRequest(http.MethodPost, ClassifyRoute("/realms/demo/login"), http.StatusTooManyRequests, time.Millisecond)
+	m.ObserveRateLimitDecision("auth.login.fail", false, "ip_id", "postgres", 2*time.Millisecond)
+	m.ObserveRateLimitActiveBuckets("memory", 42)
+	m.ObserveRateLimitEvictions("expired", 7)
+	m.ObserveRateLimitStoreError("postgres", "fail_closed")
+
+	out := m.RenderPrometheus()
+	for _, want := range []string{
+		`identra_http_requests_total{method="POST",route="/realms/*/login",status="429"} 1`,
+		`identra_ratelimit_decisions_total{policy="auth.login.fail",outcome="denied",dimension="ip_id",store="postgres"} 1`,
+		`identra_ratelimit_active_buckets{store="memory"} 42`,
+		`identra_ratelimit_evictions_total{reason="expired"} 7`,
+		`identra_ratelimit_store_errors_total{store="postgres",action="fail_closed"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in Prometheus output:\n%s", want, out)
+		}
+	}
 }

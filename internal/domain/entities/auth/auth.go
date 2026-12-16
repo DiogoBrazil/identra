@@ -26,6 +26,7 @@ const (
 var (
 	ErrInvalidCredentials      = errors.New("invalid credentials")
 	ErrRateLimited             = errors.New("too many authentication attempts")
+	ErrRateLimitUnavailable    = errors.New("rate limiting service temporarily unavailable")
 	ErrRegistrationDisabled    = errors.New("self-registration is disabled for this realm")
 	ErrSelfDeletionDisabled    = errors.New("self-service account deletion is disabled for this realm")
 	ErrSessionInvalid          = errors.New("session is invalid or expired")
@@ -44,6 +45,23 @@ var (
 	ErrNoEmailAddress          = errors.New("user has no e-mail address")
 	ErrPasswordRequired        = errors.New("a password must be chosen to complete verification")
 )
+
+// RateLimitError wraps ErrRateLimited with the exact wait duration until the next token refills.
+type RateLimitError struct {
+	RetryAfter time.Duration
+}
+
+func (e RateLimitError) Error() string { return ErrRateLimited.Error() }
+func (e RateLimitError) Unwrap() error { return ErrRateLimited }
+
+// RetryAfterFrom extracts the Retry-After duration from err if it wraps RateLimitError.
+func RetryAfterFrom(err error) time.Duration {
+	var rl RateLimitError
+	if errors.As(err, &rl) && rl.RetryAfter > 0 {
+		return rl.RetryAfter
+	}
+	return 0
+}
 
 // Session represents a realm-isolated user SSO session.
 type Session struct {

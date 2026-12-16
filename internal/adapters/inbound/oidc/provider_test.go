@@ -23,6 +23,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
@@ -435,19 +436,37 @@ func TestCORSAllowsOnlyRegisteredOriginsWithoutCredentials(t *testing.T) {
 	}
 }
 
-// denyingLimiter refuses every attempt and records the client IPs it saw.
-type denyingLimiter struct{ ips []string }
+// denyingLimiter refuses configured policies and records every (policy, subjects) call.
+type denyingLimiter struct {
+	denyPolicies map[outbound.RateLimitPolicy]bool
+	calls        []outbound.RateLimitPolicy
+}
 
-func (d *denyingLimiter) AllowAttempt(_ uuid.UUID, clientIP, _ string) bool {
-	d.ips = append(d.ips, clientIP)
-	return false
+func (d *denyingLimiter) Allow(_ context.Context, policy outbound.RateLimitPolicy, _ uuid.UUID, _ ...outbound.RateLimitSubject) (outbound.RateLimitDecision, error) {
+	d.calls = append(d.calls, policy)
+	if d.denyPolicies[policy] {
+		return outbound.RateLimitDecision{Allowed: false, RetryAfter: 17 * time.Second, Dimension: outbound.DimIPPrefix}, nil
+	}
+	return outbound.RateLimitDecision{Allowed: true}, nil
+}
+
+func (d *denyingLimiter) Refund(context.Context, outbound.RateLimitPolicy, uuid.UUID, ...outbound.RateLimitSubject) error {
+	return nil
 }
 
 func TestTokenAndIntrospectionEndpointsAreRateLimited(t *testing.T) {
 	realmID := uuid.NewV7()
 	repo := fakes.NewMemoryPoCRepository()
 	repo.RegisterRealmKey(realmID, generateTestES256Key(t, "kid-limited"))
-	limiter := &denyingLimiter{}
+	limiter := &denyingLimiter{
+		denyPolicies: map[outbound.RateLimitPolicy]bool{
+			outbound.PolicyOIDCToken:      true,
+			outbound.PolicyOIDCIntrospect: true,
+			outbound.PolicyOIDCRevoke:     true,
+			outbound.PolicyOIDCAuthorize:  true,
+			outbound.PolicyOIDCUserInfo:   true,
+		},
+	}
 	secStore := fakes.NewMemorySecurityStore()
 	handler, err := NewMultiRealmHandler(ProviderConfig{
 		PublicBaseURL:   "https://sso.example.com",
@@ -462,19 +481,29 @@ func TestTokenAndIntrospectionEndpointsAreRateLimited(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiRealmHandler: %v", err)
 	}
-	for _, path := range []string{"/token", "/introspect"} {
-		req := httptest.NewRequest(http.MethodPost, "https://sso.example.com/realms/limited"+path, strings.NewReader("grant_type=authorization_code"))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{http.MethodPost, "/token"},
+		{http.MethodPost, "/introspect"},
+		{http.MethodPost, "/revoke"},
+		{http.MethodGet, "/authorize?client_id=spa"},
+		{http.MethodGet, "/userinfo"},
+	} {
+		req := httptest.NewRequest(tc.method, "https://sso.example.com/realms/limited"+tc.path, strings.NewReader("grant_type=authorization_code"))
+		if tc.method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
-			t.Fatalf("%s: expected 429 with Retry-After, got %d %s", path, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "17" {
+			t.Fatalf("%s: expected 429 with dynamic Retry-After=17, got %d Retry-After=%q %s", tc.path, rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 		}
 	}
 	req := httptest.NewRequest(http.MethodGet, "https://sso.example.com/realms/limited/.well-known/openid-configuration", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || len(limiter.ips) != 2 {
-		t.Fatalf("discovery must not be throttled: %d, limiter saw %d requests", rec.Code, len(limiter.ips))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discovery under public.read allowed should succeed: %d", rec.Code)
 	}
 }

@@ -20,6 +20,9 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	"github.com/DiogoBrazil/identra/internal/shared/correlation"
+	"github.com/DiogoBrazil/identra/internal/shared/ipkey"
 )
 
 const totpSecretPurpose = "admin_totp_secret"
@@ -34,8 +37,8 @@ type Service struct {
 	totp   outbound.TOTPProvider
 	tx     outbound.TxManager
 	audit  inbound.AuditUseCase
-	// limiter caps sign-in attempts per client IP and per administrator e-mail.
-	limiter outbound.AuthRateLimiter
+	// limiter caps sign-in and MFA attempts per client IP prefix, e-mail, and administrator ID.
+	limiter outbound.RateLimiter
 	now     func() time.Time
 }
 
@@ -47,7 +50,7 @@ func NewService(
 	totp outbound.TOTPProvider,
 	tx outbound.TxManager,
 	audit inbound.AuditUseCase,
-	limiter outbound.AuthRateLimiter,
+	limiter outbound.RateLimiter,
 ) *Service {
 	return &Service{
 		repo:    repo,
@@ -115,13 +118,51 @@ func (s *Service) BootstrapGlobalAdmin(ctx context.Context, email, password stri
 	return created, err
 }
 
-func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, clientIP string) (inbound.AdminLoginResult, error) {
-	// Administrators are global, so the budget is keyed by the nil realm. Every attempt counts,
-	// including the second step that carries the TOTP code.
-	if s.limiter != nil && !s.limiter.AllowAttempt(uuid.Nil(), clientIP, "admin:"+strings.ToLower(strings.TrimSpace(email))) {
-		s.recordAuthFailure(ctx, nil, strings.ToLower(strings.TrimSpace(email)), "rate_limited")
-		return inbound.AdminLoginResult{}, adminentity.ErrRateLimited
+func (s *Service) acquireAdminRateLimit(ctx context.Context, policy outbound.RateLimitPolicy, subjects ...outbound.RateLimitSubject) (*outbound.RateLimitLease, error) {
+	dec, lease, err := outbound.AcquireRateLimit(ctx, s.limiter, policy, uuid.Nil(), subjects...)
+	if err != nil {
+		return nil, adminentity.ErrRateLimitUnavailable
 	}
+	if !dec.Allowed {
+		return nil, adminentity.RateLimitError{RetryAfter: dec.RetryAfter}
+	}
+	return lease, nil
+}
+
+func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, clientIP string) (inbound.AdminLoginResult, error) {
+	// 1. Volume safety net per IP prefix.
+	if clientIP != "" {
+		if _, err := s.acquireAdminRateLimit(ctx, outbound.PolicyAdminLoginVolume,
+			outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: clientIP},
+		); err != nil {
+			if errors.Is(err, adminentity.ErrRateLimited) {
+				s.recordAuthFailure(ctx, nil, strings.ToLower(identityentity.CleanUnicode(strings.TrimSpace(email))), "rate_limited")
+			}
+			return inbound.AdminLoginResult{}, err
+		}
+	}
+
+	// 2. Atomic pre-reservation on password failure budgets BEFORE Argon2id (refunded when password is valid).
+	foldedEmail := strings.ToLower(identityentity.CleanUnicode(strings.TrimSpace(email)))
+	var failSubjects []outbound.RateLimitSubject
+	if foldedEmail != "" {
+		if p := ipkey.Prefix(clientIP); p != "" {
+			failSubjects = append(failSubjects, outbound.RateLimitSubject{Dimension: outbound.DimIPID, Key: p + "|" + foldedEmail})
+		}
+		failSubjects = append(failSubjects, outbound.RateLimitSubject{Dimension: outbound.DimID, Key: foldedEmail})
+	}
+	var failLease *outbound.RateLimitLease
+	if len(failSubjects) > 0 {
+		var err error
+		failLease, err = s.acquireAdminRateLimit(ctx, outbound.PolicyAdminLoginFail, failSubjects...)
+		if err != nil {
+			if errors.Is(err, adminentity.ErrRateLimited) {
+				s.recordAuthFailure(ctx, nil, foldedEmail, "rate_limited")
+			}
+			return inbound.AdminLoginResult{}, err
+		}
+	}
+
 	normalizedEmail, err := normalizeAdminEmail(email)
 	if err != nil {
 		s.hasher.VerifyDummy(ctx, password)
@@ -141,10 +182,20 @@ func (s *Service) Authenticate(ctx context.Context, email, password, totpCode, c
 		return inbound.AdminLoginResult{}, adminentity.ErrInvalidCredentials
 	}
 
+	// Password verified and admin enabled: refund password-failure lease at most once so legitimate
+	// sign-ins (including MFA step 1) incur zero net password-failure penalty.
+	_ = failLease.Refund(ctx)
+
 	var mfaVerifiedAt *time.Time
 	if adm.MFAEnabled {
 		if strings.TrimSpace(totpCode) == "" {
 			return inbound.AdminLoginResult{}, adminentity.ErrMFARequired
+		}
+		if err := s.allowMFAAttemptWithIP(ctx, adm.ID, clientIP); err != nil {
+			if errors.Is(err, adminentity.ErrRateLimited) {
+				s.recordAuthFailure(ctx, &adm.ID, normalizedEmail, "rate_limited")
+			}
+			return inbound.AdminLoginResult{}, err
 		}
 		if s.cipher == nil || s.totp == nil {
 			return inbound.AdminLoginResult{}, errors.New("MFA provider not configured for administrator login")
@@ -345,12 +396,26 @@ func (s *Service) recordAuthFailure(ctx context.Context, actorID *uuid.UUID, ema
 }
 
 func normalizeAdminEmail(raw string) (string, error) {
-	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	trimmed := strings.ToLower(identityentity.CleanUnicode(strings.TrimSpace(raw)))
 	addr, err := mail.ParseAddress(trimmed)
 	if err != nil || addr.Address != trimmed {
 		return "", adminentity.ErrInvalidEmail
 	}
 	return trimmed, nil
+}
+
+func (s *Service) allowMFAAttemptWithIP(ctx context.Context, adminID uuid.UUID, clientIP string) error {
+	if clientIP == "" {
+		clientIP = correlation.ClientIP(ctx)
+	}
+	subjects := []outbound.RateLimitSubject{
+		{Dimension: outbound.DimAdmin, Key: adminID.String()},
+	}
+	if clientIP != "" {
+		subjects = append(subjects, outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: clientIP})
+	}
+	_, err := s.acquireAdminRateLimit(ctx, outbound.PolicyAdminMFAVerify, subjects...)
+	return err
 }
 
 func generateOpaqueToken() (raw string, hash []byte) {

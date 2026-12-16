@@ -12,6 +12,8 @@ import (
 	"time"
 	"uuid"
 
+	"golang.org/x/time/rate"
+
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
@@ -384,11 +386,24 @@ func setupAuthTestService(t *testing.T, selfReg bool) (*Service, *identityusecas
 	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
 	auditSvc := auditusecase.NewService(&fakes.AuditRepository{})
 	idSvc := identityusecase.NewService(idRepo, hasher, indexHasher, nil, nil, nil, nil)
-	rl := ratelimit.NewMultiDimRateLimiter(
-		ratelimit.RateLimitRule{MaxAttempts: 50, Window: time.Minute},
-		ratelimit.RateLimitRule{MaxAttempts: 20, Window: time.Minute},
-		ratelimit.RateLimitRule{MaxAttempts: 5, Window: time.Minute},
-	)
+	cat := ratelimit.DefaultCatalog()
+	cat.Policies[outbound.PolicyAuthLoginFail] = ratelimit.PolicySpec{
+		Scope: ratelimit.ScopeLocal,
+		Rules: map[string]ratelimit.Rule{
+			outbound.DimIPID: {Rate: rate.Limit(1.0 / 60.0), Burst: 5},
+			outbound.DimID:   {Rate: rate.Limit(1.0 / 60.0), Burst: 5},
+		},
+	}
+	cat.Policies[outbound.PolicyAuthLoginFailUser] = ratelimit.PolicySpec{
+		Scope: ratelimit.ScopeLocal,
+		Rules: map[string]ratelimit.Rule{
+			outbound.DimUser: {Rate: rate.Limit(1.0 / 60.0), Burst: 5},
+		},
+	}
+	rl, err := ratelimit.NewMemoryLimiter(ratelimit.MemoryOptions{Catalog: cat})
+	if err != nil {
+		t.Fatal(err)
+	}
 	authSvc := NewService(ServiceDeps{
 		Repo:        authRepo,
 		Identity:    idSvc,

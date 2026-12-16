@@ -50,7 +50,7 @@ func (s grantValidationStorage) TokenRequestByRefreshToken(ctx context.Context, 
 	return s.store.LockRefreshGrant(ctx, realm.ID, token)
 }
 
-func codeExchangeHandler(provider *op.Provider, store TransactionalGrantStore, tx outbound.TxManager, assertions *httpsec.ClientAssertionVerifier, dpop *httpsec.DPoPVerifier) http.Handler {
+func codeExchangeHandler(provider *op.Provider, store TransactionalGrantStore, tx outbound.TxManager, assertions *httpsec.ClientAssertionVerifier, dpop *httpsec.DPoPVerifier, limiter outbound.RateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if httpsec.TargetErrorFromContext(req.Context()) != nil {
 			op.RequestError(w, req, zoidc.ErrInvalidRequest().WithDescription("invalid request target"), nil)
@@ -83,6 +83,11 @@ func codeExchangeHandler(provider *op.Provider, store TransactionalGrantStore, t
 		client, err := authenticateBackchannelClient(req, form, provider.Storage(), assertions, false)
 		if err != nil {
 			writeBackchannelError(w, req, err)
+			return
+		}
+		if !allowOIDCLimit(w, req, limiter, outbound.PolicyOIDCToken,
+			outbound.RateLimitSubject{Dimension: outbound.DimClient, Key: client.GetID()},
+		) {
 			return
 		}
 		if !op.ValidateGrantType(client, zoidc.GrantTypeCode) {
@@ -140,7 +145,7 @@ func codeExchangeHandler(provider *op.Provider, store TransactionalGrantStore, t
 	})
 }
 
-func refreshExchangeHandler(provider *op.Provider, store TransactionalGrantStore, tx outbound.TxManager, assertions *httpsec.ClientAssertionVerifier, dpop *httpsec.DPoPVerifier) http.Handler {
+func refreshExchangeHandler(provider *op.Provider, store TransactionalGrantStore, tx outbound.TxManager, assertions *httpsec.ClientAssertionVerifier, dpop *httpsec.DPoPVerifier, limiter outbound.RateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if httpsec.TargetErrorFromContext(req.Context()) != nil {
 			op.RequestError(w, req, zoidc.ErrInvalidRequest().WithDescription("invalid request target"), nil)
@@ -176,6 +181,11 @@ func refreshExchangeHandler(provider *op.Provider, store TransactionalGrantStore
 		client, err := authenticateBackchannelClient(req, form, provider.Storage(), assertions, false)
 		if err != nil {
 			writeBackchannelError(w, req, err)
+			return
+		}
+		if !allowOIDCLimit(w, req, limiter, outbound.PolicyOIDCToken,
+			outbound.RateLimitSubject{Dimension: outbound.DimClient, Key: client.GetID()},
+		) {
 			return
 		}
 		if !op.ValidateGrantType(client, zoidc.GrantTypeRefreshToken) {

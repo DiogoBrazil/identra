@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
@@ -49,9 +50,9 @@ type ProviderConfig struct {
 	ClientKeys    httpsec.ClientKeyLookup
 	Replay        outbound.ReplayStore
 	DPoPNonces    outbound.DPoPNonceStore
-	// EndpointLimiter, when set, caps requests per client IP to the back-channel endpoints that
-	// authenticate clients and look up tokens (/token, /introspect, /revoke).
-	EndpointLimiter outbound.AuthRateLimiter
+	// EndpointLimiter, when set, enforces per-endpoint Token Bucket policies on OIDC routes
+	// (IP prefix pre-auth + individualized client_id / sub post-auth).
+	EndpointLimiter outbound.RateLimiter
 	// TrustedProxies are the proxies whose X-Forwarded-For names the client IP.
 	TrustedProxies []netip.Prefix
 	// Management, when set, serves the realm management API under /realms/{slug}/api/v1/,
@@ -59,19 +60,53 @@ type ProviderConfig struct {
 	Management http.Handler
 }
 
-// rateLimitedEndpoints are the paths the EndpointLimiter applies to.
-var rateLimitedEndpoints = map[string]bool{"/token": true, "/introspect": true, "/revoke": true}
-
-// writeRateLimited answers a throttled back-channel request in the OAuth 2.0 error format.
-func writeRateLimited(w http.ResponseWriter) {
+// writeRateLimited answers a throttled OIDC request in the OAuth 2.0 error format with dynamic Retry-After.
+func writeRateLimited(w http.ResponseWriter, retryAfter time.Duration) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Retry-After", "60")
+	w.Header().Set("Pragma", "no-cache")
+	httpapi.SetRetryAfter(w, retryAfter)
 	w.WriteHeader(http.StatusTooManyRequests)
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"error":             "temporarily_unavailable",
 		"error_description": "too many requests; retry later",
 	})
+}
+
+func allowOIDCLimit(w http.ResponseWriter, req *http.Request, limiter outbound.RateLimiter, policy outbound.RateLimitPolicy, subjects ...outbound.RateLimitSubject) bool {
+	if limiter == nil {
+		return true
+	}
+	rc, _ := oidcentity.RealmFromContext(req.Context())
+	dec, err := limiter.Allow(req.Context(), policy, rc.ID, subjects...)
+	if err != nil {
+		writePersistenceUnavailable(w)
+		return false
+	}
+	if !dec.Allowed {
+		writeRateLimited(w, dec.RetryAfter)
+		return false
+	}
+	return true
+}
+
+func oidcPreAuthPolicy(path string) (outbound.RateLimitPolicy, bool) {
+	switch path {
+	case "/authorize":
+		return outbound.PolicyOIDCAuthorize, true
+	case "/token":
+		return outbound.PolicyOIDCToken, true
+	case "/introspect":
+		return outbound.PolicyOIDCIntrospect, true
+	case "/revoke":
+		return outbound.PolicyOIDCRevoke, true
+	case "/userinfo":
+		return outbound.PolicyOIDCUserInfo, true
+	case zoidc.DiscoveryEndpoint, "/jwks", "/logout":
+		return outbound.PolicyPublicRead, true
+	default:
+		return "", false
+	}
 }
 
 // NewMultiRealmHandler constructs a multi-realm OIDC handler backed by zitadel/oidc/v3.
@@ -137,6 +172,21 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 	var provider *op.Provider
 	opts = append(opts, op.WithHttpInterceptors(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if cfg.EndpointLimiter != nil {
+				if policy, ok := oidcPreAuthPolicy(req.URL.Path); ok {
+					subjects := []outbound.RateLimitSubject{
+						{Dimension: outbound.DimIPPrefix, Key: clientip.From(req, cfg.TrustedProxies)},
+					}
+					if req.URL.Path == "/authorize" {
+						if cid := strings.TrimSpace(req.URL.Query().Get("client_id")); cid != "" {
+							subjects = append(subjects, outbound.RateLimitSubject{Dimension: outbound.DimClient, Key: cid})
+						}
+					}
+					if !allowOIDCLimit(w, req, cfg.EndpointLimiter, policy, subjects...) {
+						return
+					}
+				}
+			}
 			if req.Method == http.MethodGet && req.URL.Path == zoidc.DiscoveryEndpoint {
 				metadata := op.CreateDiscoveryConfig(req.Context(), provider, storage)
 				metadata.GrantTypesSupported = []zoidc.GrantType{zoidc.GrantTypeCode, zoidc.GrantTypeRefreshToken, zoidc.GrantTypeClientCredentials}
@@ -154,13 +204,6 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 					DPoPSigningAlgValuesSupported []string `json:"dpop_signing_alg_values_supported"`
 				}{DiscoveryConfiguration: *metadata, DPoPSigningAlgValuesSupported: []string{"ES256"}})
 				return
-			}
-			if cfg.EndpointLimiter != nil && rateLimitedEndpoints[req.URL.Path] {
-				rc, _ := oidcentity.RealmFromContext(req.Context())
-				if !cfg.EndpointLimiter.AllowAttempt(rc.ID, clientip.From(req, cfg.TrustedProxies), "") {
-					writeRateLimited(w)
-					return
-				}
 			}
 			if req.URL.Path == "/logout" {
 				if !logoutConfirmed(w, req) {
@@ -291,12 +334,12 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create zitadel oidc provider: %w", err)
 	}
-	clientCredentials = clientCredentialsHandler(provider, assertions, dpop)
-	codeExchange = codeExchangeHandler(provider, grantStore, cfg.Tx, assertions, dpop)
-	refreshExchange = refreshExchangeHandler(provider, grantStore, cfg.Tx, assertions, dpop)
-	introspect = introspectHandler(provider, assertions)
-	revoke = revokeHandler(provider, assertions)
-	userinfo = userinfoHandler(provider, cfg.Repository, dpop)
+	clientCredentials = clientCredentialsHandler(provider, assertions, dpop, cfg.EndpointLimiter)
+	codeExchange = codeExchangeHandler(provider, grantStore, cfg.Tx, assertions, dpop, cfg.EndpointLimiter)
+	refreshExchange = refreshExchangeHandler(provider, grantStore, cfg.Tx, assertions, dpop, cfg.EndpointLimiter)
+	introspect = introspectHandler(provider, assertions, cfg.EndpointLimiter)
+	revoke = revokeHandler(provider, assertions, cfg.EndpointLimiter)
+	userinfo = userinfoHandler(provider, cfg.Repository, dpop, cfg.EndpointLimiter)
 
 	return &MultiRealmHandler{
 		publicBaseURL:  baseURL,

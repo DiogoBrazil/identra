@@ -94,7 +94,15 @@ func (r *MaintenanceRepository) PurgeGlobal(ctx context.Context, cutoffs outboun
 	if err != nil {
 		return sessions + jobs, fmt.Errorf("purge notification_outbox: %w", err)
 	}
-	return sessions + jobs, nil
+	buckets, err := r.purgeBatches(ctx, batchSize, func(fn func(pgx.Tx) error) error {
+		return database.WithinTx(ctx, r.pool, fn)
+	}, `DELETE FROM rate_limit_buckets WHERE ctid = ANY(ARRAY(
+		SELECT ctid FROM rate_limit_buckets
+		WHERE expires_at < $1 LIMIT $2))`, cutoffs.RateLimitBuckets, batchSize)
+	if err != nil {
+		return sessions + jobs + buckets, fmt.Errorf("purge rate_limit_buckets: %w", err)
+	}
+	return sessions + jobs + buckets, nil
 }
 
 // purgeBatches repeats one batched DELETE, each in a fresh transaction from within, until a batch

@@ -11,9 +11,13 @@ import (
 	"testing"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
+	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	adminentity "github.com/DiogoBrazil/identra/internal/domain/entities/admin"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
+	"golang.org/x/time/rate"
+	"uuid"
 )
 
 func setupAdminHandlerTest(t *testing.T) (*Handler, *fakeAdminUseCase, *fakeRealmUseCase, *http.ServeMux) {
@@ -445,5 +449,129 @@ func TestAdminLoginAndLogoutCSRFCookieLifecycle(t *testing.T) {
 	}
 	if !clearedSess || !clearedCSRF {
 		t.Fatalf("expected both session and csrf cookies cleared on logout: sess=%v csrf=%v", clearedSess, clearedCSRF)
+	}
+}
+
+type failingAdminLimiter struct{}
+
+func (failingAdminLimiter) Allow(context.Context, outbound.RateLimitPolicy, uuid.UUID, ...outbound.RateLimitSubject) (outbound.RateLimitDecision, error) {
+	return outbound.RateLimitDecision{}, outbound.ErrRateLimitUnavailable
+}
+
+func (failingAdminLimiter) Refund(context.Context, outbound.RateLimitPolicy, uuid.UUID, ...outbound.RateLimitSubject) error {
+	return nil
+}
+
+func TestAdminHandlerRateLimitingAnd503(t *testing.T) {
+	ctx := context.Background()
+	adminUC := newFakeAdminUseCase()
+	realmUC := newFakeRealmUseCase()
+	auditUC := newFakeAuditUseCase()
+
+	cat := ratelimit.DefaultCatalog()
+	cat.Policies[outbound.PolicyAdminAPIRead] = ratelimit.PolicySpec{
+		Scope: ratelimit.ScopeLocal,
+		Rules: map[string]ratelimit.Rule{
+			outbound.DimAdmin: {Rate: rate.Limit(1.0 / 60.0), Burst: 2},
+		},
+	}
+	cat.Policies[outbound.PolicyAdminUnauth] = ratelimit.PolicySpec{
+		Scope: ratelimit.ScopeLocal,
+		Rules: map[string]ratelimit.Rule{
+			outbound.DimIPPrefix: {Rate: rate.Limit(1.0 / 60.0), Burst: 2},
+		},
+	}
+	rl, err := ratelimit.NewMemoryLimiter(ratelimit.MemoryOptions{Catalog: cat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Deps{Admin: adminUC, Realm: realmUC, Audit: auditUC, RateLimiter: rl})
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	_, _ = adminUC.BootstrapGlobalAdmin(ctx, "admin-a@example.com", "strong-admin-password-a1")
+	adminUC.AddRealmAdmin("admin-b@example.com", "strong-admin-password-b1", uuid.NewV7())
+
+	loginCookie := func(email, pass string) *http.Cookie {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/login", bytes.NewBufferString(`{"email":"`+email+`","password":"`+pass+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "198.51.100.50:40000"
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("login %s = %d", email, rec.Code)
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == sessioncookie.AdminSessionCookieName {
+				return c
+			}
+		}
+		t.Fatalf("missing session cookie for %s", email)
+		return nil
+	}
+	cookieA := loginCookie("admin-a@example.com", "strong-admin-password-a1")
+	cookieB := loginCookie("admin-b@example.com", "strong-admin-password-b1")
+
+	// 1. Admin A exhausts admin.api.read (burst=2) -> 3rd gets 429 + dynamic Retry-After.
+	for i := range 2 {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/realms", nil)
+		req.RemoteAddr = "198.51.100.50:40001"
+		req.AddCookie(cookieA)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("admin A read %d = %d, want 200", i+1, rec.Code)
+		}
+	}
+	reqBlocked := httptest.NewRequest(http.MethodGet, "/api/v1/admin/realms", nil)
+	reqBlocked.RemoteAddr = "198.51.100.50:40002"
+	reqBlocked.AddCookie(cookieA)
+	recBlocked := httptest.NewRecorder()
+	mux.ServeHTTP(recBlocked, reqBlocked)
+	if recBlocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("admin A 3rd read = %d, want 429", recBlocked.Code)
+	}
+	if recBlocked.Header().Get("Retry-After") == "" {
+		t.Fatal("admin A 429 missing Retry-After header")
+	}
+
+	// 2. Admin B on the exact SAME IP is unaffected (per admin_id isolation).
+	reqB := httptest.NewRequest(http.MethodGet, "/api/v1/admin/realms", nil)
+	reqB.RemoteAddr = "198.51.100.50:40003"
+	reqB.AddCookie(cookieB)
+	recB := httptest.NewRecorder()
+	mux.ServeHTTP(recB, reqB)
+	if recB.Code != http.StatusOK {
+		t.Fatalf("admin B on same IP = %d, want 200", recB.Code)
+	}
+
+	// 3. Unauthenticated probes trigger PolicyAdminUnauth -> 429 after burst=2.
+	for range 2 {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/realms", nil)
+		req.RemoteAddr = "203.0.113.77:50000"
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth probe = %d, want 401", rec.Code)
+		}
+	}
+	reqUnauth3 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/realms", nil)
+	reqUnauth3.RemoteAddr = "203.0.113.77:50001"
+	recUnauth3 := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth3, reqUnauth3)
+	if recUnauth3.Code != http.StatusTooManyRequests || recUnauth3.Header().Get("Retry-After") == "" {
+		t.Fatalf("unauth 3rd probe = %d Retry-After=%q, want 429 + Retry-After", recUnauth3.Code, recUnauth3.Header().Get("Retry-After"))
+	}
+
+	// 4. Infrastructure failure (ErrRateLimitUnavailable) returns 503 Service Unavailable, never 429.
+	hFail := NewHandler(Deps{Admin: adminUC, Realm: realmUC, Audit: auditUC, RateLimiter: failingAdminLimiter{}})
+	muxFail := http.NewServeMux()
+	hFail.RegisterRoutes(muxFail)
+	req503 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/realms", nil)
+	req503.AddCookie(cookieA)
+	rec503 := httptest.NewRecorder()
+	muxFail.ServeHTTP(rec503, req503)
+	if rec503.Code != http.StatusServiceUnavailable {
+		t.Fatalf("store failure = %d, want 503 Service Unavailable", rec503.Code)
 	}
 }

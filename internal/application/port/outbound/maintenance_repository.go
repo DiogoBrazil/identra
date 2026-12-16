@@ -19,6 +19,7 @@ type RetentionCutoffs struct {
 	ReplayNonces         time.Time
 	DPoPNonces           time.Time
 	IdempotentOperations time.Time
+	RateLimitBuckets     time.Time
 }
 
 // MaintenanceRepository deletes rows that no longer serve any purpose, in bounded batches.

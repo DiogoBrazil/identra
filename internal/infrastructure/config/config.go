@@ -38,9 +38,11 @@ type Config struct {
 	DatabaseURL         string
 	MigratorDatabaseURL string
 	MasterKey           []byte
-	CookieSecure        bool
-	TrustedProxies      []netip.Prefix
-	LogFormat           string
+	CookieSecure             bool
+	TrustedProxies           []netip.Prefix
+	AllowUnproxiedProduction bool
+	RateLimit                RateLimitConfig
+	LogFormat                string
 	LogLevel            string
 	SMTP                SMTPConfig
 	// TLSCertificate, when set from TLS_CERT_FILE and TLS_KEY_FILE, makes the HTTP listener serve
@@ -132,6 +134,20 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		return nil, err
 	}
 
+	var allowUnproxiedProd bool
+	if raw, ok := lookupEnv("ALLOW_UNPROXIED_PRODUCTION"); ok && strings.TrimSpace(raw) != "" {
+		parsed, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("invalid ALLOW_UNPROXIED_PRODUCTION value %q: %w", raw, err)
+		}
+		allowUnproxiedProd = parsed
+	}
+
+	rateLimitCfg, err := loadRateLimitConfig(lookupEnv)
+	if err != nil {
+		return nil, err
+	}
+
 	logFormat, _ := lookupEnv("LOG_FORMAT")
 	logFormat = strings.ToLower(strings.TrimSpace(logFormat))
 	if logFormat == "" {
@@ -203,9 +219,11 @@ func Load(lookupEnv func(string) (string, bool), readFile func(string) ([]byte, 
 		DatabaseURL:         dbURL,
 		MigratorDatabaseURL: migratorURL,
 		MasterKey:           masterKey,
-		CookieSecure:        cookieSecure,
-		TrustedProxies:      trustedProxies,
-		LogFormat:           logFormat,
+		CookieSecure:             cookieSecure,
+		TrustedProxies:           trustedProxies,
+		AllowUnproxiedProduction: allowUnproxiedProd,
+		RateLimit:                rateLimitCfg,
+		LogFormat:                logFormat,
 		LogLevel:            logLevel,
 		SMTP:                smtpCfg,
 		TLSCertificate:      tlsCert,
@@ -285,6 +303,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	switch c.RateLimit.SharedStore {
+	case "postgres", "memory":
+	default:
+		return fmt.Errorf("invalid RATE_LIMIT_SHARED_STORE %q: must be postgres or memory", c.RateLimit.SharedStore)
+	}
+
 	if c.Env == EnvProduction {
 		// The development MASTER_KEY is published in the repository (compose.yml / .env.example);
 		// reusing it in production would make every envelope-encrypted secret (realm signing keys,
@@ -303,6 +327,12 @@ func (c *Config) Validate() error {
 		}
 		if c.AdminBaseParsedURL == nil || c.AdminBaseParsedURL.Scheme != "https" {
 			return errors.New("ADMIN_BASE_URL must be an HTTPS origin in production")
+		}
+		if !c.RateLimit.Enabled {
+			return errors.New("RATE_LIMIT_ENABLED must be true in production")
+		}
+		if len(c.TrustedProxies) == 0 && !c.AllowUnproxiedProduction {
+			return errors.New("TRUSTED_PROXIES is required in production (or set ALLOW_UNPROXIED_PRODUCTION=true for direct deployments)")
 		}
 	}
 

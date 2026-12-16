@@ -14,7 +14,9 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/httpapi"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
+	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
@@ -271,7 +273,12 @@ func (h *Handler) handleMFAChallengeSubmit(w http.ResponseWriter, r *http.Reques
 	if errors.Is(err, authentity.ErrRateLimited) {
 		// The attempt budget is spent: end this challenge so the next try costs a new password sign-in.
 		h.clearMFAChallengeCookie(w, rl.Slug)
+		httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
 		h.renderError(w, r, rl, msg, http.StatusTooManyRequests, msg.RateLimited)
+		return
+	}
+	if errors.Is(err, authentity.ErrRateLimitUnavailable) {
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.FormUnavailable)
 		return
 	}
 	if err != nil {
@@ -348,6 +355,11 @@ func (h *Handler) handleMFASetupQR(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if !h.checkRawRateLimit(w, r, rl.ID, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
 	h.serveEnrollmentQR(w, r, rl, st.UserID, h.accountNameForMFA(r.Context(), rl, st.UserID))
 }
 
@@ -380,7 +392,12 @@ func (h *Handler) handleMFASetupSubmit(w http.ResponseWriter, r *http.Request) {
 	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, st.UserID, code, nil)
 	if errors.Is(err, authentity.ErrRateLimited) {
 		h.clearMFAChallengeCookie(w, rl.Slug)
+		httpapi.SetRetryAfter(w, authentity.RetryAfterFrom(err))
 		h.renderError(w, r, rl, msg, http.StatusTooManyRequests, msg.RateLimited)
+		return
+	}
+	if errors.Is(err, authentity.ErrRateLimitUnavailable) {
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.FormUnavailable)
 		return
 	}
 	if err != nil {
@@ -442,15 +459,22 @@ func (h *Handler) handleAccountMFAEnroll(w http.ResponseWriter, r *http.Request)
 		if st, stErr := h.mfaSvc.Status(r.Context(), rl.ID, user.ID); stErr == nil && st.Enabled {
 			openAction = "rotate"
 		}
-		h.renderAccountWithTabState(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil, openAction)
+		status := h.applyAccountErrorStatus(w, err)
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil, openAction, status)
 		return
 	}
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=mfa", http.StatusSeeOther)
 }
 
 func (h *Handler) handleAccountMFAQR(w http.ResponseWriter, r *http.Request) {
-	rl, _, user, ok := h.requireUserSession(w, r)
+	rl, sess, user, ok := h.requireUserSession(w, r)
 	if !ok {
+		return
+	}
+	if !h.checkRawRateLimit(w, r, rl.ID, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
 		return
 	}
 	if h.mfaSvc == nil {
@@ -496,7 +520,12 @@ func (h *Handler) handleAccountMFAConfirm(w http.ResponseWriter, r *http.Request
 	// The session confirming the code stays; every other one is ended with its grants.
 	codes, err := h.mfaSvc.ConfirmTOTP(r.Context(), rl, user.ID, strings.TrimSpace(r.PostFormValue("code")), &sess.ID)
 	if errors.Is(err, authentity.ErrRateLimited) {
-		h.renderAccountWithTab(w, r, rl, sess, user, "mfa", msg.RateLimited, "", nil)
+		status := h.applyAccountErrorStatus(w, err)
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "mfa", msg.RateLimited, "", nil, "", status)
+		return
+	}
+	if errors.Is(err, authentity.ErrRateLimitUnavailable) {
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "mfa", msg.FormUnavailable, "", nil, "", http.StatusServiceUnavailable)
 		return
 	}
 	if err != nil {
@@ -525,7 +554,8 @@ func (h *Handler) handleAccountMFADisable(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.authSvc.DisableAccountTOTP(r.Context(), rl, user.ID, r.PostFormValue("current_password"), r.PostFormValue("code")); err != nil {
-		h.renderAccountWithTabState(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil, "disable")
+		status := h.applyAccountErrorStatus(w, err)
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "mfa", accountMFAError(msg, err), "", nil, "disable", status)
 		return
 	}
 	h.renderAccountWithTab(w, r, rl, sess, user, "mfa", "", msg.MFADisabledSuccess, nil)

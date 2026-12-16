@@ -51,8 +51,9 @@ type Deps struct {
 	Realms       inbound.RealmUseCase
 	Verification inbound.VerificationUseCase
 	Audit        inbound.AuditUseCase
-	// Limiter, when set, caps requests per client IP and per (realm, client IP).
-	Limiter        outbound.AuthRateLimiter
+	// Limiter, when set, enforces read/write Token Bucket policies per IP prefix (pre-auth)
+	// and per authenticated service-account client_id (post-auth).
+	Limiter        outbound.RateLimiter
 	TrustedProxies []netip.Prefix
 	Logger         *slog.Logger
 }
@@ -85,6 +86,13 @@ func NewHandler(deps Deps) *Handler {
 	return h
 }
 
+func managementPolicy(method string) outbound.RateLimitPolicy {
+	if method == http.MethodGet || method == http.MethodHead {
+		return outbound.PolicyManagementRead
+	}
+	return outbound.PolicyManagementWrite
+}
+
 // ServeHTTP expects the path below /realms/{slug} (for example /api/v1/users) and the realm in
 // the request context.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -94,10 +102,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 		return
 	}
-	if h.deps.Limiter != nil && !h.deps.Limiter.AllowAttempt(rc.ID, clientip.From(r, h.deps.TrustedProxies), "") {
-		w.Header().Set("Retry-After", "60")
-		httpapi.WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", "Too many requests; retry later")
-		return
+	if h.deps.Limiter != nil {
+		dec, err := h.deps.Limiter.Allow(r.Context(), managementPolicy(r.Method), rc.ID,
+			outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: clientip.From(r, h.deps.TrustedProxies)},
+		)
+		if err != nil {
+			httpapi.WriteRateLimitUnavailable(w, r)
+			return
+		}
+		if !dec.Allowed {
+			httpapi.WriteRateLimited(w, r, dec.RetryAfter, "Too many requests; retry later")
+			return
+		}
 	}
 	h.mux.ServeHTTP(w, r)
 }
@@ -167,6 +183,19 @@ func (h *Handler) requirePermission(permission string, next principalHandler) ht
 		if err != nil || !client.IsServiceAccount() {
 			writeUnauthorized(w, r, "invalid_token", "The client is no longer authorized")
 			return
+		}
+		if h.deps.Limiter != nil {
+			dec, rlErr := h.deps.Limiter.Allow(r.Context(), managementPolicy(r.Method), rc.ID,
+				outbound.RateLimitSubject{Dimension: outbound.DimClient, Key: client.ClientID},
+			)
+			if rlErr != nil {
+				httpapi.WriteRateLimitUnavailable(w, r)
+				return
+			}
+			if !dec.Allowed {
+				httpapi.WriteRateLimited(w, r, dec.RetryAfter, "Too many requests for client; retry later")
+				return
+			}
 		}
 		p := Principal{RealmID: rc.ID, ClientRefID: client.ID, ClientID: client.ClientID}
 		if !slices.Contains(tok.Scopes, permission) || !client.Settings.HasPermission(permission) {

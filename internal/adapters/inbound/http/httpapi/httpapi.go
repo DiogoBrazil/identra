@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
@@ -58,6 +60,34 @@ func WriteProblemDocument(w http.ResponseWriter, status int, doc any) {
 // WriteProblem writes an RFC 9457 problem response.
 func WriteProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
 	WriteProblemDocument(w, status, NewProblem(r, status, code, detail))
+}
+
+// RetryAfterSeconds converts a wait duration into a positive integer Retry-After value (RFC 9110 §10.2.3).
+func RetryAfterSeconds(d time.Duration) int {
+	if d <= 0 {
+		return 1
+	}
+	secs := int(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		return 1
+	}
+	return secs
+}
+
+// SetRetryAfter sets the HTTP Retry-After header in integer seconds.
+func SetRetryAfter(w http.ResponseWriter, d time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(RetryAfterSeconds(d)))
+}
+
+// WriteRateLimited writes an HTTP 429 problem response with a dynamic Retry-After header.
+func WriteRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration, detail string) {
+	SetRetryAfter(w, retryAfter)
+	WriteProblem(w, r, http.StatusTooManyRequests, "rate_limited", detail)
+}
+
+// WriteRateLimitUnavailable writes an HTTP 503 problem response when a fail-closed rate-limit store is unavailable.
+func WriteRateLimitUnavailable(w http.ResponseWriter, r *http.Request) {
+	WriteProblem(w, r, http.StatusServiceUnavailable, "temporarily_unavailable", "Service temporarily unavailable; retry later")
 }
 
 // DecodeStrictJSON decodes a single JSON object into dst, rejecting unknown fields and trailing data.
