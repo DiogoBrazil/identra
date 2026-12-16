@@ -82,8 +82,8 @@ When rotating the instance `MASTER_KEY` (32+ bytes encoded in base64 or hex):
      --old-key-file /run/secrets/current_master_key \
      --new-key-file /run/secrets/new_master_key
    ```
-3. Wait for success. An advisory lock serializes rotations. One transaction covers all realms, active and pending TOTP secrets for users and administrators, signing keys, encrypted outbox recipients and payloads, and rebuilt sensitive unique and login indexes. The lock does not stop other writers.
-4. After commit, switch `MASTER_KEY_FILE` on every replica before restarting `identra serve`. Expect in-flight MFA challenges and opaque token references derived from the previous key to require reauthentication. Public signing keys and existing user profile versions are unchanged.
+3. Wait for success. An advisory lock serializes rotations. One transaction covers all realms, active and pending TOTP secrets for users and administrators, signing keys, encrypted outbox recipients and payloads, rebuilt sensitive unique and login indexes, and clearing `rate_limit_buckets` (whose HMAC-SHA256 keys are derived from `MASTER_KEY` without storing plaintext identifiers). The lock does not stop other writers.
+4. After commit, switch `MASTER_KEY_FILE` on every replica before restarting `identra serve`. Expect in-flight MFA challenges, opaque token references, and short-lived `rate_limit_buckets` counters derived from the previous key to reset. Public signing keys and existing user profile versions are unchanged.
 5. Verify readiness, compare JWKS, test a sensitive identifier login and MFA, and check queued mail delivery before reopening traffic. If the transaction rolled back, keep the old key and correct the cause before retrying. If the commit outcome is uncertain, keep services stopped and restore the snapshot with its matching key before retrying. Never switch just the key after a committed rotation.
 
 For regression tests use a separate disposable PostgreSQL database with `IDENTRA_ROTATION_DATABASE_URL` and `IDENTRA_ROTATION_MIGRATOR_DATABASE_URL`. The integration test changes every realm in that database.
@@ -116,8 +116,9 @@ Every realm with an e-mail attribute (realm settings → *E-mail e recuperação
 
 - `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. Without `id_token_hint`, a `GET` redirects to `/realms/{slug}/logout/confirm` and the session ends only when that page's same-origin form, with its anti-forgery token, is posted; RPs should always send `id_token_hint`. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
 - Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same, and so does activating or changing a TOTP factor (on the account page the session that confirmed the code stays). Changing or disabling the factor on the account page asks for the password and a current code (or a recovery code).
-- The realm management API (`/realms/{slug}/api/v1`) allows 1200 requests per minute per client IP and 600 per realm and IP (`429`).
-- `/token` and `/introspect` allow 600 requests per minute per client IP and 300 per minute per realm and IP (`429 temporarily_unavailable`, `Retry-After: 60`). Keep `TRUSTED_PROXIES` accurate, or every client behind the proxy shares one budget.
+- Rate limiting uses a hybrid Token Bucket (`golang.org/x/time/rate` in 64-shard memory for high-throughput routes + PostgreSQL `LOGGED` GCRA table `rate_limit_buckets` for shared critical authentication, MFA, registration, password reset and verification limits, fail-closed `503` on store outage) with HMAC-SHA256 keyed bucket digests (derived from `MASTER_KEY`), IPv6 `/64` prefix aggregation, dynamic `Retry-After` headers on all `429` responses, and `RATE_LIMIT_*` environment overrides.
+- The realm management API (`/realms/{slug}/api/v1`) enforces separate read (`GET`) and write (`POST`/`PATCH`/`DELETE`) policies with generous per-IP pre-auth caps and individualized per-`client_id` post-auth budgets (`429 rate_limited`, dynamic `Retry-After`).
+- `/authorize`, `/token`, `/introspect`, `/revoke` and `/userinfo` each have independent Token Bucket policies combining pre-auth `(realm, ip_prefix)` caps with post-auth `(realm, client_id)` or `(realm, sub)` isolation (`429 temporarily_unavailable`, dynamic `Retry-After`). Keep `TRUSTED_PROXIES` accurate (required in `ENV=production`), or every client behind the proxy shares one IP budget.
 - A refresh grant drops scopes removed from the client's `allowed_scopes`; the narrowed scopes apply from the next refresh.
 - JWT access tokens validated locally by resource servers remain valid until they expire (60–900 s, per client). Use introspection or `access_token_format: "opaque"` for immediate revocation.
 
@@ -271,7 +272,7 @@ Only Caddy publishes a port. The relevant Caddyfile settings:
 | Automatic `Host` rewrite (Caddy ≥ 2.11 with HTTPS upstreams) and the `X-Forwarded-*` Caddy sets itself | Identra reads the public authority from `X-Forwarded-Host`. Caddy ignores client-supplied forwarding headers unless `trusted_proxies` is set; leave it unset at the edge. |
 | ``lb_retry_match expression `false` `` | No retry after the round trip, even for `GET`. |
 | `lb_try_duration 10s`, `dial_timeout 2s`, `fail_duration 30s` | Connection failures move to another instance quickly. |
-| `health_uri /healthz` | Active health checks. |
+| `health_uri /healthz` | Active upstream health checks (direct to backends; `/healthz`, `/readyz`, and `/metrics` return `404` externally via `@internal_probes`). |
 
 `make topology-test` runs `tests/topology` through Caddy with only the exported Caddy root trusted. It covers:
 
