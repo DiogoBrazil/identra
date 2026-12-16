@@ -9,11 +9,25 @@
 	admin off
 	servers {
 		protocols h1 h2
+		max_header_size 16KiB
+		timeouts {
+			read_header 5s
+			read_body 30s
+			write 30s
+			idle 60s
+		}
+		# Leave trusted_proxies unset when Caddy is directly on the edge (default: discards
+		# client X-Forwarded-*). If another LB/CDN sits in front of Caddy in production, set
+		# BOTH trusted_proxies (exact CIDRs) AND trusted_proxies_strict (right-to-left parsing).
 	}
 }
 
 (identra) {
 	tls internal
+	# Never expose internal liveness/readiness probes or /metrics publicly through the reverse proxy.
+	# Caddy's own upstream health_uri (/healthz) connects directly to backends and bypasses this matcher.
+	@internal_probes path /healthz /readyz /metrics
+	respond @internal_probes 404
 	# Since v2.11 Caddy sets Host to the upstream (identra-1:8443) for HTTPS upstreams and always
 	# sends X-Forwarded-Host/-Proto/-For with the client's values, ignoring any the client sent.
 	# Identra trusts those headers only from this proxy (TRUSTED_PROXIES). Signed headers (DPoP,
