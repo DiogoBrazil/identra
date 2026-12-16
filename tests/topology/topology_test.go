@@ -24,8 +24,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -162,6 +165,7 @@ type serviceAccount struct {
 }
 
 type fixture struct {
+	realmID       string
 	realmSlug     string
 	issuer        string
 	reader        serviceAccount
@@ -197,7 +201,7 @@ func provision(t *testing.T, c *http.Client, adminEmail, adminPassword, out stri
 	}}, &draft, http.StatusCreated)
 	a.call(http.MethodPost, fmt.Sprintf("%s/user-schema/drafts/%d/publish", base, draft.Version), nil, nil, http.StatusOK)
 
-	f := fixture{realmSlug: realm.Slug, issuer: ssoOrigin + "/realms/" + realm.Slug}
+	f := fixture{realmID: realm.ID, realmSlug: realm.Slug, issuer: ssoOrigin + "/realms/" + realm.Slug}
 	f.loginEmail = "maria-" + suffix + "@topology.test"
 	f.loginPassword = "Topology-" + hex.EncodeToString([]byte(suffix)) + "-Pass!"
 	var user struct {
@@ -413,12 +417,22 @@ func TestTopologyThroughCaddy(t *testing.T) {
 
 	t.Run("tls_is_verified", func(t *testing.T) {
 		untrusting := newClient(t, x509.NewCertPool())
-		if _, err := untrusting.Get(ssoOrigin + "/healthz"); err == nil || !strings.Contains(err.Error(), "certificate") {
+		if _, err := untrusting.Get(adminOrigin + "/admin/"); err == nil || !strings.Contains(err.Error(), "certificate") {
 			t.Fatalf("a client without the Caddy root reached Identra: %v", err)
 		}
-		req, _ := http.NewRequest(http.MethodGet, ssoOrigin+"/healthz", nil)
+		req, _ := http.NewRequest(http.MethodGet, adminOrigin+"/admin/", nil)
 		if resp := send(t, c, req); resp.status != http.StatusOK || resp.proto != "HTTP/2.0" {
-			t.Fatalf("healthz through Caddy: %d %s", resp.status, resp.proto)
+			t.Fatalf("admin UI through Caddy: %d %s", resp.status, resp.proto)
+		}
+		// Internal probes (/healthz, /readyz, /metrics) must NEVER be exposed externally through Caddy,
+		// while Caddy's own internal upstream health_uri (/healthz) continues verifying both backends.
+		for _, origin := range []string{ssoOrigin, adminOrigin} {
+			for _, probe := range []string{"/healthz", "/readyz", "/metrics"} {
+				probeReq, _ := http.NewRequest(http.MethodGet, origin+probe, nil)
+				if resp := send(t, c, probeReq); resp.status != http.StatusNotFound {
+					t.Errorf("external %s%s returned %d, want 404", origin, probe, resp.status)
+				}
+			}
 		}
 	})
 
@@ -566,6 +580,244 @@ func TestTopologyThroughCaddy(t *testing.T) {
 			if code != http.StatusOK {
 				t.Errorf("concurrent request %d: %d", i, code)
 			}
+		}
+	})
+
+	t.Run("rate_limiting_through_caddy_and_two_instances", func(t *testing.T) {
+		// Provision a second user in realm 1 and a second isolated realm to test NAT/CGNAT,
+		// cross-instance global PostgreSQL limits, realm isolation, client isolation, concurrency,
+		// and Token Bucket gradual refill end-to-end through Caddy + 2 Identra replicas.
+		a := &admin{t: t, c: newClient(t, roots)}
+		var login struct {
+			CSRF string `json:"csrf_token"`
+		}
+		a.call(http.MethodPost, "/api/v1/admin/auth/login", map[string]string{"email": adminEmail, "password": adminPassword}, &login, http.StatusOK)
+		a.csrf = login.CSRF
+
+		// Create Realm 2 with email login identifier.
+		suffix2 := uuid.NewV4().String()[:8]
+		var realm2 struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		}
+		a.call(http.MethodPost, "/api/v1/admin/realms", map[string]any{"slug": "topology-iso-" + suffix2, "display_name": "Isolation " + suffix2}, &realm2, http.StatusCreated)
+		base2 := "/api/v1/admin/realms/" + realm2.ID
+		var draft2 struct {
+			Version int `json:"version_number"`
+		}
+		a.call(http.MethodPost, base2+"/user-schema/drafts", map[string]any{"attributes": []map[string]any{
+			{"name": "email", "label": "E-mail", "type": "email", "required": true, "unique": true, "login_identifier": true, "visible_to_user": true},
+		}}, &draft2, http.StatusCreated)
+		a.call(http.MethodPost, fmt.Sprintf("%s/user-schema/drafts/%d/publish", base2, draft2.Version), nil, nil, http.StatusOK)
+
+		// Create a second legitimate user (Joao) in Realm 1 sharing the exact same NAT IP.
+		joaoEmail := "joao-" + suffix2 + "@topology.test"
+		joaoPass := "Topology-Joao-" + suffix2 + "-Pass!"
+		a.call(http.MethodPost, "/api/v1/admin/realms/"+f.realmID+"/users", map[string]any{
+			"attributes": map[string]any{"email": joaoEmail, "full_name": "Joao NAT"}, "password": joaoPass, "email_verified": true,
+		}, nil, http.StatusCreated)
+
+		csrfRe := regexp.MustCompile(`name="_csrf"\s+value="([^"]+)"`)
+		submitLogin := func(cli *http.Client, realmSlug, identifier, password string) response {
+			t.Helper()
+			loginURL := ssoOrigin + "/realms/" + realmSlug + "/login"
+			getReq, _ := http.NewRequest(http.MethodGet, loginURL, nil)
+			getResp := send(t, cli, getReq)
+			if getResp.status != http.StatusOK {
+				t.Fatalf("GET %s: %d", loginURL, getResp.status)
+			}
+			m := csrfRe.FindSubmatch(getResp.body)
+			if len(m) != 2 {
+				t.Fatalf("missing _csrf hidden field on %s", loginURL)
+			}
+			form := url.Values{"_csrf": {string(m[1])}, "identifier": {identifier}, "password": {password}}
+			postReq, _ := http.NewRequest(http.MethodPost, loginURL, strings.NewReader(form.Encode()))
+			postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			return send(t, cli, postReq)
+		}
+
+		// A. Shared global PostgreSQL 19 limit across 2 Identra replicas (round_robin):
+		// User A fails 5x -> 6th MUST be 429 with dynamic Retry-After >= 1 (NOT 10x!).
+		attackerClient := newClient(t, roots)
+		blockedEmail := "bruteforce-" + suffix2 + "@topology.test"
+		for i := range 5 {
+			resp := submitLogin(attackerClient, f.realmSlug, blockedEmail, "wrong-password-123456")
+			if resp.status == http.StatusTooManyRequests {
+				t.Fatalf("global login fail blocked prematurely at attempt %d", i+1)
+			}
+			if resp.status >= 500 {
+				t.Fatalf("unexpected 5xx at attempt %d: %d", i+1, resp.status)
+			}
+		}
+		resp6 := submitLogin(attackerClient, f.realmSlug, blockedEmail, "wrong-password-123456")
+		if resp6.status != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 on 6th failure across 2 instances, got %d", resp6.status)
+		}
+		if ra, err := strconv.Atoi(resp6.header.Get("Retry-After")); err != nil || ra < 1 {
+			t.Fatalf("expected dynamic Retry-After >= 1 on 429, got %q", resp6.header.Get("Retry-After"))
+		}
+
+		// B. NAT/CGNAT user individualization: legitimate User B (Joao) on the EXACT same NAT IP
+		// succeeds immediately even while blockedEmail is rate-limited!
+		legitClient := newClient(t, roots)
+		joaoResp := submitLogin(legitClient, f.realmSlug, joaoEmail, joaoPass)
+		if joaoResp.status != http.StatusFound && joaoResp.status != http.StatusSeeOther && joaoResp.status != http.StatusOK {
+			t.Fatalf("legitimate user on shared NAT IP unexpectedly blocked: %d", joaoResp.status)
+		}
+		if joaoResp.status == http.StatusTooManyRequests {
+			t.Fatal("NAT false block: legitimate user got 429 after another user failed on same IP")
+		}
+
+		// C. Realm isolation: the exact same identifier `blockedEmail` blocked in Realm 1 has a fresh
+		// 5-attempt budget in Realm 2 from the same NAT IP!
+		realm2Client := newClient(t, roots)
+		for i := range 5 {
+			r2 := submitLogin(realm2Client, realm2.Slug, blockedEmail, "wrong-password-123456")
+			if r2.status == http.StatusTooManyRequests {
+				t.Fatalf("realm isolation violated: Realm 2 blocked at attempt %d due to Realm 1 state", i+1)
+			}
+		}
+		if r2Blocked := submitLogin(realm2Client, realm2.Slug, blockedEmail, "wrong-password-123456"); r2Blocked.status != http.StatusTooManyRequests {
+			t.Fatalf("expected Realm 2 to independently block on 6th attempt, got %d", r2Blocked.status)
+		}
+
+		// D. Concurrent brute-force across 2 Identra replicas: 10 concurrent failures on a fresh
+		// identifier -> exactly 5 reach verification, 5 return 429 with Retry-After >= 1, 0 5xx.
+		concEmail := "concurrent-" + suffix2 + "@topology.test"
+		var concOK, conc429, conc5xx atomic.Int64
+		var concWG sync.WaitGroup
+		concStart := make(chan struct{})
+		for range 10 {
+			concClient := newClient(t, roots)
+			// Fetch CSRF token before barrier so all 10 POSTs hit Caddy simultaneously.
+			loginURL := ssoOrigin + "/realms/" + f.realmSlug + "/login"
+			getReq, _ := http.NewRequest(http.MethodGet, loginURL, nil)
+			getResp := send(t, concClient, getReq)
+			m := csrfRe.FindSubmatch(getResp.body)
+			if len(m) != 2 {
+				t.Fatal("missing _csrf for concurrent test")
+			}
+			csrfVal := string(m[1])
+			concWG.Go(func() {
+				<-concStart
+				form := url.Values{"_csrf": {csrfVal}, "identifier": {concEmail}, "password": {"wrong-pass-123456"}}
+				postReq, _ := http.NewRequest(http.MethodPost, loginURL, strings.NewReader(form.Encode()))
+				postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				resp, err := concClient.Do(postReq)
+				if err != nil {
+					conc5xx.Add(1)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				switch {
+				case resp.StatusCode == http.StatusTooManyRequests:
+					conc429.Add(1)
+				case resp.StatusCode >= 500:
+					conc5xx.Add(1)
+				default:
+					concOK.Add(1)
+				}
+			})
+		}
+		close(concStart)
+		concWG.Wait()
+		if conc5xx.Load() != 0 || concOK.Load() != 5 || conc429.Load() != 5 {
+			t.Fatalf("concurrent cross-instance login limit: want 5 verified / 5 429 / 0 5xx, got %d / %d / %d",
+				concOK.Load(), conc429.Load(), conc5xx.Load())
+		}
+
+		// E. Client isolation on shared NAT IP & gradual Token Bucket refill on POST /token:
+		// PolicyOIDCToken has DimClient burst=100, rate=20/s (200 burst across 2 instances) and
+		// DimIPPrefix burst=300, rate=50/s (600 burst across 2 instances).
+		// Burst `writer` past its client budget (260 parallel requests) while staying well under IP cap,
+		// confirm `writer` hits 429 + Retry-After >= 1, confirm `reader` on same IP immediately gets 200 OK,
+		// then wait 1s and confirm `writer` recovers tokens gradually via Token Bucket refill.
+		tokenURL := f.issuer + "/token"
+		issueClientToken := func(cli *http.Client, sa serviceAccount, dpopKey *ecdsa.PrivateKey, nonce string) (int, string, string) {
+			assertion, err := fakes.SignClientAssertion(sa.auth.priv, sa.auth.kid, sa.clientID, f.issuer, uuid.NewV7().String(), time.Now())
+			if err != nil {
+				return 500, "", ""
+			}
+			proof, err := fakes.SignDPoPProof(dpopKey, http.MethodPost, tokenURL, nonce, "", uuid.NewV7().String(), time.Now())
+			if err != nil {
+				return 500, "", ""
+			}
+			req, _ := http.NewRequest(http.MethodPost, tokenURL, strings.NewReader(url.Values{
+				"grant_type": {"client_credentials"}, "client_assertion_type": {httpsec.ClientAssertionTypeJWTBearer}, "client_assertion": {assertion},
+			}.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("DPoP", proof)
+			resp, err := cli.Do(req)
+			if err != nil {
+				return 500, "", ""
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			return resp.StatusCode, resp.Header.Get("Retry-After"), resp.Header.Get("DPoP-Nonce")
+		}
+		writerDPoP, err := fakes.GenerateTestP256Key()
+		if err != nil {
+			t.Fatal(err)
+		}
+		readerDPoP, err := fakes.GenerateTestP256Key()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Prime a valid DPoP nonce for writer and reader.
+		_, _, writerNonce := issueClientToken(c, f.writer, writerDPoP, "")
+		_, _, readerNonce := issueClientToken(c, f.reader, readerDPoP, "")
+
+		var writer429, writer200, writer5xx atomic.Int64
+		var sawRetryAfter atomic.Bool
+		var tokWG sync.WaitGroup
+		const burstN = 280
+		sem := make(chan struct{}, 24)
+		for range burstN {
+			sem <- struct{}{}
+			tokWG.Go(func() {
+				defer func() { <-sem }()
+				st, ra, _ := issueClientToken(c, f.writer, writerDPoP, writerNonce)
+				switch st {
+				case http.StatusTooManyRequests:
+					writer429.Add(1)
+					if n, err := strconv.Atoi(ra); err == nil && n >= 1 {
+						sawRetryAfter.Store(true)
+					}
+				case http.StatusOK:
+					writer200.Add(1)
+				default:
+					if st >= 500 {
+						writer5xx.Add(1)
+					}
+				}
+			})
+		}
+		tokWG.Wait()
+		if writer5xx.Load() != 0 {
+			t.Fatalf("writer /token burst triggered %d 5xx responses", writer5xx.Load())
+		}
+		if writer429.Load() == 0 || !sawRetryAfter.Load() {
+			t.Fatalf("expected writer to hit 429 with Retry-After >= 1 on DimClient, got 200=%d 429=%d", writer200.Load(), writer429.Load())
+		}
+
+		// Immediately while writer is throttled, reader (distinct client_id on SAME IP) MUST succeed!
+		readerStatus, _, readerNonce2 := issueClientToken(c, f.reader, readerDPoP, readerNonce)
+		if readerStatus == http.StatusBadRequest && readerNonce2 != "" {
+			readerStatus, _, _ = issueClientToken(c, f.reader, readerDPoP, readerNonce2)
+		}
+		if readerStatus != http.StatusOK {
+			t.Fatalf("client isolation violated on shared NAT IP: reader got %d while writer was throttled", readerStatus)
+		}
+
+		// Token Bucket gradual refill: after 1s (rate=20/s per instance), writer MUST recover immediately!
+		time.Sleep(1 * time.Second)
+		recoveredStatus, _, writerNonce2 := issueClientToken(c, f.writer, writerDPoP, writerNonce)
+		if recoveredStatus == http.StatusBadRequest && writerNonce2 != "" {
+			recoveredStatus, _, _ = issueClientToken(c, f.writer, writerDPoP, writerNonce2)
+		}
+		if recoveredStatus != http.StatusOK {
+			t.Fatalf("Token Bucket did not refill gradually after 1s: writer got %d", recoveredStatus)
 		}
 	})
 
