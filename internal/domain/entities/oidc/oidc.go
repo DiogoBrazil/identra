@@ -45,6 +45,10 @@ type PendingAuthRequest struct {
 	Consented      bool
 	CodeIssued     bool
 	CreatedAt      time.Time
+	// LoginBindingHash is the SHA-256 of the login-binding cookie nonce set at /authorize. The
+	// browser completing the flow must present a cookie whose hash matches this value. Empty for
+	// requests created before the binding was introduced.
+	LoginBindingHash []byte
 }
 
 // ClaimSubject carries everything claim construction needs to know about a user.

@@ -211,6 +211,7 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 	}
 	expiresAt := time.Now().UTC().Add(10 * time.Minute)
 	dpopJKT, _ := oidcentity.DPoPJKTFromContext(ctx)
+	loginBinding, _ := oidcentity.LoginBindingFromContext(ctx)
 	// Standard OpenID scopes reach here unchecked (op.ValidateAuthReqScopes keeps them), so the
 	// client's allowed scopes are enforced before the request is stored.
 	scopes := c.FilterRequestedScopes(req.Scopes)
@@ -220,12 +221,12 @@ func (r *OIDCRepository) CreateAuthRequest(ctx context.Context, realmID uuid.UUI
 			INSERT INTO auth_requests (
 				id, realm_id, client_ref_id, client_id, redirect_uri, state, nonce,
 				code_challenge, code_challenge_method, scopes, response_type, response_mode,
-				prompt, max_age, expires_at, dpop_jkt
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16, ''))
+				prompt, max_age, expires_at, dpop_jkt, login_binding_hash
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16, ''),$17)
 		`, reqID, realmID, c.ID, c.ClientID, req.RedirectURI, req.State, req.Nonce,
 			req.CodeChallenge, string(req.CodeChallengeMethod), scopes,
 			string(req.ResponseType), string(req.ResponseMode), nonNilSlice(req.Prompt),
-			maxAge, expiresAt, dpopJKT)
+			maxAge, expiresAt, dpopJKT, loginBinding)
 		return err
 	})
 	if err != nil {
@@ -1107,7 +1108,8 @@ func (r *OIDCRepository) GetPendingAuthRequest(ctx context.Context, realmID uuid
 		return tx.QueryRow(ctx, `
 			SELECT ar.id, ar.client_ref_id, ar.client_id, c.name, ar.redirect_uri, ar.state,
 			       ar.scopes, ar.prompt, ar.max_age, c.settings, ar.user_id, ar.user_session_id,
-			       ar.authenticated, ar.consented, ar.created_at, EXISTS(SELECT 1 FROM authorization_codes ac WHERE ac.realm_id=ar.realm_id AND ac.auth_request_id=ar.id)
+			       ar.authenticated, ar.consented, ar.created_at, EXISTS(SELECT 1 FROM authorization_codes ac WHERE ac.realm_id=ar.realm_id AND ac.auth_request_id=ar.id),
+			       ar.login_binding_hash
 			FROM auth_requests ar
 			JOIN clients c ON c.realm_id = ar.realm_id AND c.id = ar.client_ref_id
 			WHERE ar.realm_id = $1 AND ar.id = $2 AND ar.expires_at > NOW() AND c.status = 'active'
@@ -1115,6 +1117,7 @@ func (r *OIDCRepository) GetPendingAuthRequest(ctx context.Context, realmID uuid
 			&reqUUID, &out.ClientRefID, &out.ClientID, &out.ClientName, &out.RedirectURI, &out.State,
 			&out.Scopes, &out.Prompt, &out.MaxAge, &rawSettings, &userID, &sessID,
 			&out.Authenticated, &out.Consented, &out.CreatedAt, &out.CodeIssued,
+			&out.LoginBindingHash,
 		)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

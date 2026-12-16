@@ -1,6 +1,9 @@
 package authhttp
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -14,6 +17,27 @@ import (
 	realm "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	authweb "github.com/DiogoBrazil/identra/web/auth"
 )
+
+// verifyLoginBinding enforces that the browser completing an authorization request is the one that
+// started /authorize (V-1: authorization-code injection / login CSRF). The /authorize handler sets
+// an opaque login-binding cookie and persists only its SHA-256 on the request; here we recompute the
+// hash from the cookie and compare in constant time. A request created before the binding existed
+// (empty hash) is allowed through for backward compatibility; all current requests carry one.
+func verifyLoginBinding(r *http.Request, req oidc.PendingAuthRequest) bool {
+	if len(req.LoginBindingHash) == 0 {
+		return true
+	}
+	c, err := r.Cookie(sessioncookie.LoginBindingCookieName)
+	if err != nil || c.Value == "" {
+		return false
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(c.Value)
+	if err != nil || len(nonce) == 0 {
+		return false
+	}
+	sum := sha256.Sum256(nonce)
+	return subtle.ConstantTimeCompare(sum[:], req.LoginBindingHash) == 1
+}
 
 func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	rl, ok := h.resolveActiveRealm(w, r)
@@ -35,6 +59,10 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	req, err := h.flowStore.GetPendingAuthRequest(r.Context(), rl.ID, authReqID)
 	if err != nil {
 		h.authorizationError(w, r, rl, msg, err)
+		return
+	}
+	if !verifyLoginBinding(r, req) {
+		h.authorizationError(w, r, rl, msg, oidc.ErrInvalidAuthorization)
 		return
 	}
 
@@ -106,6 +134,10 @@ func (h *Handler) handleConsentPage(w http.ResponseWriter, r *http.Request) {
 		h.authorizationError(w, r, rl, msg, err)
 		return
 	}
+	if !verifyLoginBinding(r, req) {
+		h.authorizationError(w, r, rl, msg, oidc.ErrInvalidAuthorization)
+		return
+	}
 
 	if req.Authenticated || req.Consented {
 		h.resumeAuthorization(w, r, rl, msg, req, sess)
@@ -152,6 +184,10 @@ func (h *Handler) handleConsentSubmit(w http.ResponseWriter, r *http.Request) {
 		h.authorizationError(w, r, rl, msg, err)
 		return
 	}
+	if !verifyLoginBinding(r, req) {
+		h.authorizationError(w, r, rl, msg, oidc.ErrInvalidAuthorization)
+		return
+	}
 
 	if r.FormValue("decision") != "allow" {
 		if req.Authenticated || req.Consented {
@@ -193,6 +229,10 @@ func (h *Handler) authorizationError(w http.ResponseWriter, r *http.Request, rl 
 }
 
 func (h *Handler) finishAuthorization(w http.ResponseWriter, r *http.Request, rl realm.Realm, msg authweb.Messages, req oidc.PendingAuthRequest, sess authentity.Session, save bool) {
+	if !verifyLoginBinding(r, req) {
+		h.authorizationError(w, r, rl, msg, oidc.ErrInvalidAuthorization)
+		return
+	}
 	if req.Authenticated || req.Consented {
 		h.resumeAuthorization(w, r, rl, msg, req, sess)
 		return

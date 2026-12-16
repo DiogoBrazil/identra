@@ -89,3 +89,17 @@ func DPoPJKTFromContext(ctx context.Context) (string, bool) {
 	jkt, ok := ctx.Value(dpopJKTKey{}).(string)
 	return jkt, ok && jkt != ""
 }
+
+type loginBindingKey struct{}
+
+// WithLoginBinding carries the SHA-256 hash of the login-binding cookie nonce across OIDC storage
+// hooks, so CreateAuthRequest can persist it with the pending authorization request.
+func WithLoginBinding(ctx context.Context, hash []byte) context.Context {
+	return context.WithValue(ctx, loginBindingKey{}, hash)
+}
+
+// LoginBindingFromContext retrieves the login-binding hash from ctx, if present and non-empty.
+func LoginBindingFromContext(ctx context.Context) ([]byte, bool) {
+	h, ok := ctx.Value(loginBindingKey{}).([]byte)
+	return h, ok && len(h) > 0
+}

@@ -3,19 +3,23 @@
 package oidc
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"golang.org/x/text/language"
 
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/clientip"
+	"github.com/DiogoBrazil/identra/internal/adapters/inbound/http/sessioncookie"
 	"github.com/DiogoBrazil/identra/internal/adapters/inbound/httpsec"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
@@ -207,6 +211,25 @@ func NewMultiRealmHandler(cfg ProviderConfig) (*MultiRealmHandler, error) {
 				}
 				if dpopJKT != "" {
 					req = req.WithContext(oidcentity.WithDPoPJKT(req.Context(), dpopJKT))
+				}
+				// Bind the pending authorization request to this browser: set a per-request
+				// opaque cookie and persist only its SHA-256. The browser that later completes
+				// login/consent must present the same cookie, defeating code injection / login CSRF.
+				if rc, ok := oidcentity.RealmFromContext(req.Context()); ok && rc.Slug != "" {
+					nonce := make([]byte, 32)
+					if _, err := rand.Read(nonce); err == nil {
+						sum := sha256.Sum256(nonce)
+						req = req.WithContext(oidcentity.WithLoginBinding(req.Context(), sum[:]))
+						http.SetCookie(w, &http.Cookie{
+							Name:     sessioncookie.LoginBindingCookieName,
+							Value:    base64.RawURLEncoding.EncodeToString(nonce),
+							Path:     "/realms/" + rc.Slug,
+							HttpOnly: true,
+							Secure:   cfg.CookieSecure,
+							SameSite: http.SameSiteLaxMode,
+							MaxAge:   int((10 * time.Minute).Seconds()),
+						})
+					}
 				}
 				next.ServeHTTP(w, req)
 				return
