@@ -1,5 +1,5 @@
 {{define "content"}}
-<div class="portal-grid">
+<div class="portal-frame portal-grid">
   <aside class="portal-sidebar" aria-label="{{.Msg.AccountTitle}}">
     <div class="portal-identity-card">
       <div class="portal-identity-main">
@@ -12,12 +12,12 @@
         </div>
       </div>
       <div class="portal-identity-status">
-        <span class="status-pill status-pill-ok">
+        <span class="status-pill status-pill-sidebar status-pill-ok">
           <span class="status-dot" aria-hidden="true"></span>
           <span>{{.Msg.AccountActiveBadge}}</span>
         </span>
         {{if .EmailVerified}}
-        <span class="status-pill status-pill-verified">
+        <span class="status-pill status-pill-sidebar status-pill-verified">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m5 12.5 4.2 4.2L19 7"/>
           </svg>
@@ -32,7 +32,7 @@
 
     <nav class="portal-nav" aria-label="{{.Msg.AccountNavLabel}}">
       <a class="portal-nav-link {{if eq .ActiveTab "profile"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab=profile" {{if eq .ActiveTab "profile"}}aria-current="page"{{end}}>
-        <svg class="portal-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="portal-nav-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M19 20v-1.5a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4V20"/>
           <circle cx="12" cy="8" r="3.5"/>
         </svg>
@@ -40,7 +40,7 @@
       </a>
 
       <a class="portal-nav-link {{if eq .ActiveTab "security"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab=security" {{if eq .ActiveTab "security"}}aria-current="page"{{end}}>
-        <svg class="portal-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="portal-nav-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="4" y="11" width="16" height="10" rx="2"/>
           <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
         </svg>
@@ -49,7 +49,7 @@
 
       {{if .MFAAvailable}}
       <a class="portal-nav-link {{if eq .ActiveTab "mfa"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab=mfa" {{if eq .ActiveTab "mfa"}}aria-current="page"{{end}}>
-        <svg class="portal-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="portal-nav-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.6 7.5 9.8 4.4-1.2 7.5-5.2 7.5-9.8V6L12 3Z"/>
           <path d="m9.2 12.2 2 2 3.8-4"/>
         </svg>
@@ -63,7 +63,7 @@
       {{end}}
 
       <a class="portal-nav-link {{if eq .ActiveTab "sessions"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab=sessions" {{if eq .ActiveTab "sessions"}}aria-current="page"{{end}}>
-        <svg class="portal-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="portal-nav-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="4" width="18" height="12" rx="2"/>
           <path d="M8 20h8M12 16v4"/>
         </svg>
@@ -71,80 +71,194 @@
         <span class="portal-nav-badge tabular-nums">{{.SessionCount}}</span>
       </a>
     </nav>
+
+    <div class="portal-sidebar-footer">
+      <form method="post" action="/realms/{{.RealmSlug}}/account/logout" class="portal-logout-form">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <button class="portal-logout-btn" type="submit" aria-label="{{.Msg.LogoutAriaLabel}}" data-loading-text="{{.Msg.LoadingLogout}}">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+            <path d="m16 17 5-5-5-5"/>
+            <path d="M21 12H9"/>
+          </svg>
+          <span>{{.Msg.LogoutButton}}</span>
+        </button>
+      </form>
+    </div>
   </aside>
 
   <div class="portal-panel">
-    <header class="portal-page-header">
-      {{if eq .ActiveTab "profile"}}
-      <h1 id="portal-main-heading" tabindex="-1">{{.Msg.ProfileHeading}}</h1>
-      <p class="portal-page-subtitle">{{.Msg.ProfileSubtitle}}</p>
-      {{else if eq .ActiveTab "security"}}
-      <h1 id="portal-main-heading" tabindex="-1">{{.Msg.PasswordHeading}}</h1>
-      <p class="portal-page-subtitle">{{.Msg.SecuritySubtitle}}</p>
-      {{else if eq .ActiveTab "mfa"}}
-      <h1 id="portal-main-heading" tabindex="-1">{{.Msg.TabMFA}}</h1>
-      <p class="portal-page-subtitle">{{.Msg.MFASubtitleAccount}}</p>
-      {{else}}
-      <h1 id="portal-main-heading" tabindex="-1">{{.Msg.SessionsHeading}}</h1>
-      <p class="portal-page-subtitle">{{.Msg.SessionsSubtitle}}</p>
-      {{end}}
+    <header class="portal-workspace-bar">
+      <a class="brand-identity brand-link" href="/realms/{{.RealmSlug}}/account">
+        {{if .HasLogo}}
+        <span class="brand-logo">
+          <img src="/realms/{{.RealmSlug}}/static/logo?v={{.LogoVersion}}" alt="">
+        </span>
+        {{else}}
+        <span class="brand-mark" aria-hidden="true">
+          <img src="/realms/{{.RealmSlug}}/static/logo-mark.png" alt="" width="24" height="24">
+        </span>
+        {{end}}
+        <div class="brand-meta">
+          <div class="brand-name">{{.RealmName}}</div>
+          {{if .RealmSubtitle}}<p class="brand-subtitle">{{.RealmSubtitle}}</p>{{end}}
+        </div>
+      </a>
+
+      <div class="portal-topbar-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <a class="lang-link {{if eq .Msg.Lang "pt-BR"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab={{.ActiveTab}}&lang=pt-BR" lang="pt-BR" {{if eq .Msg.Lang "pt-BR"}}aria-current="true"{{end}}>PT</a>
+          <a class="lang-link {{if eq .Msg.Lang "en"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab={{.ActiveTab}}&lang=en" lang="en" {{if eq .Msg.Lang "en"}}aria-current="true"{{end}}>EN</a>
+        </div>
+      </div>
     </header>
 
-    {{if .Error}}
-    <div class="alert alert-error" role="alert">
-      <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
-        <path d="M12 9.5v4"/>
-        <circle cx="12" cy="16.8" r="0.6" fill="currentColor"/>
-      </svg>
-      <span>{{.Error}}</span>
-    </div>
-    {{end}}
-    {{if .Success}}
-    <div class="alert alert-success" role="status">
-      <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="9"/>
-        <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
-      </svg>
-      <span>{{.Success}}</span>
-    </div>
-    {{end}}
+    <div class="portal-workspace-body">
+      <header class="portal-page-header">
+        {{if eq .ActiveTab "profile"}}
+        <h1 id="portal-main-heading" tabindex="-1">{{.Msg.ProfileHeading}}</h1>
+        <p class="portal-page-subtitle">{{.Msg.ProfileSubtitle}}</p>
+        {{else if eq .ActiveTab "security"}}
+        <h1 id="portal-main-heading" tabindex="-1">{{.Msg.PasswordHeading}}</h1>
+        <p class="portal-page-subtitle">{{.Msg.SecuritySubtitle}}</p>
+        {{else if eq .ActiveTab "mfa"}}
+        <h1 id="portal-main-heading" tabindex="-1">{{.Msg.TabMFA}}</h1>
+        <p class="portal-page-subtitle">{{.Msg.MFASubtitleAccount}}</p>
+        {{else}}
+        <h1 id="portal-main-heading" tabindex="-1">{{.Msg.SessionsHeading}}</h1>
+        <p class="portal-page-subtitle">{{.Msg.SessionsSubtitle}}</p>
+        {{end}}
+      </header>
 
-    {{if eq .ActiveTab "profile"}}
-      <div class="portal-stack">
-        {{if .EditableFields}}
-        <section class="portal-card" aria-labelledby="account-profile">
-          <div class="portal-card-header">
-            <h2 id="account-profile">{{.Msg.EditableProfileHeading}}</h2>
-          </div>
-          <form method="post" action="/realms/{{.RealmSlug}}/account/profile" aria-labelledby="account-profile">
-            <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-            <input type="hidden" name="version" value="{{.UserVersion}}">
+      {{if .Error}}
+      <div class="alert alert-error" role="alert">
+        <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
+          <path d="M12 9.5v4"/>
+          <circle cx="12" cy="16.8" r="0.6" fill="currentColor"/>
+        </svg>
+        <span>{{.Error}}</span>
+      </div>
+      {{end}}
+      {{if .Success}}
+      <div class="alert alert-success" role="status">
+        <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
+        </svg>
+        <span>{{.Success}}</span>
+      </div>
+      {{end}}
 
-            <div class="profile-form-grid">
-              {{range .EditableFields}}
-              <div class="field {{if eq .InputType "checkbox"}}field-span-2{{end}}">
-                {{if eq .InputType "checkbox"}}
-                <div class="checkbox-card">
-                  <div class="checkbox-row">
-                    <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="checkbox" value="true" {{if .BoolValue}}checked{{end}} {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}}>
-                    <label for="attr_{{.Name}}">{{.Label}}</label>
+      {{if eq .ActiveTab "profile"}}
+        <div class="portal-stack">
+          {{if .EditableFields}}
+          <section class="portal-card portal-card-section" aria-labelledby="account-profile">
+            <div class="portal-card-header">
+              <div class="portal-section-heading">
+                <span class="portal-step-badge" aria-hidden="true">1</span>
+                <h2 id="account-profile">{{.Msg.EditableProfileHeading}}</h2>
+              </div>
+            </div>
+            <form method="post" action="/realms/{{.RealmSlug}}/account/profile" aria-labelledby="account-profile">
+              <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+              <input type="hidden" name="version" value="{{.UserVersion}}">
+
+              <div class="profile-form-grid">
+                {{range .EditableFields}}
+                <div class="field {{if eq .InputType "checkbox"}}field-span-2{{end}}">
+                  {{if eq .InputType "checkbox"}}
+                  <div class="checkbox-card">
+                    <div class="checkbox-row">
+                      <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="checkbox" value="true" {{if .BoolValue}}checked{{end}} {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}}>
+                      <label for="attr_{{.Name}}">{{.Label}}</label>
+                    </div>
+                    {{if .Description}}<span class="hint checkbox-hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
                   </div>
-                  {{if .Description}}<span class="hint checkbox-hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
-                </div>
-                {{else if eq .InputType "select"}}
-                <label for="attr_{{.Name}}">{{.Label}}{{if .Required}}<span class="required-mark" aria-hidden="true">*</span>{{end}}</label>
-                <select id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Required}}required{{end}} {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}}>
-                  <option value="">--</option>
-                  {{$cur := .Value}}
-                  {{range .Options}}
-                  <option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>
-                  {{end}}
-                </select>
-                {{if .Description}}<span class="hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
-                {{else}}
-                <div class="field-label-row">
+                  {{else if eq .InputType "select"}}
                   <label for="attr_{{.Name}}">{{.Label}}{{if .Required}}<span class="required-mark" aria-hidden="true">*</span>{{end}}</label>
+                  <select id="attr_{{.Name}}" name="attr_{{.Name}}" {{if .Required}}required{{end}} {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}}>
+                    <option value="">--</option>
+                    {{$cur := .Value}}
+                    {{range .Options}}
+                    <option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>
+                    {{end}}
+                  </select>
+                  {{if .Description}}<span class="hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
+                  {{else}}
+                  <div class="field-label-row">
+                    <label for="attr_{{.Name}}">{{.Label}}{{if .Required}}<span class="required-mark" aria-hidden="true">*</span>{{end}}</label>
+                    {{if .EmailVerified}}
+                    <span class="status-pill status-pill-verified status-pill-xs">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m5 12.5 4.2 4.2L19 7"/>
+                      </svg>
+                      <span>{{$.Msg.EmailVerifiedBadge}}</span>
+                    </span>
+                    {{end}}
+                  </div>
+                  <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="{{.InputType}}" {{if .Step}}step="{{.Step}}"{{end}} value="{{.Value}}" {{if .Required}}required{{end}} {{if .Autocomplete}}autocomplete="{{.Autocomplete}}"{{end}} {{if .IsIdentifier}}autocorrect="off" autocapitalize="none" spellcheck="false"{{end}} {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}}>
+                  {{if .Description}}<span class="hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
+                  {{end}}
+                </div>
+                {{end}}
+              </div>
+
+              <div class="portal-reauth-panel">
+                <p class="portal-reauth-hint" id="hint_reauth_profile">{{.Msg.ReauthToChangeIdentifierHint}}</p>
+                <div class="portal-field-pair">
+                  <div class="field">
+                    <label for="profile_current_password">{{.Msg.CurrentPasswordLabel}}</label>
+                    <input id="profile_current_password" name="current_password" type="password" autocomplete="current-password" aria-describedby="hint_reauth_profile">
+                  </div>
+                  {{if .MFAEnabled}}
+                  <div class="field">
+                    <label for="profile_mfa_code">{{.Msg.MFACodeLabel}}</label>
+                    <input id="profile_mfa_code" class="otp-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code">
+                  </div>
+                  {{end}}
+                </div>
+              </div>
+
+              <div class="portal-card-footer">
+                <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingSaveProfile}}">{{.Msg.SaveProfileButton}}</button>
+              </div>
+            </form>
+          </section>
+          {{else if .ReadOnlyFields}}
+          <p class="portal-inline-note">{{.Msg.NoEditableFieldsNote}}</p>
+          {{end}}
+
+          {{if .ReadOnlyFields}}
+          <section class="portal-card portal-card-subtle" aria-labelledby="account-managed">
+            <div class="portal-card-header portal-card-header-split">
+              <div>
+                <div class="portal-section-heading">
+                  <span class="portal-step-badge portal-step-badge-muted" aria-hidden="true">{{if .EditableFields}}2{{else}}1{{end}}</span>
+                  <h2 id="account-managed">{{.Msg.ManagedProfileHeading}}</h2>
+                </div>
+                <p class="portal-card-desc">{{.Msg.ManagedProfileNote}}</p>
+              </div>
+              <span class="lock-pill">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4" y="11" width="16" height="10" rx="2"/>
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+                </svg>
+                <span>{{.Msg.ProtectedFieldHint}}</span>
+              </span>
+            </div>
+
+            <dl class="portal-meta-list">
+              {{range .ReadOnlyFields}}
+              <div class="portal-meta-item">
+                <dt>
+                  <span class="portal-meta-label">{{.Label}}</span>
+                  {{if .Description}}<span class="portal-meta-hint">{{.Description}}</span>{{end}}
+                </dt>
+                <dd>
+                  <span class="portal-meta-value {{if .IsIdentifier}}font-mono{{end}} {{if not .DisplayValue}}is-empty{{end}}">
+                    {{if .DisplayValue}}{{.DisplayValue}}{{else}}{{$.Msg.EmptyFieldValue}}{{end}}
+                  </span>
                   {{if .EmailVerified}}
                   <span class="status-pill status-pill-verified status-pill-xs">
                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -153,459 +267,409 @@
                     <span>{{$.Msg.EmailVerifiedBadge}}</span>
                   </span>
                   {{end}}
-                </div>
-                <input id="attr_{{.Name}}" name="attr_{{.Name}}" type="{{.InputType}}" {{if .Step}}step="{{.Step}}"{{end}} value="{{.Value}}" {{if .Required}}required{{end}} {{if .Autocomplete}}autocomplete="{{.Autocomplete}}"{{end}} {{if .IsIdentifier}}autocorrect="off" autocapitalize="none" spellcheck="false"{{end}} {{if .Description}}aria-describedby="hint_{{.Name}}"{{end}}>
-                {{if .Description}}<span class="hint" id="hint_{{.Name}}">{{.Description}}</span>{{end}}
-                {{end}}
+                </dd>
               </div>
               {{end}}
-            </div>
+            </dl>
+          </section>
+          {{end}}
 
-            <div class="field field-span-2">
-              <label for="profile_current_password">{{.Msg.CurrentPasswordLabel}}</label>
-              <input id="profile_current_password" name="current_password" type="password" autocomplete="current-password" aria-describedby="hint_reauth_profile">
-              <span class="hint" id="hint_reauth_profile">{{.Msg.ReauthToChangeIdentifierHint}}</span>
-              {{if .MFAEnabled}}
-              <label for="profile_mfa_code">{{.Msg.MFACodeLabel}}</label>
-              <input id="profile_mfa_code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code">
-              {{end}}
-            </div>
+          {{if and (not .EditableFields) (not .ReadOnlyFields)}}
+          <section class="portal-card">
+            <p class="panel-note portal-note-flush">{{.Msg.NoProfileFieldsNote}}</p>
+          </section>
+          {{end}}
 
-            <div class="portal-card-footer">
-              <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingSaveProfile}}">{{.Msg.SaveProfileButton}}</button>
-            </div>
-          </form>
-        </section>
-        {{else if .ReadOnlyFields}}
-        <p class="portal-inline-note">{{.Msg.NoEditableFieldsNote}}</p>
-        {{end}}
-
-        {{if .ReadOnlyFields}}
-        <section class="portal-card portal-card-subtle" aria-labelledby="account-managed">
-          <div class="portal-card-header portal-card-header-split">
-            <div>
-              <h2 id="account-managed">{{.Msg.ManagedProfileHeading}}</h2>
-              <p class="portal-card-desc">{{.Msg.ManagedProfileNote}}</p>
-            </div>
-            <span class="lock-pill">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="4" y="11" width="16" height="10" rx="2"/>
-                <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
-              </svg>
-              <span>{{.Msg.ProtectedFieldHint}}</span>
-            </span>
-          </div>
-
-          <dl class="portal-meta-list">
-            {{range .ReadOnlyFields}}
-            <div class="portal-meta-item">
-              <dt>
-                <span class="portal-meta-label">{{.Label}}</span>
-                {{if .Description}}<span class="portal-meta-hint">{{.Description}}</span>{{end}}
-              </dt>
-              <dd>
-                <span class="portal-meta-value {{if .IsIdentifier}}font-mono{{end}} {{if not .DisplayValue}}is-empty{{end}}">
-                  {{if .DisplayValue}}{{.DisplayValue}}{{else}}{{$.Msg.EmptyFieldValue}}{{end}}
+          {{if .SelfDeletionEnabled}}
+          <section class="portal-danger-section" aria-labelledby="account-danger-zone">
+            <h2 id="account-danger-zone" class="portal-danger-heading">{{.Msg.DangerZoneHeading}}</h2>
+            <details class="portal-disclosure portal-disclosure-danger" {{if .OpenDeleteAccount}}open{{end}}>
+              <summary class="portal-disclosure-summary">
+                <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+                <span class="disclosure-summary-text">
+                  <span class="disclosure-title">{{.Msg.DeleteAccountTitle}}</span>
+                  <span class="disclosure-desc">{{.Msg.DeleteAccountSummary}}</span>
                 </span>
-                {{if .EmailVerified}}
-                <span class="status-pill status-pill-verified status-pill-xs">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="m5 12.5 4.2 4.2L19 7"/>
-                  </svg>
-                  <span>{{$.Msg.EmailVerifiedBadge}}</span>
-                </span>
-                {{end}}
-              </dd>
-            </div>
-            {{end}}
-          </dl>
-        </section>
-        {{end}}
-
-        {{if and (not .EditableFields) (not .ReadOnlyFields)}}
-        <section class="portal-card">
-          <p class="panel-note portal-note-flush">{{.Msg.NoProfileFieldsNote}}</p>
-        </section>
-        {{end}}
-
-        {{if .SelfDeletionEnabled}}
-        <section class="portal-danger-section" aria-labelledby="account-danger-zone">
-          <h2 id="account-danger-zone" class="portal-danger-heading">{{.Msg.DangerZoneHeading}}</h2>
-          <details class="portal-disclosure portal-disclosure-danger" {{if .OpenDeleteAccount}}open{{end}}>
-            <summary class="portal-disclosure-summary">
-              <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6"/>
-              </svg>
-              <span class="disclosure-summary-text">
-                <span class="disclosure-title">{{.Msg.DeleteAccountTitle}}</span>
-                <span class="disclosure-desc">{{.Msg.DeleteAccountSummary}}</span>
-              </span>
-            </summary>
-            <div class="portal-disclosure-body">
-              <form method="post" action="/realms/{{.RealmSlug}}/account/delete" class="narrow-form" aria-labelledby="account-danger-zone">
-                <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-                <p class="panel-note">{{.Msg.DeleteAccountWarning}}</p>
-                <div class="field">
-                  <label for="delete_account_pw">{{.Msg.MFADisablePasswordLabel}}</label>
-                  <input id="delete_account_pw" name="current_password" type="password" autocomplete="current-password" enterkeyhint="{{if .MFAEnabled}}next{{else}}done{{end}}" required>
-                </div>
-                {{if .MFAEnabled}}
-                <div class="field">
-                  <label for="delete_account_code">{{.Msg.MFACodeLabel}}</label>
-                  <input id="delete_account_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
-                </div>
-                {{end}}
-                <div class="field">
-                  <div class="checkbox-card checkbox-card-danger">
-                    <div class="checkbox-row">
-                      <input id="confirm_delete_account" name="confirm_delete" type="checkbox" value="true" required>
-                      <label for="confirm_delete_account">{{.Msg.DeleteAccountConfirmLabel}}</label>
+              </summary>
+              <div class="portal-disclosure-body">
+                <form method="post" action="/realms/{{.RealmSlug}}/account/delete" class="portal-action-form" aria-labelledby="account-danger-zone">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <p class="panel-note">{{.Msg.DeleteAccountWarning}}</p>
+                  <div class="portal-field-pair">
+                    <div class="field">
+                      <label for="delete_account_pw">{{.Msg.MFADisablePasswordLabel}}</label>
+                      <input id="delete_account_pw" name="current_password" type="password" autocomplete="current-password" enterkeyhint="{{if .MFAEnabled}}next{{else}}done{{end}}" required>
+                    </div>
+                    {{if .MFAEnabled}}
+                    <div class="field">
+                      <label for="delete_account_code">{{.Msg.MFACodeLabel}}</label>
+                      <input id="delete_account_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
+                    </div>
+                    {{end}}
+                  </div>
+                  <div class="field">
+                    <div class="checkbox-card checkbox-card-danger">
+                      <div class="checkbox-row">
+                        <input id="confirm_delete_account" name="confirm_delete" type="checkbox" value="true" required>
+                        <label for="confirm_delete_account">{{.Msg.DeleteAccountConfirmLabel}}</label>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingDeleteAccount}}">{{.Msg.DeleteAccountButton}}</button>
-              </form>
-            </div>
-          </details>
-        </section>
-        {{end}}
-      </div>
-
-    {{else if eq .ActiveTab "security"}}
-      <div class="portal-split">
-        <section class="portal-card" aria-labelledby="account-password">
-          <div class="portal-card-header">
-            <h2 id="account-password">{{.Msg.PasswordHeading}}</h2>
-          </div>
-          <form method="post" action="/realms/{{.RealmSlug}}/account/password" aria-labelledby="account-password">
-            <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-            <div class="field">
-              <label for="current_password">{{.Msg.CurrentPasswordLabel}}</label>
-              <input id="current_password" name="current_password" type="password" autocomplete="current-password" enterkeyhint="next" required>
-            </div>
-            <div class="field">
-              <label for="new_password">{{.Msg.NewPasswordLabel}}</label>
-              <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" aria-describedby="pw-min-hint" enterkeyhint="next" required>
-              <span class="hint" id="pw-min-hint">{{.Msg.PasswordMinHint}} {{.PasswordMinLength}}</span>
-            </div>
-            <div class="field">
-              <label for="confirm_password">{{.Msg.ConfirmPasswordLabel}}</label>
-              <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" enterkeyhint="done" required>
-            </div>
-            <div class="portal-card-footer">
-              <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingUpdatePassword}}">{{.Msg.UpdatePasswordButton}}</button>
-            </div>
-          </form>
-        </section>
-
-        <aside class="portal-aside-card" aria-labelledby="pw-guidelines">
-          <h2 id="pw-guidelines">{{.Msg.PasswordGuidelinesHeading}}</h2>
-          <ul class="portal-checklist" role="list">
-            <li>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9"/>
-                <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
-              </svg>
-              <span>{{.Msg.PasswordRuleLength}} <strong>{{.PasswordMinLength}} {{.Msg.PasswordRuleChars}}</strong>.</span>
-            </li>
-            <li>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.6 7.5 9.8 4.4-1.2 7.5-5.2 7.5-9.8V6L12 3Z"/>
-              </svg>
-              <span>{{.Msg.PasswordRuleSessions}}</span>
-            </li>
-          </ul>
-          {{if and .MFAAvailable (not .MFAEnabled)}}
-          <div class="portal-aside-callout">
-            <p>{{.Msg.PasswordRuleMFAHint}}</p>
-            <a class="portal-inline-link" href="/realms/{{.RealmSlug}}/account?tab=mfa">{{.Msg.PasswordRuleMFALink}} →</a>
-          </div>
+                  <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingDeleteAccount}}">{{.Msg.DeleteAccountButton}}</button>
+                </form>
+              </div>
+            </details>
+          </section>
           {{end}}
-        </aside>
-      </div>
+        </div>
 
-    {{else if eq .ActiveTab "mfa"}}
-      <div class="portal-stack">
-        {{if .FreshRecoveryCodes}}
-        <section class="recovery-panel" aria-labelledby="recovery-title">
-          <div class="recovery-panel-header">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.6 7.5 9.8 4.4-1.2 7.5-5.2 7.5-9.8V6L12 3Z"/>
-              <path d="m9.2 12.2 2 2 3.8-4"/>
-            </svg>
-            <h2 id="recovery-title">{{.Msg.MFARecoveryCodesTitle}}</h2>
-          </div>
-          <p class="panel-note">{{.Msg.MFARecoveryCodesHint}}</p>
-          <ul class="recovery-grid" role="list">
-            {{range .FreshRecoveryCodes}}
-            <li><code>{{.}}</code></li>
-            {{end}}
-          </ul>
-        </section>
-        {{end}}
-
-        {{if .MFAPending}}
-        <section class="portal-card" aria-labelledby="account-mfa-setup">
-          <div class="portal-card-header">
-            <h2 id="account-mfa-setup">{{.Msg.MFASetupTitle}}</h2>
-            {{if .MFAEnabled}}
-            <p class="portal-card-desc">{{.Msg.MFAChangeDevicePendingNote}}</p>
-            {{end}}
-          </div>
-
-          <div class="mfa-setup-grid">
-            <div class="mfa-step-box">
-              <p class="mfa-step-title">{{.Msg.MFAStep1Title}}</p>
-              <p class="panel-note">{{.Msg.MFAScanQRHint}}</p>
-              {{if .MFAQRURL}}
-              <div class="qr-frame">
-                <img src="{{.MFAQRURL}}" width="200" height="200" alt="QR Code TOTP">
-              </div>
-              {{end}}
-              <div class="manual-secret">
-                <span class="manual-secret-label">{{.Msg.MFAManualKeyLabel}}</span>
-                <code>{{.MFAManualSecret}}</code>
+      {{else if eq .ActiveTab "security"}}
+        <div class="portal-split">
+          <section class="portal-card portal-card-section" aria-labelledby="account-password">
+            <div class="portal-card-header">
+              <div class="portal-section-heading">
+                <span class="portal-step-badge" aria-hidden="true">1</span>
+                <h2 id="account-password">{{.Msg.PasswordHeading}}</h2>
               </div>
             </div>
-
-            <div class="mfa-step-box">
-              <p class="mfa-step-title">{{.Msg.MFAStep2Title}}</p>
-              <form method="post" action="/realms/{{.RealmSlug}}/account/mfa/confirm" class="mfa-confirm-form">
-                <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+            <form method="post" action="/realms/{{.RealmSlug}}/account/password" aria-labelledby="account-password">
+              <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+              <div class="field">
+                <label for="current_password">{{.Msg.CurrentPasswordLabel}}</label>
+                <input id="current_password" name="current_password" type="password" autocomplete="current-password" enterkeyhint="next" required>
+              </div>
+              <div class="portal-field-pair">
                 <div class="field">
-                  <label for="totp_confirm_code">{{.Msg.MFAConfirmCodeLabel}}</label>
-                  <input id="totp_confirm_code" class="otp-input" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" required autofocus>
+                  <label for="new_password">{{.Msg.NewPasswordLabel}}</label>
+                  <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" aria-describedby="pw-min-hint" enterkeyhint="next" required>
+                  <span class="hint" id="pw-min-hint">{{.Msg.PasswordMinHint}} {{.PasswordMinLength}}</span>
                 </div>
-                <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAConfirm}}">{{.Msg.MFAConfirmButton}}</button>
-              </form>
-            </div>
-          </div>
-        </section>
+                <div class="field">
+                  <label for="confirm_password">{{.Msg.ConfirmPasswordLabel}}</label>
+                  <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="{{.PasswordMinLength}}" enterkeyhint="done" required>
+                </div>
+              </div>
+              <div class="portal-card-footer">
+                <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingUpdatePassword}}">{{.Msg.UpdatePasswordButton}}</button>
+              </div>
+            </form>
+          </section>
 
-        {{else if .MFAEnabled}}
-        <section class="portal-card" aria-labelledby="account-mfa-status">
-          <div class="portal-card-header portal-card-header-split">
-            <h2 id="account-mfa-status">{{.Msg.MFAStatusActive}}</h2>
-            <div class="portal-badge-group">
-              <span class="status-pill status-pill-ok">
-                <span class="status-dot" aria-hidden="true"></span>
-                <span>{{.Msg.MFAStatusActive}}</span>
-              </span>
-              {{if .MFAPolicyRequired}}
-              <span class="status-pill status-pill-neutral">{{.Msg.MFAPolicyRequired}}</span>
+          <aside class="portal-aside-card" aria-labelledby="pw-guidelines">
+            <h2 id="pw-guidelines">{{.Msg.PasswordGuidelinesHeading}}</h2>
+            <ul class="portal-checklist" role="list">
+              <li>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"/>
+                  <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
+                </svg>
+                <span>{{.Msg.PasswordRuleLength}} <strong>{{.PasswordMinLength}} {{.Msg.PasswordRuleChars}}</strong>.</span>
+              </li>
+              <li>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.6 7.5 9.8 4.4-1.2 7.5-5.2 7.5-9.8V6L12 3Z"/>
+                </svg>
+                <span>{{.Msg.PasswordRuleSessions}}</span>
+              </li>
+            </ul>
+            {{if and .MFAAvailable (not .MFAEnabled)}}
+            <div class="portal-aside-callout">
+              <p>{{.Msg.PasswordRuleMFAHint}}</p>
+              <a class="portal-inline-link" href="/realms/{{.RealmSlug}}/account?tab=mfa">{{.Msg.PasswordRuleMFALink}} →</a>
+            </div>
+            {{end}}
+          </aside>
+        </div>
+
+      {{else if eq .ActiveTab "mfa"}}
+        <div class="portal-stack">
+          {{if .FreshRecoveryCodes}}
+          <section class="recovery-panel" aria-labelledby="recovery-title">
+            <div class="recovery-panel-header">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.6 7.5 9.8 4.4-1.2 7.5-5.2 7.5-9.8V6L12 3Z"/>
+                <path d="m9.2 12.2 2 2 3.8-4"/>
+              </svg>
+              <h2 id="recovery-title">{{.Msg.MFARecoveryCodesTitle}}</h2>
+            </div>
+            <p class="panel-note">{{.Msg.MFARecoveryCodesHint}}</p>
+            <ul class="recovery-grid" role="list">
+              {{range .FreshRecoveryCodes}}
+              <li><code>{{.}}</code></li>
+              {{end}}
+            </ul>
+          </section>
+          {{end}}
+
+          {{if .MFAPending}}
+          <section class="portal-card portal-card-section" aria-labelledby="account-mfa-setup">
+            <div class="portal-card-header">
+              <h2 id="account-mfa-setup">{{.Msg.MFASetupTitle}}</h2>
+              {{if .MFAEnabled}}
+              <p class="portal-card-desc">{{.Msg.MFAChangeDevicePendingNote}}</p>
               {{end}}
             </div>
+
+            <div class="mfa-setup-grid">
+              <div class="mfa-step-box">
+                <p class="mfa-step-title">{{.Msg.MFAStep1Title}}</p>
+                <p class="panel-note">{{.Msg.MFAScanQRHint}}</p>
+                {{if .MFAQRURL}}
+                <div class="qr-frame">
+                  <img src="{{.MFAQRURL}}" width="200" height="200" alt="QR Code TOTP">
+                </div>
+                {{end}}
+                <div class="manual-secret">
+                  <span class="manual-secret-label">{{.Msg.MFAManualKeyLabel}}</span>
+                  <code>{{.MFAManualSecret}}</code>
+                </div>
+              </div>
+
+              <div class="mfa-step-box">
+                <p class="mfa-step-title">{{.Msg.MFAStep2Title}}</p>
+                <form method="post" action="/realms/{{.RealmSlug}}/account/mfa/confirm" class="mfa-confirm-form">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <div class="field">
+                    <label for="totp_confirm_code">{{.Msg.MFAConfirmCodeLabel}}</label>
+                    <input id="totp_confirm_code" class="otp-input" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" required autofocus>
+                  </div>
+                  <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAConfirm}}">{{.Msg.MFAConfirmButton}}</button>
+                </form>
+              </div>
+            </div>
+          </section>
+
+          {{else if .MFAEnabled}}
+          <section class="portal-card portal-card-section" aria-labelledby="account-mfa-status">
+            <div class="portal-card-header portal-card-header-split">
+              <h2 id="account-mfa-status">{{.Msg.MFAStatusActive}}</h2>
+              <div class="portal-badge-group">
+                <span class="status-pill status-pill-ok">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <span>{{.Msg.MFAStatusActive}}</span>
+                </span>
+                {{if .MFAPolicyRequired}}
+                <span class="status-pill status-pill-neutral">{{.Msg.MFAPolicyRequired}}</span>
+                {{end}}
+              </div>
+            </div>
+
+            <div class="portal-stat-strip">
+              <div class="portal-stat-cell">
+                <span class="portal-stat-label">{{.Msg.MFAMethodLabel}}</span>
+                <span class="portal-stat-value portal-stat-value-sm">{{.Msg.MFAMethodValue}}</span>
+              </div>
+              <div class="portal-stat-cell">
+                <span class="portal-stat-label">{{.Msg.MFARecoveryRemaining}}</span>
+                <span class="portal-stat-value tabular-nums {{if .MFARecoveryLow}}is-warn{{end}}">{{.MFARecoveryRemaining}} <span class="portal-stat-total">/ 10</span></span>
+              </div>
+            </div>
+          </section>
+
+          <div class="portal-disclosure-group">
+            <details class="portal-disclosure" {{if eq .OpenMFAAction "rotate"}}open{{end}}>
+              <summary class="portal-disclosure-summary">
+                <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+                <span class="disclosure-summary-text">
+                  <span class="disclosure-title">{{.Msg.MFAChangeDeviceTitle}}</span>
+                  <span class="disclosure-desc">{{.Msg.MFAChangeDeviceHint}}</span>
+                </span>
+              </summary>
+              <div class="portal-disclosure-body">
+                <form method="post" action="/realms/{{.RealmSlug}}/account/mfa/enroll" class="portal-action-form">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <div class="portal-field-pair">
+                    <div class="field">
+                      <label for="rotate_mfa_pw">{{.Msg.MFADisablePasswordLabel}}</label>
+                      <input id="rotate_mfa_pw" name="current_password" type="password" autocomplete="current-password" enterkeyhint="next" required>
+                    </div>
+                    <div class="field">
+                      <label for="rotate_mfa_code">{{.Msg.MFACodeLabel}}</label>
+                      <input id="rotate_mfa_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
+                    </div>
+                  </div>
+                  <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAEnroll}}">{{.Msg.MFAChangeDeviceButton}}</button>
+                </form>
+              </div>
+            </details>
+
+            {{if not .MFAPolicyRequired}}
+            <details class="portal-disclosure portal-disclosure-danger" {{if eq .OpenMFAAction "disable"}}open{{end}}>
+              <summary class="portal-disclosure-summary">
+                <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+                <span class="disclosure-summary-text">
+                  <span class="disclosure-title">{{.Msg.MFADisableTitle}}</span>
+                  <span class="disclosure-desc">{{.Msg.MFADisableWarning}}</span>
+                </span>
+              </summary>
+              <div class="portal-disclosure-body">
+                <form method="post" action="/realms/{{.RealmSlug}}/account/mfa/disable" class="portal-action-form">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <div class="portal-field-pair">
+                    <div class="field">
+                      <label for="disable_mfa_pw">{{.Msg.MFADisablePasswordLabel}}</label>
+                      <input id="disable_mfa_pw" name="current_password" type="password" autocomplete="current-password" enterkeyhint="next" required>
+                    </div>
+                    <div class="field">
+                      <label for="disable_mfa_code">{{.Msg.MFACodeLabel}}</label>
+                      <input id="disable_mfa_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
+                    </div>
+                  </div>
+                  <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFADisable}}">{{.Msg.MFADisableButton}}</button>
+                </form>
+              </div>
+            </details>
+            {{end}}
           </div>
 
-          <div class="portal-stat-strip">
-            <div class="portal-stat-cell">
-              <span class="portal-stat-label">{{.Msg.MFAMethodLabel}}</span>
-              <span class="portal-stat-value portal-stat-value-sm">{{.Msg.MFAMethodValue}}</span>
+          {{else}}
+          <section class="portal-card portal-card-section" aria-labelledby="account-mfa-inactive">
+            <div class="portal-card-header portal-card-header-split">
+              <h2 id="account-mfa-inactive">{{.Msg.MFAStatusInactive}}</h2>
+              <span class="status-pill status-pill-muted">{{.Msg.MFAStatusInactive}}</span>
             </div>
-            <div class="portal-stat-cell">
-              <span class="portal-stat-label">{{.Msg.MFARecoveryRemaining}}</span>
-              <span class="portal-stat-value tabular-nums {{if .MFARecoveryLow}}is-warn{{end}}">{{.MFARecoveryRemaining}} <span class="portal-stat-total">/ 10</span></span>
-            </div>
-          </div>
-        </section>
-
-        <div class="portal-disclosure-group">
-          <details class="portal-disclosure" {{if eq .OpenMFAAction "rotate"}}open{{end}}>
-            <summary class="portal-disclosure-summary">
-              <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6"/>
-              </svg>
-              <span class="disclosure-summary-text">
-                <span class="disclosure-title">{{.Msg.MFAChangeDeviceTitle}}</span>
-                <span class="disclosure-desc">{{.Msg.MFAChangeDeviceHint}}</span>
-              </span>
-            </summary>
-            <div class="portal-disclosure-body">
+            <p class="panel-note">{{.Msg.MFAInactiveHint}}</p>
+            <ul class="portal-checklist portal-checklist-spaced" role="list">
+              <li>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"/>
+                  <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
+                </svg>
+                <span>{{.Msg.MFABenefitApps}}</span>
+              </li>
+              <li>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"/>
+                  <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
+                </svg>
+                <span>{{.Msg.MFABenefitCodes}}</span>
+              </li>
+              <li>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"/>
+                  <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
+                </svg>
+                <span>{{.Msg.MFABenefitSessions}}</span>
+              </li>
+            </ul>
+            <div class="portal-card-footer">
               <form method="post" action="/realms/{{.RealmSlug}}/account/mfa/enroll" class="narrow-form">
                 <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
                 <div class="field">
-                  <label for="rotate_mfa_pw">{{.Msg.MFADisablePasswordLabel}}</label>
-                  <input id="rotate_mfa_pw" name="current_password" type="password" autocomplete="current-password" enterkeyhint="next" required>
+                  <label for="enroll_current_password">{{.Msg.CurrentPasswordLabel}}</label>
+                  <input id="enroll_current_password" name="current_password" type="password" autocomplete="current-password" required>
                 </div>
-                <div class="field">
-                  <label for="rotate_mfa_code">{{.Msg.MFACodeLabel}}</label>
-                  <input id="rotate_mfa_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
-                </div>
-                <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAEnroll}}">{{.Msg.MFAChangeDeviceButton}}</button>
+                <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAEnroll}}">{{.Msg.MFAEnableButton}}</button>
               </form>
             </div>
-          </details>
-
-          {{if not .MFAPolicyRequired}}
-          <details class="portal-disclosure portal-disclosure-danger" {{if eq .OpenMFAAction "disable"}}open{{end}}>
-            <summary class="portal-disclosure-summary">
-              <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6"/>
-              </svg>
-              <span class="disclosure-summary-text">
-                <span class="disclosure-title">{{.Msg.MFADisableTitle}}</span>
-                <span class="disclosure-desc">{{.Msg.MFADisableWarning}}</span>
-              </span>
-            </summary>
-            <div class="portal-disclosure-body">
-              <form method="post" action="/realms/{{.RealmSlug}}/account/mfa/disable" class="narrow-form">
-                <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-                <div class="field">
-                  <label for="disable_mfa_pw">{{.Msg.MFADisablePasswordLabel}}</label>
-                  <input id="disable_mfa_pw" name="current_password" type="password" autocomplete="current-password" enterkeyhint="next" required>
-                </div>
-                <div class="field">
-                  <label for="disable_mfa_code">{{.Msg.MFACodeLabel}}</label>
-                  <input id="disable_mfa_code" class="otp-input" name="code" type="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required>
-                </div>
-                <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFADisable}}">{{.Msg.MFADisableButton}}</button>
-              </form>
-            </div>
-          </details>
+          </section>
           {{end}}
         </div>
 
-        {{else}}
-        <section class="portal-card" aria-labelledby="account-mfa-inactive">
-          <div class="portal-card-header portal-card-header-split">
-            <h2 id="account-mfa-inactive">{{.Msg.MFAStatusInactive}}</h2>
-            <span class="status-pill status-pill-muted">{{.Msg.MFAStatusInactive}}</span>
-          </div>
-          <p class="panel-note">{{.Msg.MFAInactiveHint}}</p>
-          <ul class="portal-checklist portal-checklist-spaced" role="list">
-            <li>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9"/>
-                <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
-              </svg>
-              <span>{{.Msg.MFABenefitApps}}</span>
-            </li>
-            <li>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9"/>
-                <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
-              </svg>
-              <span>{{.Msg.MFABenefitCodes}}</span>
-            </li>
-            <li>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9"/>
-                <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
-              </svg>
-              <span>{{.Msg.MFABenefitSessions}}</span>
-            </li>
-          </ul>
-          <div class="portal-card-footer">
-            <form method="post" action="/realms/{{.RealmSlug}}/account/mfa/enroll" class="narrow-form">
-              <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-              <div class="field">
-                <label for="enroll_current_password">{{.Msg.CurrentPasswordLabel}}</label>
-                <input id="enroll_current_password" name="current_password" type="password" autocomplete="current-password" required>
-              </div>
-              <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingMFAEnroll}}">{{.Msg.MFAEnableButton}}</button>
-            </form>
-          </div>
-        </section>
-        {{end}}
-      </div>
-
-    {{else if eq .ActiveTab "sessions"}}
-      <div class="portal-stack">
-        <div class="portal-stat-strip portal-stat-strip-card">
-          <div class="portal-stat-cell">
-            <span class="portal-stat-label">{{.Msg.SessionsSummaryCountLabel}}</span>
-            <span class="portal-stat-value tabular-nums">{{.SessionCount}}</span>
-          </div>
-          <div class="portal-stat-cell">
-            <span class="portal-stat-label">{{.Msg.SessionsSummaryAuthLabel}}</span>
-            <span class="portal-stat-value portal-stat-value-sm">{{.CurrentSessionAMR}}</span>
-          </div>
-        </div>
-
-        <section class="portal-card" aria-labelledby="account-sessions">
-          <div class="portal-card-header">
-            <h2 id="account-sessions">{{.Msg.SessionsHeading}}</h2>
+      {{else if eq .ActiveTab "sessions"}}
+        <div class="portal-stack">
+          <div class="portal-stat-strip portal-stat-strip-card">
+            <div class="portal-stat-cell">
+              <span class="portal-stat-label">{{.Msg.SessionsSummaryCountLabel}}</span>
+              <span class="portal-stat-value tabular-nums">{{.SessionCount}}</span>
+            </div>
+            <div class="portal-stat-cell">
+              <span class="portal-stat-label">{{.Msg.SessionsSummaryAuthLabel}}</span>
+              <span class="portal-stat-value portal-stat-value-sm">{{.CurrentSessionAMR}}</span>
+            </div>
           </div>
 
-          {{if not .Sessions}}
-          <p class="panel-note portal-note-flush">{{.Msg.NoSessionsText}}</p>
-          {{else}}
-          <ul class="session-list" role="list">
-            {{range .Sessions}}
-            <li class="session-item {{if .Current}}session-item-current{{end}}">
-              <div class="session-item-top">
-                <div class="session-heading">
-                  <span class="session-icon" aria-hidden="true">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                      <rect x="3" y="4" width="18" height="12" rx="2"/>
-                      <path d="M8 20h8M12 16v4"/>
-                    </svg>
-                  </span>
-                  <div class="session-title-group">
-                    <div class="session-title-row">
-                      <span class="session-name">{{if .Current}}{{$.Msg.SessionLabelCurrent}}{{else}}{{$.Msg.SessionLabelOther}} <span class="session-id">#{{.IDShort}}</span>{{end}}</span>
-                      {{if .Current}}<span class="session-id session-id-muted">#{{.IDShort}}</span>{{end}}
-                      <span class="session-amr-pill">{{.AMRLabel}}</span>
-                      {{if .Current}}
-                      <span class="session-current-pill">
-                        <span class="status-dot" aria-hidden="true"></span>
-                        <span>{{$.Msg.CurrentSession}}</span>
-                      </span>
-                      {{end}}
+          <section class="portal-card portal-card-section" aria-labelledby="account-sessions">
+            <div class="portal-card-header">
+              <h2 id="account-sessions">{{.Msg.SessionsHeading}}</h2>
+            </div>
+
+            {{if not .Sessions}}
+            <p class="panel-note portal-note-flush">{{.Msg.NoSessionsText}}</p>
+            {{else}}
+            <ul class="session-list" role="list">
+              {{range .Sessions}}
+              <li class="session-item {{if .Current}}session-item-current{{end}}">
+                <div class="session-item-top">
+                  <div class="session-heading">
+                    <span class="session-icon" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="4" width="18" height="12" rx="2"/>
+                        <path d="M8 20h8M12 16v4"/>
+                      </svg>
+                    </span>
+                    <div class="session-title-group">
+                      <div class="session-title-row">
+                        <span class="session-name">{{if .Current}}{{$.Msg.SessionLabelCurrent}}{{else}}{{$.Msg.SessionLabelOther}} <span class="session-id">#{{.IDShort}}</span>{{end}}</span>
+                        {{if .Current}}<span class="session-id session-id-muted">#{{.IDShort}}</span>{{end}}
+                        <span class="session-amr-pill">{{.AMRLabel}}</span>
+                        {{if .Current}}
+                        <span class="session-current-pill">
+                          <span class="status-dot" aria-hidden="true"></span>
+                          <span>{{$.Msg.CurrentSession}}</span>
+                        </span>
+                        {{end}}
+                      </div>
                     </div>
                   </div>
+                  {{if not .Current}}
+                  <form method="post" action="/realms/{{$.RealmSlug}}/account/sessions/{{.ID}}/revoke" class="session-revoke-form">
+                    <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+                    <button class="btn btn-danger-outline btn-small" type="submit" data-loading-text="{{$.Msg.LoadingRevokeSession}}">{{$.Msg.RevokeSessionButton}}<span class="visually-hidden"> {{$.Msg.RevokeSessionSRPrefix}} #{{.IDShort}}</span></button>
+                  </form>
+                  {{end}}
                 </div>
-                {{if not .Current}}
-                <form method="post" action="/realms/{{$.RealmSlug}}/account/sessions/{{.ID}}/revoke" class="session-revoke-form">
-                  <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-                  <button class="btn btn-danger-outline btn-small" type="submit" data-loading-text="{{$.Msg.LoadingRevokeSession}}">{{$.Msg.RevokeSessionButton}}<span class="visually-hidden"> {{$.Msg.RevokeSessionSRPrefix}} #{{.IDShort}}</span></button>
-                </form>
-                {{end}}
-              </div>
 
-              <dl class="session-meta-grid">
-                <div class="session-meta-cell">
-                  <dt>{{$.Msg.SessionSignedIn}}</dt>
-                  <dd class="tabular-nums">{{.AuthTime}}</dd>
-                </div>
-                <div class="session-meta-cell">
-                  <dt>{{$.Msg.SessionIdleExpires}}</dt>
-                  <dd class="tabular-nums">{{.IdleExpiresAt}}</dd>
-                </div>
-                <div class="session-meta-cell">
-                  <dt>{{$.Msg.SessionExpires}}</dt>
-                  <dd class="tabular-nums">{{.ExpiresAt}}</dd>
-                </div>
-              </dl>
-            </li>
+                <dl class="session-meta-grid">
+                  <div class="session-meta-cell">
+                    <dt>{{$.Msg.SessionSignedIn}}</dt>
+                    <dd class="tabular-nums">{{.AuthTime}}</dd>
+                  </div>
+                  <div class="session-meta-cell">
+                    <dt>{{$.Msg.SessionIdleExpires}}</dt>
+                    <dd class="tabular-nums">{{.IdleExpiresAt}}</dd>
+                  </div>
+                  <div class="session-meta-cell">
+                    <dt>{{$.Msg.SessionExpires}}</dt>
+                    <dd class="tabular-nums">{{.ExpiresAt}}</dd>
+                  </div>
+                </dl>
+              </li>
+              {{end}}
+            </ul>
             {{end}}
-          </ul>
-          {{end}}
-        </section>
+          </section>
 
-        <section class="portal-danger-section" aria-labelledby="sessions-danger-zone">
-          <h2 id="sessions-danger-zone" class="portal-danger-heading">{{.Msg.DangerZoneHeading}}</h2>
-          <details class="portal-disclosure portal-disclosure-danger">
-            <summary class="portal-disclosure-summary">
-              <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6"/>
-              </svg>
-              <span class="disclosure-summary-text">
-                <span class="disclosure-title">{{.Msg.RevokeAllButton}}</span>
-                <span class="disclosure-desc">{{.Msg.RevokeAllHint}}</span>
-              </span>
-            </summary>
-            <div class="portal-disclosure-body">
-              <form class="revoke-all-confirm" method="post" action="/realms/{{.RealmSlug}}/account/sessions/revoke-all">
-                <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-                <p class="panel-note">{{.Msg.RevokeAllHint}}</p>
-                <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingRevokeAll}}">{{.Msg.RevokeAllConfirmButton}}</button>
-              </form>
-            </div>
-          </details>
-        </section>
-      </div>
-    {{end}}
+          <section class="portal-danger-section" aria-labelledby="sessions-danger-zone">
+            <h2 id="sessions-danger-zone" class="portal-danger-heading">{{.Msg.DangerZoneHeading}}</h2>
+            <details class="portal-disclosure portal-disclosure-danger">
+              <summary class="portal-disclosure-summary">
+                <svg class="disclosure-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+                <span class="disclosure-summary-text">
+                  <span class="disclosure-title">{{.Msg.RevokeAllButton}}</span>
+                  <span class="disclosure-desc">{{.Msg.RevokeAllHint}}</span>
+                </span>
+              </summary>
+              <div class="portal-disclosure-body">
+                <form class="revoke-all-confirm" method="post" action="/realms/{{.RealmSlug}}/account/sessions/revoke-all">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <p class="panel-note">{{.Msg.RevokeAllHint}}</p>
+                  <button class="btn btn-danger-outline btn-auto" type="submit" data-loading-text="{{.Msg.LoadingRevokeAll}}">{{.Msg.RevokeAllConfirmButton}}</button>
+                </form>
+              </div>
+            </details>
+          </section>
+        </div>
+      {{end}}
+    </div>
   </div>
 </div>
 {{end}}
