@@ -60,6 +60,12 @@ IndexedDbDPoPStore() }` implementa os passos 1–6 (ver `api-to-test/web/src/aut
 A origem da SPA precisa estar em **Origens permitidas (CORS)** do client. O Identra expõe
 `DPoP-Nonce` e `WWW-Authenticate` ao JavaScript.
 
+> **Vínculo de navegador (`identra_login_binding`):** ao iniciar `/authorize`, o Identra grava um
+> cookie `HttpOnly` chamado `identra_login_binding` (`Path=/realms/{slug}`, `SameSite=Lax`,
+> validade de 10 minutos) e persiste apenas seu hash SHA-256 na requisição pendente. O usuário
+> precisa concluir login, MFA e consentimento no **mesmo navegador com cookies habilitados**; caso
+> contrário, o fluxo é recusado para impedir injeção de código de autorização e login CSRF.
+
 ## 4. Renovação (refresh)
 
 - **Público:** `grant_type=refresh_token` com proof **da mesma chave** usada na emissão. Perder a
@@ -146,5 +152,5 @@ O api-to-test implementa este fluxo em `internal/adapters/identra/management.go`
 | `401` com `WWW-Authenticate: DPoP` | Token apresentado como Bearer, sem proof, ou token expirado. |
 | `403 insufficient_scope` | Permissão da conta de serviço ausente ou retirada (a checagem é feita a cada chamada). |
 | `400` em caminho com `//`, `%2F`, `..` | Alvo ambíguo: o Identra não normaliza caminhos. |
-| `429` | Limite de requisições por IP ou por realm e IP, por instância (`Retry-After`). |
-| `503` | Banco indisponível ou prazo de 20 s excedido. Tente de novo com credenciais novas. |
+| `429` | Limite de taxa excedido (políticas por endpoint combinando `ip_prefix` e dimensões individualizadas como `client_id` ou `sub`, com separação leitura/escrita na API de gestão e contadores compartilhados em PostgreSQL nos fluxos críticos de login/MFA/SMTP). Respeite o header dinâmico `Retry-After`. |
+| `503` | Banco indisponível, prazo de 20 s excedido ou indisponibilidade do store fail-closed de rate limiting em PostgreSQL (`temporarily_unavailable`). Tente de novo com credenciais novas. |

@@ -102,7 +102,9 @@ ID token, ative **Incluir declarações padrão no ID token** na aplicação.
 ## Dados do usuário: `/userinfo`
 
 `/userinfo` é um recurso protegido como qualquer API: exige `Authorization: DPoP` e uma prova com
-`ath`, assinada pela chave do token. Não exige nonce.
+`ath`, assinada pela chave do token. Não exige nonce. Se `/userinfo` responder `401`, o exemplo
+tenta renovar o token e repete a chamada **uma vez**; se a renovação falhar, limpa a sessão local e
+sinaliza `login_required`.
 
 <Snippet file="spa-typescript/src/oidc/client.ts" region="userinfo" />
 
@@ -143,4 +145,5 @@ proteja a página com CSP e sem scripts de terceiros desnecessários.
   toda a família, encerrando a sessão desta aplicação (comportamento verificado).
 - Evite renovações simultâneas: o exemplo compartilha uma única requisição entre chamadas
   concorrentes.
+- Sem refresh token, a sessão local expirada é descartada automaticamente ao pedir um token novo.
 - `invalid_grant` significa que é preciso entrar de novo (sessão encerrada, expirada ou revogada).

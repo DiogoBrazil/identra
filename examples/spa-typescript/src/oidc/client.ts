@@ -108,7 +108,7 @@ export async function login(returnTo = location.pathname): Promise<never> {
 
 // #region callback
 /**
- * Handles http://localhost:5173/callback?code=...&state=... (or ?error=...&state=...).
+ * Handles https://localhost:5173/callback?code=...&state=... (or ?error=...&state=...).
  * Checks state, exchanges the code for tokens and verifies the ID token. Returns where to go next.
  */
 export async function handleCallback(currentUrl = location.href): Promise<string> {

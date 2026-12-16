@@ -42,8 +42,8 @@ frontend:
 | Identificador da aplicação (client_id) | `acme-web` | Identifica a SPA em todas as requisições |
 | URIs de redirecionamento | `https://app.example.com/callback` | Onde o Identra entrega o `code`. Comparação exata; HTTPS obrigatório, inclusive em `localhost` |
 | Redirecionamento após sair (logout) | `https://app.example.com/` | Para onde o usuário volta após o logout |
-| Origens permitidas (CORS) | `https://app.example.com` | Libera as chamadas do navegador a `/token`, `/userinfo`, `/revoke` |
-| Escopos permitidos | `openid profile email offline_access` | O que a SPA pode pedir. `offline_access` habilita o token de atualização |
+| Origens permitidas (CORS) | `https://app.example.com` | Libera as chamadas do navegador a `/token`, `/userinfo` e `/revoke`. Origem HTTPS exata, sem caminho, barra final ou wildcard (HTTP só em loopback) |
+| Escopos permitidos | `openid profile email offline_access` | O que a SPA pode pedir. `offline_access` habilita o token de atualização. **Escopos padrão** é apenas uma sugestão contida nos escopos permitidos |
 | Audiências adicionais | `acme-api` | Faz o token de acesso valer para a sua API |
 | Exigir consentimento do usuário | ligado ou desligado | Mostra a tela "Autorizar acesso" no primeiro login |
 

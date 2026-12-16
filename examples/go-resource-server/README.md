@@ -24,6 +24,7 @@ go run .                 # http://localhost:8090
 | `API_ALLOWED_CLIENTS` | `client_id` das aplicações aceitas, separados por espaço | Não |
 | `API_PUBLIC_ORIGIN` | Origem pública desta API, como os clientes a chamam (usada para conferir o `htu`) | Sim |
 | `API_CORS_ORIGINS` | Origens de navegador aceitas | Não |
+| `API_ADDR` | Endereço de escuta HTTP (padrão `127.0.0.1:8090`) | Não |
 
 Nada aqui é secreto: validar tokens exige apenas as chaves **públicas** do Identra.
 

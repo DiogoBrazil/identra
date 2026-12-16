@@ -49,3 +49,6 @@ Resposta real de um Identra local (domínio `acme`, endereço trocado por `sso.e
 ```sh
 curl -s https://sso.example.com/realms/acme/.well-known/openid-configuration
 ```
+
+Aplica o limite de taxa `public.read` por prefixo de IP (`429` com cabeçalho `Retry-After` dinâmico
+em segundos). Guarde o documento em cache na aplicação em vez de consultá-lo a cada requisição.

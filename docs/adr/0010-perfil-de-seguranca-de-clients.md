@@ -8,7 +8,8 @@
 ## Contexto
 
 O ADR-0009 criou as contas de serviço e a API de gerenciamento autenticadas por segredo
-compartilhado e tokens Bearer. A evolução de segurança (`plano-evolucao-seguranca-identra.md`)
+compartilhado e tokens Bearer. A evolução de segurança (originalmente definida em
+`plano-evolucao-seguranca-identra.md`, arquivado e removido após consolidação nos ADRs)
 eliminou segredos, Basic e Bearer:
 
 - clients confidenciais passaram a se autenticar por chave assimétrica;
@@ -156,7 +157,7 @@ Continuam válidas as regras do ADR-0009:
 - não há escalada de privilégios;
 - atributos sensíveis são mascarados;
 - as escritas são auditadas;
-- o limite é de 1200 requisições/min por IP e 600/min por realm e IP, **por instância**.
+- os limites seguem as políticas `mgmt.read` e `mgmt.write` (por `ip_prefix` e por `client`, **por instância**), conforme [ADR-0014](0014-rate-limiting-hibrido.md).
 
 ## Consequências
 
@@ -176,4 +177,4 @@ Continuam válidas as regras do ADR-0009:
 
 ## Atualização de 15/12/2026
 
-O campo `default_scopes` sugere os escopos dos exemplos de integração. A criação e a edição validam o conjunto efetivo permitido, incluindo `openid`. A autorização considera somente os escopos pedidos e permitidos. A emissão de código ocorre uma única vez por autorização, inclusive com callbacks concorrentes.
+O campo `default_scopes` sugere os escopos dos exemplos de integração. A criação e a edição validam o conjunto efetivo permitido (incluindo `openid`) bem como os endpoints do client (`allowed_origins`, `audiences` e `backchannel_logout_uri`, sujeito à política de callback anti-SSRF). A autorização considera somente os escopos pedidos e permitidos, vincula o pedido ao navegador iniciador via *login-binding* (`migrations/00020_login_binding.sql`) e garante emissão única de código por autorização (`migrations/00019_authorization_code_lookup.sql`), inclusive com callbacks concorrentes.

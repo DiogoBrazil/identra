@@ -17,8 +17,9 @@ funcionam.
    saída é estática (`web/docs/dist`), com busca local (Pagefind) e fontes empacotadas. Não há
    requisições externas.
 2. **Distribuição.** `web/docs/embed.go` (`package docsweb`) embute o `dist` com `go:embed`, como o
-   console. O router registra `/docs` e `/docs/` no host público e no administrativo. O portal não
-   usa sessão nem cookies e nenhuma rota existente muda.
+   console. O router registra `/docs` e `/docs/` no host público e no administrativo, protegidos
+   pela política `PolicyPublicRead` (`public.read`, [ADR-0014](0014-rate-limiting-hibrido.md)). O
+   portal não usa sessão nem cookies e nenhuma rota existente muda.
 3. **CSP própria em `/docs`.** O handler substitui a CSP global por uma política do portal:
    - `script-src 'self' 'wasm-unsafe-eval'` mais os hashes SHA-256 dos scripts inline do Starlight;
    - os hashes são gerados no build (`scripts/csp-hashes.mjs` → `dist/_csp/script-hashes.txt`,

@@ -26,7 +26,10 @@ HTTP/1.1 302 Found
 Location: https://app.example.com/
 ```
 
-Sem `id_token_hint`, o Identra redireciona (`303`) para `/realms/{slug}/logout/confirm`.
+Sem `id_token_hint`, o Identra redireciona (`303`) para `/realms/{slug}/logout/confirm`. Nessa
+página de confirmação, a diretiva `form-action` da CSP só reflete `post_logout_redirect_uri` quando
+ela estiver registrada para o `client_id`.
 
 O logout encerra a sessão SSO, revoga os tokens de atualização e de acesso emitidos nela e
-notifica as aplicações com back-channel logout configurado.
+notifica as aplicações com back-channel logout configurado. O endpoint aplica limite de taxa (`429`
+com cabeçalho `Retry-After` dinâmico em segundos).

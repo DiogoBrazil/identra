@@ -32,3 +32,7 @@ nunca aparecem.
 
 Sem token válido ou com prova inválida, a resposta é `401` com `WWW-Authenticate: DPoP` e
 `error="invalid_token"` ou `error="invalid_dpop_proof"`.
+
+O endpoint aplica limite de taxa por prefixo de IP e por `sub` (`429 temporarily_unavailable` com
+cabeçalho `Retry-After` dinâmico em segundos) e responde `503` em indisponibilidade da persistência
+de segurança.

@@ -5,7 +5,7 @@
 - **Complementa:** ADR-0006, ADR-0008
 
 ## Contexto
-> **Contrato vigente (atualizado em 2026-12-13).** Continuam valendo deste ADR a conta de serviço, as permissões `identra:*`, a checagem ao vivo, a ausência de escalada, o mascaramento, a auditoria e o limite de requisições. A autenticação mudou:
+> **Contrato vigente (atualizado em 2026-12-15).** Continuam valendo deste ADR a conta de serviço, as permissões `identra:*`, a checagem ao vivo, a ausência de escalada, o mascaramento fail-closed, a auditoria e os limites de requisições (agora sob as políticas `mgmt.read` e `mgmt.write` do [ADR-0014](0014-rate-limiting-hibrido.md)). A autenticação mudou:
 >
 > - o client se autentica por `private_key_jwt` (chave `client_auth`);
 > - o token de serviço é DPoP (`cnf.jkt`);
@@ -38,8 +38,8 @@ Uma API externa (resource server) já valida localmente os access tokens do Iden
      - `exp` e `nbf` com tolerância de 5 s;
      - `sub == client_id`.
    - **Checagem ao vivo a cada chamada:** o client precisa estar ativo, ser confidencial, manter a conta de serviço e ter a permissão tanto no token quanto nas configurações atuais. Desativar o client ou retirar uma permissão vale na hora.
-   - **Rotas:** reaproveitam os casos de uso do console (usuários, clients e o próprio realm).
-     - Atributos sensíveis voltam como `[SENSITIVE]`.
+   - **Rotas:** reaproveitam os casos de uso do console (usuários, clients e o próprio realm), incluindo validação estrita de paginação (`limit`/`offset`) e de endpoints de client (`allowed_origins`, `audiences`, `backchannel_logout_uri`).
+     - Atributos sensíveis voltam mascarados como `[SENSITIVE]` com comportamento **fail-closed** (a resposta falha se a política de mascaramento não puder ser aplicada).
      - O realm não pode mudar de status.
      - Não há rota para criar nem apagar realms.
    - **Sem escalada:**
@@ -47,7 +47,7 @@ Uma API externa (resource server) já valida localmente os access tokens do Iden
      - não altera, desativa nem apaga um client com conta de serviço, e não gerencia credenciais de client (chaves públicas, ADR-0010);
      - nenhum client altera a si mesmo.
    - **Auditoria:** as escritas são auditadas com `actor_type = "client"` e o id do client. As recusas por permissão geram `management.access_denied`.
-   - **Limite de requisições:** 1200 por minuto por IP e 600 por minuto por realm e IP.
+   - **Limite de requisições:** regido pelas políticas `mgmt.read` (`ip_prefix`: 100/s, burst 600; `client`: 40/s, burst 200) e `mgmt.write` (`ip_prefix`: 20/s, burst 120; `client`: 10/s, burst 60) em `ScopeLocal` (por instância), com `HTTP 429` + `Retry-After` dinâmico ([ADR-0014](0014-rate-limiting-hibrido.md)).
 
 ## Consequências
 - **Positivas:**

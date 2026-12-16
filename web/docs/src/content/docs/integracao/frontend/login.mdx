@@ -89,7 +89,11 @@ autorização**. Depois de entrar, ele retorna ao `redirect_uri` da sua aplicaç
 
 <Aside type="note">
 Recuperação de senha ("Esqueci minha senha") e a página da conta (`{emissor}/account`, com perfil,
-senha, MFA e sessões) também são do Identra. O link de recuperação só aparece com
-**Permitir que usuários redefinam a senha por e-mail** ativado no domínio (seção **E-mail e
-recuperação de senha**) e o envio de e-mail configurado na instância.
+senha, MFA, sessões e autoexclusão quando ativada no domínio) também são do Identra. Alterações
+sensíveis na página da conta (troca do identificador de login ou do e-mail de recuperação, cadastro
+ou alteração de MFA e exclusão da conta) exigem reautenticação reforçada (senha atual e código TOTP,
+se ativo). O link de recuperação só aparece com **Permitir que usuários redefinam a senha por
+e-mail** ativado no domínio (seção **E-mail e recuperação de senha**) e o envio de e-mail
+configurado na instância, e o e-mail só é enviado quando o endereço de recuperação da conta estiver
+**verificado**.
 </Aside>

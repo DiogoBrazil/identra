@@ -22,3 +22,7 @@ pede a RFC 7009. Verificado: a SPA de exemplo revoga o refresh token no logout e
 
 A busca do token é feita no escopo da aplicação autenticada: o token de outra aplicação é tratado
 como desconhecido.
+
+O endpoint aplica limite de taxa por prefixo de IP e por `client_id` (`429 temporarily_unavailable`
+com cabeçalho `Retry-After` dinâmico em segundos) e responde `503` em indisponibilidade da
+persistência de segurança.

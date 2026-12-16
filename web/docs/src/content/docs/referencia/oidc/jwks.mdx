@@ -30,3 +30,6 @@ tokens de acesso JWT e logout tokens do domínio:
 - Guarde o JWKS em cache e recarregue quando aparecer um `kid` desconhecido (rotação), com um
   intervalo mínimo entre recargas.
 - Aceite apenas `alg: ES256`.
+
+Aplica o limite de taxa `public.read` por prefixo de IP (`429` com cabeçalho `Retry-After` dinâmico
+em segundos).

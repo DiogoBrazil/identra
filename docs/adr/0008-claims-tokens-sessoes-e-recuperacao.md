@@ -38,3 +38,12 @@ Os atributos do schema dinâmico chegavam apenas ao UserInfo, o logout RP revoga
   - Access tokens JWT validados localmente continuam aceitos até expirarem (no máximo 15 minutos). APIs que precisam de revogação imediata devem usar introspecção ou tokens opacos.
   - Claims no access token aumentam o tamanho do token e a exposição em logs de APIs; por isso são opt-in por client.
   - A entrega de Back-Channel Logout continua best effort (sem fila durável).
+
+## Atualização de 15/12/2026
+
+- **Recuperação restrita a e-mail verificado:** o envio do link de redefinição de senha exige que o endereço de e-mail do usuário esteja verificado (`EmailVerified`), mantendo a resposta anti-enumeração.
+- **Autoexclusão de conta (`self_deletion_enabled`):** cada realm pode habilitar ou desabilitar a exclusão da própria conta pelo usuário no portal `/account`.
+- **Reautenticação (step-up) no `/account`:** ações sensíveis da conta (como alteração de senha, MFA e autoexclusão) exigem reautenticação recente protegida por rate limiting global (`auth.account.reauth`, [ADR-0014](0014-rate-limiting-hibrido.md)).
+- **Login-binding (`migrations/00020_login_binding.sql`):** solicitações OIDC pendentes são vinculadas ao navegador iniciador via cookie `identra_login_binding` e hash persistido em `auth_requests.login_binding_hash`, mitigando *login CSRF* e injeção de código de autorização.
+- **Claims de lease no outbox (`migrations/00018_outbox_claims.sql`):** o `notification_outbox` adiciona `claim_token` e `lease_until` (com constraint de par consistente e índice parcial `idx_outbox_due`) para reserva segura entre workers concorrentes.
+- **CSP `form-action` restrita no logout:** a página de confirmação de logout só inclui a origem de redirecionamento em `form-action` quando ela está efetivamente registrada para o client.

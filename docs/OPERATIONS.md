@@ -16,7 +16,7 @@ For a fresh Compose installation, generate independent random credentials and pr
 | `identra_app_password.txt` | Distinct password for `identra_app`, 43–128 URL-safe characters. |
 | `identra_migrator_dsn.txt` | `postgres://identra_migrator:<password>@postgres:5432/identra`, using the migrator password. |
 | `identra_app_dsn.txt` | `postgres://identra_app:<password>@postgres:5432/identra`, using the app password. |
-| `identra_master_key.txt` | An independently generated Master Key. |
+| `identra_master_key.txt` | An independently generated Master Key (startup in `ENV=production` refuses the published development key from `.env.example` / `compose.yml`). |
 
 `openssl rand -hex 32` produces a URL-safe password in the accepted range. Protect each file on the host and ensure it is readable by the user of the specific container that mounts it. Set `PUBLIC_BASE_URL` to the external HTTPS issuer base. If you set `POSTGRES_DB`, use the same database name in both DSNs. The sample Compose uses an internal database network. For a database reached over an untrusted network, configure TLS verification in the DSNs and configure a trusted CA in the services.
 
@@ -40,7 +40,7 @@ The security migrations change runtime grants, introduce persistent refresh fami
 
 ### Automatic (at startup)
 
-When `ADMIN_EMAIL` and `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`, which takes precedence) are set, `identra serve` creates the initial global administrator on startup if none exists yet. Once any global administrator exists the variables are ignored, so they can stay configured. Startup fails if only one of them is set, the password file cannot be read, the e-mail is invalid or the password has fewer than 15 characters. In production, prefer a Docker Secret (see the commented `identra_admin_password` secret in `compose.prod.yml`) and remove the variables after the first start.
+When `ADMIN_EMAIL` and `ADMIN_PASSWORD` (or `ADMIN_PASSWORD_FILE`, which takes precedence) are set, `identra serve` creates the initial global administrator on startup if none exists yet. Once any global administrator exists the variables are ignored, so they can stay configured. Startup fails if only one of them is set, the password file cannot be read, the e-mail is invalid, the password has fewer than 15 characters, or `ENV=production` is configured with the published development password (`AdminIdentra@123`). In production, prefer a Docker Secret (see the commented `identra_admin_password` secret in `compose.prod.yml`) and remove the variables after the first start.
 
 ### Manual (CLI)
 
@@ -54,7 +54,7 @@ The command refuses to run once any global administrator already exists.
 
 ### Administrator MFA
 
-Each administrator enables TOTP in the console under *Segurança da conta* (current password, then a code from the new authenticator); the same screen changes the device or disables TOTP (password and a current code of the active factor). Confirming a new factor keeps the current console session and signs out every other session of that administrator; a session opened before TOTP was enabled no longer works. Sign-in then asks for the code, and a code is accepted once. `POST /api/v1/admin/auth/login` accepts only `Content-Type: application/json` (other content types answer `415`), so scripts must send that header. Sign-in attempts are limited to 20 per 5 minutes per client IP and 10 per 5 minutes per e-mail (each MFA sign-in spends two: password step and code step); the API answers `429 rate_limited`.
+Each administrator enables TOTP in the console under *Segurança da conta* (current password, then a code from the new authenticator); the same screen changes the device or disables TOTP (password and a current code of the active factor). Confirming a new factor keeps the current console session and signs out every other session of that administrator; a session opened before TOTP was enabled no longer works. Sign-in then asks for the code, and a code is accepted once. `POST /api/v1/admin/auth/login` accepts only `Content-Type: application/json` (other content types answer `415`), so scripts must send that header. Administrator authentication and API routes use dedicated Token Bucket / GCRA policies: `admin.login.volume` (in-memory per `ip_prefix`: 1/s, burst 30), `admin.login.fail` (shared PostgreSQL: `(ip_prefix, email)` burst 5 +1/60 s and `email` burst 15 +1/60 s, refunded on a valid password), `admin.mfa.verify` (separate shared PostgreSQL policy: `admin` burst 5 +1/60 s and `ip_prefix` burst 20 +6/min), plus in-memory `admin.api.read` (20/s, burst 120 per admin), `admin.api.write` (5/s, burst 30 per admin), and `admin.unauth` (20/min, burst 20 per `ip_prefix`). Exceeded limits answer `429 rate_limited` with a dynamic `Retry-After` header; if the shared PostgreSQL rate-limit store is unavailable, global policies fail closed with `503 temporarily_unavailable`.
 
 ## 4. Realm Signing Key Rotation
 
@@ -86,7 +86,7 @@ When rotating the instance `MASTER_KEY` (32+ bytes encoded in base64 or hex):
 4. After commit, switch `MASTER_KEY_FILE` on every replica before restarting `identra serve`. Expect in-flight MFA challenges, opaque token references, and short-lived `rate_limit_buckets` counters derived from the previous key to reset. Public signing keys and existing user profile versions are unchanged.
 5. Verify readiness, compare JWKS, test a sensitive identifier login and MFA, and check queued mail delivery before reopening traffic. If the transaction rolled back, keep the old key and correct the cause before retrying. If the commit outcome is uncertain, keep services stopped and restore the snapshot with its matching key before retrying. Never switch just the key after a committed rotation.
 
-For regression tests use a separate disposable PostgreSQL database with `IDENTRA_ROTATION_DATABASE_URL` and `IDENTRA_ROTATION_MIGRATOR_DATABASE_URL`. The integration test changes every realm in that database.
+For regression tests, `make test-integration` (`scripts/test-integration.sh`) automatically creates and exports the isolated `identra_rotation` database in Docker mode. Manual setup with `IDENTRA_ROTATION_DATABASE_URL` and `IDENTRA_ROTATION_MIGRATOR_DATABASE_URL` is only needed when overriding the suite with external `TEST_APP_DSN` and `TEST_MIGRATOR_DSN` databases. The integration test changes every realm in that database.
 
 ## 6. Outbound E-mail (Verification and Password Reset)
 
@@ -108,17 +108,27 @@ Every realm with an e-mail attribute (realm settings → *E-mail e recuperação
 
 - **Self-registration** needs the e-mail attribute and SMTP. The form no longer asks for a password: Identra e-mails a link where the user chooses and confirms the password, which also verifies the e-mail. No session is opened before that.
 - **Created by an administrator**: the *E-mail verificado* switch creates the user already verified. Otherwise Identra e-mails a link (choose a password, or only confirm when the administrator set one) and the user list offers *Reenviar e-mail de confirmação*. Without SMTP the user is created but can sign in only after an administrator marks the e-mail verified.
-- **Changing the address** (administrator or account page) clears the verification and sends a link to the new address. A password reset link mailed to the previous address is refused; a link mailed to the current address also verifies it. Changing the password on the account page retires pending reset links.
+- **Changing the address** (administrator or account page): on `/account`, changing a login identifier or the recovery e-mail requires step-up re-authentication (current password plus an active TOTP or recovery code when MFA is enabled). Changing the address clears the verification flag and sends a new verification link to the new address. Password reset links are only sent to verified recovery e-mail addresses, and any pending reset link mailed to a previous address is refused; changing the password on the account page also retires pending reset links.
 - Links are single use, expire after 24 hours, are bound to the address they were sent to and retire any earlier link. Opening a link never consumes it (mail scanners prefetch URLs): confirmation always takes a form submission.
 - Users that existed before migration `00009` are marked verified. The `email_verified` claim is released with `email`.
 
 ## 7. Sessions, Logout and Token Revocation
 
 - `GET|POST /realms/{slug}/logout` ends only the SSO session named by the `id_token_hint` `sid` and/or the browser cookie. Without `id_token_hint`, a `GET` redirects to `/realms/{slug}/logout/confirm` and the session ends only when that page's same-origin form, with its anti-forgery token, is posted; RPs should always send `id_token_hint`. It revokes that session's refresh and access tokens across all clients and sends Back-Channel Logout tokens.
-- Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same, and so does activating or changing a TOTP factor (on the account page the session that confirmed the code stays). Changing or disabling the factor on the account page asks for the password and a current code (or a recovery code).
-- Rate limiting uses a hybrid Token Bucket (`golang.org/x/time/rate` in 64-shard memory for high-throughput routes + PostgreSQL `LOGGED` GCRA table `rate_limit_buckets` for shared critical authentication, MFA, registration, password reset and verification limits, fail-closed `503` on store outage) with HMAC-SHA256 keyed bucket digests (derived from `MASTER_KEY`), IPv6 `/64` prefix aggregation, dynamic `Retry-After` headers on all `429` responses, and `RATE_LIMIT_*` environment overrides.
+- Ending every session of a user: the user's account page (*Encerrar todas as sessões*) or `POST /api/v1/admin/realms/{id}/users/{user_id}/sessions/revoke`. Password change and reset do the same, and so does activating or changing a TOTP factor (on the account page the session that confirmed the code stays). On `/account`, first-time TOTP enrollment requires the current password, while changing or disabling an active TOTP factor requires the current password and a current code (or a recovery code). When a realm enables opt-in self-deletion (`self_deletion_enabled`), users can permanently delete their own account on `/account` after proving their current password and active MFA; deletion revokes sessions and tokens and dispatches Back-Channel Logout.
+- Rate limiting uses a hybrid Token Bucket (`golang.org/x/time/rate` in 64-shard memory for high-throughput routes + PostgreSQL `LOGGED` GCRA table `rate_limit_buckets` for shared critical authentication, MFA, registration, password reset and verification limits, fail-closed `503` on store outage) with HMAC-SHA256 keyed bucket digests (derived from `MASTER_KEY`), IPv6 `/64` prefix aggregation, dynamic `Retry-After` headers on all `429` responses, and `RATE_LIMIT_*` environment overrides ([ADR-0014](adr/0014-rate-limiting-hibrido.md)):
+
+  | Variable | Default | Notes |
+  |---|---|---|
+  | `RATE_LIMIT_ENABLED` | `true` | Must stay `true` in `ENV=production` (startup refuses `false`). |
+  | `RATE_LIMIT_SHARED_STORE` | `postgres` | `postgres` (shared across instances via `rate_limit_buckets`) or `memory` (single-instance / dev). |
+  | `RATE_LIMIT_MEMORY_MAX_BUCKETS` | `65536` | Upper bound across 64 shards; integer `>= 64`. Penalty-aware admission never evicts actively penalized buckets. |
+  | `RATE_LIMIT_PG_TIMEOUT` | `250ms` | Per-check PostgreSQL timeout for global policies. |
+  | `RATE_LIMIT_POLICY_<KEY>_RATE` / `_BURST` | Catalog defaults | Optional per-policy/dimension overrides (e.g. `RATE_LIMIT_POLICY_OIDC_TOKEN_CLIENT_RATE=20/s`, `_BURST=100`). |
+
+  When `RATE_LIMIT_SHARED_STORE=postgres` cannot reach PostgreSQL or exceeds `RATE_LIMIT_PG_TIMEOUT`, global policies fail closed with `503 temporarily_unavailable` (logging `rate_limit_store_unavailable` and incrementing `identra_ratelimit_store_errors_total`) rather than silently bypassing brute-force and SMTP abuse protections; inspect database health and pool saturation before adjusting `RATE_LIMIT_PG_TIMEOUT`.
 - The realm management API (`/realms/{slug}/api/v1`) enforces separate read (`GET`) and write (`POST`/`PATCH`/`DELETE`) policies with generous per-IP pre-auth caps and individualized per-`client_id` post-auth budgets (`429 rate_limited`, dynamic `Retry-After`).
-- `/authorize`, `/token`, `/introspect`, `/revoke` and `/userinfo` each have independent Token Bucket policies combining pre-auth `(realm, ip_prefix)` caps with post-auth `(realm, client_id)` or `(realm, sub)` isolation (`429 temporarily_unavailable`, dynamic `Retry-After`). Keep `TRUSTED_PROXIES` accurate (required in `ENV=production`), or every client behind the proxy shares one IP budget.
+- `/authorize`, `/token`, `/introspect`, `/revoke` and `/userinfo` each have independent Token Bucket policies combining pre-auth `(realm, ip_prefix)` caps with post-auth `(realm, client_id)` or `(realm, sub)` isolation (`429 temporarily_unavailable`, dynamic `Retry-After`). Keep `TRUSTED_PROXIES` accurate (required in `ENV=production` unless `ALLOW_UNPROXIED_PRODUCTION=true`), or every client behind the proxy shares one IP budget.
 - A refresh grant drops scopes removed from the client's `allowed_scopes`; the narrowed scopes apply from the next refresh.
 - JWT access tokens validated locally by resource servers remain valid until they expire (60–900 s, per client). Use introspection or `access_token_format: "opaque"` for immediate revocation.
 
@@ -192,6 +202,10 @@ A janitor runs at startup and every 15 minutes, deleting in batches of 1000 rows
 | Action tokens (reset, verification) | 1 day past expiry or use |
 | Admin sessions | 1 day past expiry or revocation |
 | Delivered or failed e-mail jobs | 7 days |
+| Replay nonces (`replay_nonces`) | 5 min past expiry |
+| DPoP nonces (`dpop_nonces`) | 5 min past expiry |
+| Idempotent operations (`idempotent_operations`) | 24 h (1 day) past expiry |
+| Rate-limit buckets (`rate_limit_buckets`) | 5 min past `expires_at` |
 
 Migration `00013` creates the supporting indexes with plain `CREATE INDEX`, which locks those tables while it builds; on a large existing database, create them `CONCURRENTLY` beforehand with the same names.
 
@@ -199,7 +213,15 @@ Migration `00013` creates the supporting indexes with plain `CREATE INDEX`, whic
 
 - **Liveness**: `GET /healthz` returns `200 {"status":"ok"}`.
 - **Readiness**: `GET /readyz` executes `pool.Ping()` with a 2s timeout and returns `503` if PostgreSQL is unreachable.
-- **Prometheus Metrics**: Disabled unless `METRICS_ADDR` is configured (e.g., `METRICS_ADDR=127.0.0.1:9090`). Serves `/metrics` on that separate listener with low-cardinality labels (`method`, bounded `route` class, `status` class `2xx`/`4xx`/`5xx`)—never exposing tenant slugs or user IDs.
+- **Structured Logs & Audit Context**: HTTP access logs (`http_request`) and audit event metadata record the trusted `client_ip` (derived via `TRUSTED_PROXIES`) alongside `request_id`. Rate-limit denials emit structured `rate_limit_exceeded` warnings (with `policy`, `dimension`, `store`, `realm_id`, `client_ip`, `retry_after_s`), and fail-closed store errors emit `rate_limit_store_unavailable` errors.
+- **Prometheus Metrics**: Disabled unless `METRICS_ADDR` is configured (e.g., `METRICS_ADDR=127.0.0.1:9090`). Serves `/metrics` on that separate listener with bounded, PII-free labels (never exposing tenant slugs or user IDs):
+  - HTTP metrics (`identra_http_requests_total`, `identra_http_request_duration_seconds_sum`, `identra_http_request_duration_seconds_count`) labeled by `method`, bounded `route` class, and `status` class (`2xx`, `429`, `4xx`, `5xx`).
+  - Rate-limiting metrics:
+    - `identra_ratelimit_decisions_total{policy,outcome,dimension,store}` (counter)
+    - `identra_ratelimit_duration_seconds_sum{policy,store}` and `identra_ratelimit_duration_seconds_count{policy,store}` (counters)
+    - `identra_ratelimit_active_buckets{store}` (gauge)
+    - `identra_ratelimit_evictions_total{reason}` (counter: `expired`, `soft_pressure`, `hard_cap`)
+    - `identra_ratelimit_store_errors_total{store,action}` (counter)
 
 ## 9. Backup & Recovery
 
@@ -232,7 +254,7 @@ The proxy must:
    - backends never reachable except through the proxy.
 6. **Health-check** `GET /healthz` (liveness) or `GET /readyz` (database).
 
-Set `TRUSTED_PROXIES` to exactly the proxy addresses (CIDRs). It is required in `compose.prod.yml`. Identra honours `X-Forwarded-*` only from those peers, for the verified public target, for the admin/public host split and for rate limiting by client IP.
+Set `TRUSTED_PROXIES` to exactly the proxy addresses (CIDRs). It is required by the binary itself in `ENV=production` (unless `ALLOW_UNPROXIED_PRODUCTION=true` is explicitly set for direct deployments) as well as in `compose.prod.yml`. Identra honours `X-Forwarded-*` only from those peers, for the verified public target, for the admin/public host split, for `client_ip` access/audit logging, and for rate limiting by client IP.
 
 Identra answers `400` to ambiguous targets instead of normalizing them:
 
@@ -268,15 +290,16 @@ Only Caddy publishes a port. The relevant Caddyfile settings:
 
 | Setting | Why |
 |---|---|
+| `max_header_size 16KiB` and `timeouts` (`read_header 5s`, `read_body 30s`, `write 30s`, `idle 60s`) | Caps header size and slowloris/idle connections at the edge before requests reach Identra. |
 | `tls_trust_pool file /etc/caddy/certs/backend-ca.pem` | Verifies the backend certificate against the backend CA. SNI and the verified name default to the upstream host. |
-| Automatic `Host` rewrite (Caddy ≥ 2.11 with HTTPS upstreams) and the `X-Forwarded-*` Caddy sets itself | Identra reads the public authority from `X-Forwarded-Host`. Caddy ignores client-supplied forwarding headers unless `trusted_proxies` is set; leave it unset at the edge. |
+| Automatic `Host` rewrite (Caddy ≥ 2.11 with HTTPS upstreams) and the `X-Forwarded-*` Caddy sets itself | Identra reads the public authority from `X-Forwarded-Host`. Caddy ignores client-supplied forwarding headers unless `trusted_proxies` is set; leave it unset at the edge. If another LB or CDN sits in front of Caddy in production, set **both** `trusted_proxies` (exact CIDRs) and `trusted_proxies_strict` (right-to-left parsing). |
 | ``lb_retry_match expression `false` `` | No retry after the round trip, even for `GET`. |
 | `lb_try_duration 10s`, `dial_timeout 2s`, `fail_duration 30s` | Connection failures move to another instance quickly. |
 | `health_uri /healthz` | Active upstream health checks (direct to backends; `/healthz`, `/readyz`, and `/metrics` return `404` externally via `@internal_probes`). |
 
 `make topology-test` runs `tests/topology` through Caddy with only the exported Caddy root trusted. It covers:
 
-- TLS refused without that root;
+- TLS refused without that root, and external `/healthz`, `/readyz`, `/metrics` returning `404`;
 - host split;
 - `client_credentials` with the DPoP nonce;
 - signed reads and idempotent writes;
@@ -284,6 +307,7 @@ Only Caddy publishes a port. The relevant Caddyfile settings:
 - forged forwarding headers ignored;
 - ambiguous paths refused;
 - concurrency;
+- `rate_limiting_through_caddy_and_two_instances` (cross-instance PostgreSQL brute-force enforcement, NAT/CGNAT user individualization, realm isolation, concurrent login burst, client isolation and Token Bucket refill on `/token`);
 - failover, with `TOPOLOGY_FAILOVER=1`.
 
 `make topology-browser` drives Chromium with an NSS database trusting only that root. It covers:
@@ -315,7 +339,7 @@ These points come from the nginx documentation; this configuration was not teste
 - **Pool size.** Each instance opens up to `pool_max_conns` connections. Set it in `DATABASE_URL` (`...?pool_max_conns=24`); the pgx default is `max(4, CPUs)`. Size it for the concurrency each instance should serve in parallel, and keep `max_connections` in PostgreSQL above the sum over all instances plus the migrator and maintenance.
 - **One connection per request.** Security-critical paths (client assertion and HTTP signature acceptance, idempotent creations) use a single pooled connection per request. Concurrency above the pool size queues instead of deadlocking.
 - **Deadline.** Every request runs under a 20 s deadline, including the wait for a pooled connection. Past it, the request fails with `503` (fail-closed) instead of waiting indefinitely.
-- **Capacity measurement.** `IDENTRA_CAPACITY=1 go test -run TestPostgreSQL19Capacity ./tests/integration/` measures throughput, latency and pool waits for pool sizes and worker counts you choose. See `docs/audits/relatorio-correcoes-auditoria.md` for the reference numbers.
+- **Capacity & load measurement.** `IDENTRA_CAPACITY=1 go test -run TestPostgreSQL19Capacity ./tests/integration/` measures throughput, latency and pool waits for pool sizes and worker counts you choose. See `docs/audits/relatorio-correcoes-auditoria.md` for the reference numbers. For end-to-end load and rate-limiting validation against the Caddy + two-instance topology, run the Grafana k6 script `tests/load/ratelimit.js` (public discovery steady load, `/token` ramp with `429` + dynamic `Retry-After`, cross-instance global brute-force enforcement, and NAT distinct-user logins).
 
 ### Clocks
 

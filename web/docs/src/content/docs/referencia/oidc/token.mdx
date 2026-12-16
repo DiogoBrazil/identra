@@ -88,4 +88,5 @@ token de atualização habilitado na aplicação. `client_credentials` devolve s
 | `400 invalid_scope` | Escopo ou permissão não concedidos |
 | `400 unsupported_grant_type` | Fluxo não suportado (por exemplo `password`) |
 | `400 invalid_request` | Corpo que não é formulário, parâmetros na query ou repetidos |
-| `429 temporarily_unavailable` | Limite de taxa; respeite `Retry-After` (60 s) |
+| `429 temporarily_unavailable` | Limite de taxa (por prefixo de IP e por `client_id`); respeite o cabeçalho `Retry-After` dinâmico em segundos |
+| `503 temporarily_unavailable` | Persistência de segurança indisponível (modo *fail-closed*); tente novamente com backoff |

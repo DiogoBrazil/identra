@@ -24,3 +24,7 @@ a montá-los à mão.
 
 Algoritmo único: **ES256**. Fluxos: `authorization_code`, `refresh_token`,
 `client_credentials`. `response_type`: somente `code`.
+
+Todos os endpoints OIDC aplicam limite de taxa (`429 temporarily_unavailable` com cabeçalho
+`Retry-After` dinâmico em segundos) e respondem `503` em caso de indisponibilidade da persistência
+de segurança.

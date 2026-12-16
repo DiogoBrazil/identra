@@ -1,6 +1,8 @@
 # Evolução da Segurança do Identra — Registro de Implementação
 
-Este documento registra o progresso, as decisões técnicas, os arquivos alterados, os testes executados e as pendências da implementação definida em [plano-evolucao-seguranca-identra.md](../../plano-evolucao-seguranca-identra.md).
+> **Registro histórico (2026-12-13).** Este acompanhamento documenta a execução do ciclo de evolução de segurança de dezembro de 2026. Os contratos normativos vigentes estão consolidados nos ADRs ([ADR-0010](../adr/0010-perfil-de-seguranca-de-clients.md), [ADR-0011](../adr/0011-proxy-reverso-e-tls-do-backend.md) e [ADR-0014](../adr/0014-rate-limiting-hibrido.md)) e a auditoria posterior está em [auditoria-bughunter-2026-12-15.md](auditoria-bughunter-2026-12-15.md).
+
+Este documento registra o progresso, as decisões técnicas, os arquivos alterados, os testes executados e as pendências da implementação definida originalmente em `plano-evolucao-seguranca-identra.md` (plano arquivado e removido após consolidação nos ADRs).
 
 > **Atualização de 2026-12-13 (correções da auditoria independente).** Os números de capacidade das linhas 47–50 abaixo estão **invalidados**. A "saturação entre 44 e 45 workers" era o deadlock do pool PostgreSQL: a busca da chave segurava uma conexão enquanto o replay pedia outra. Não era limite de capacidade. O defeito foi corrigido (ADR-0010 §6). A nova medição, com o teste opt-in `TestPostgreSQL19Capacity`, a topologia Caddy com duas instâncias e carga sustentada, está em [relatorio-correcoes-auditoria.md](relatorio-correcoes-auditoria.md).
 

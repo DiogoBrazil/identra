@@ -1,7 +1,9 @@
 # Auditoria técnica independente — Evolução de segurança do Identra
 
+> **Baseline histórico (2026-12-13).** Este relatório registra o diagnóstico anterior às correções; para as correções e evidências subsequentes consulte [relatorio-correcoes-auditoria.md](relatorio-correcoes-auditoria.md), a auditoria de código de 2026-12-15 em [auditoria-bughunter-2026-12-15.md](auditoria-bughunter-2026-12-15.md) e os ADRs vigentes ([ADR-0010](../adr/0010-perfil-de-seguranca-de-clients.md), [ADR-0011](../adr/0011-proxy-reverso-e-tls-do-backend.md) e [ADR-0014](../adr/0014-rate-limiting-hibrido.md)).
+
 - **Data:** 2026-12-13
-- **Escopo:** branch `adds-increased-security` (HEAD `c3d17e3`, 30 commits sobre `main`), comparada ao plano [`plano-evolucao-seguranca-identra.md`](../../plano-evolucao-seguranca-identra.md) e ao registro [`security-evolution-status.md`](security-evolution-status.md). O resource server externo `api-to-test` (`000d291`) foi verificado apenas superficialmente.
+- **Escopo:** branch `adds-increased-security` (HEAD `c3d17e3`, 30 commits sobre `main`), comparada ao plano `plano-evolucao-seguranca-identra.md` (arquivado e removido após consolidação nos ADRs) e ao registro [`security-evolution-status.md`](security-evolution-status.md). O resource server externo `api-to-test` (`000d291`) foi verificado apenas superficialmente.
 - **Natureza:** somente auditoria. Nenhum código da aplicação foi alterado. Os testes complementares foram escritos em um arquivo temporário, executados contra um PostgreSQL 19 descartável (container próprio, porta 5499) e removidos em seguida.
 
 ---

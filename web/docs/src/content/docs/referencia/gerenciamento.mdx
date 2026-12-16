@@ -46,6 +46,12 @@ validado contra o Identra, como base.
   exemplo `"3"`). Versão desatualizada: `412`; ausente: `428`.
 - **Prazo:** cada requisição tem 20 s; depois disso, ou com o armazenamento indisponível, `503`
   e nada é registrado.
+- **Limite de taxa:** políticas separadas de leitura (`GET`) e escrita (`POST`, `PATCH`, `DELETE`),
+  aplicadas por prefixo de IP pré-autenticação e por conta de serviço (`client_id`)
+  pós-autenticação. Exceder o limite responde `429 rate_limited` com cabeçalho `Retry-After`
+  dinâmico em segundos; em indisponibilidade do armazenamento de limite de taxa, `503`.
+- **Paginação:** em `GET /users` e `GET /clients`, `limit` vazio, repetido ou fora de `1..100`
+  retorna `400`.
 - **Atributos sensíveis** voltam como `"[SENSITIVE]"`.
 - **Auditoria:** escritas são registradas com o tipo de ator `client`.
 - Erros seguem RFC 9457 (`application/problem+json`); veja [Erros](/docs/referencia/erros/).

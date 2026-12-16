@@ -86,7 +86,9 @@ mesma ou em outra aplicação do domínio, não pede senha de novo. Encerrar a s
 revoga os tokens de atualização e os tokens de acesso emitidos nela. Um token de acesso JWT
 validado localmente pela API continua aceito até expirar; por isso a validade dele é curta.
 
-O usuário vê e encerra as próprias sessões em `{emissor}/account`.
+O usuário gerencia perfil, senha, MFA, sessões ativas e, quando ativada no domínio, a autoexclusão
+da conta em `{emissor}/account`. Alterações sensíveis exigem reautenticação reforçada (senha atual
+e código TOTP, se ativo).
 
 ## Autenticação multifator (MFA)
 

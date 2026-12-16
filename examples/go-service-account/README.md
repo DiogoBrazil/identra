@@ -21,11 +21,13 @@ O comando imprime as duas **chaves públicas** (JWK). As privadas nunca saem da 
 
 ## 2. Configure o Identra (console)
 
-1. **Aplicações → Nova aplicação**: `acme-sync`, **Confidencial (backend)**, marque
-   **Conta de serviço** e as permissões necessárias (por exemplo, `identra:users:read` e
-   `identra:users:write`).
+1. **Aplicações → Nova aplicação**: preencha **Identificador da aplicação (client_id)** com
+   `acme-sync`, **Nome de exibição** (por exemplo, `Acme Sync`, obrigatório), escolha
+   **Confidencial (backend)**, marque **Conta de serviço** e as permissões necessárias (por
+   exemplo, `identra:users:read` e `identra:users:write`).
 2. **Gerenciar credenciais**: registre a primeira JWK com a finalidade **client_auth** e a
-   segunda com **http_signature**, usando os `kid` impressos.
+   segunda com **http_signature**, usando os `kid` impressos. O cadastro de chaves exige
+   administrador global ou administrador do domínio com delegação de credenciais.
 
 ## 3. Rode
 
@@ -33,7 +35,7 @@ O comando imprime as duas **chaves públicas** (JWK). As privadas nunca saem da 
 cp .env.example .env     # emissor, client_id, caminhos e kids das chaves
 go run . token           # obtém um token e mostra as declarações
 go run . users list
-go run . users create -email ana@example.com -name "Ana Souza" -idempotency-key demo-ana-001
+go run . users create --email ana@example.com --name "Ana Souza" --idempotency-key demo-ana-001
 ```
 
 ## 4. Testes

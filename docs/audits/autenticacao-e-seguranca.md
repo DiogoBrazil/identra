@@ -1,6 +1,6 @@
 # Autenticação e segurança do Identra
 
-> **Baseline histórico:** esta análise descreve o commit indicado abaixo antes da evolução de segurança. Seus achados sobre Bearer, segredos compartilhados e ausência de DPoP/HTTP Signatures não representam o código atual; consulte [o registro de evolução](./security-evolution-status.md).
+> **Baseline histórico:** esta análise descreve o commit indicado abaixo antes da evolução de segurança. Seus achados sobre Bearer, segredos compartilhados e ausência de DPoP/HTTP Signatures não representam o código atual; consulte [o registro de evolução](./security-evolution-status.md), a auditoria de código mais recente em [auditoria-bughunter-2026-12-15.md](auditoria-bughunter-2026-12-15.md) e os ADRs vigentes ([ADR-0010](../adr/0010-perfil-de-seguranca-de-clients.md), [ADR-0011](../adr/0011-proxy-reverso-e-tls-do-backend.md) e [ADR-0014](../adr/0014-rate-limiting-hibrido.md)).
 
 **Revisão analisada:** `6cadf347ec522c9abf7dd5fd44b49d2b57dcf3ea`. Análise estática do servidor Go, da interface de autenticação, das migrações SQL e das dependências nas versões fixadas. Os valores abaixo são os do código e seus padrões. Configuração efetiva, privilégios do banco, terminação TLS, execução de testes e estado de uma instalação ficam fora da evidência desta leitura. Os caminhos e símbolos citados permitem conferir cada conclusão na revisão indicada.
 

@@ -1,5 +1,7 @@
 # Auditoria de segurança — Identra (revisão de código-fonte, white-box)
 
+> **Acompanhamento de remediação (2026-12-15, pós-`d5a5b5b`):** Nos commits `cecc4c5..98be992`, foram corrigidos ou mitigados **F-02** (recusa da `MASTER_KEY` e segredos de desenvolvimento publicados em `ENV=production`), **F-03** e **F-06** (rate limiting híbrido multi-dimensão com separação volume vs. falhas, `ip_id` + teto distribuído, `RateLimitLease.Refund` e estado global em PostgreSQL 19 para as 10 políticas críticas; ver [ADR-0014](../adr/0014-rate-limiting-hibrido.md)), **F-05** (`TRUSTED_PROXIES` obrigatório no binário em `ENV=production`, salvo `ALLOW_UNPROXIED_PRODUCTION=true`, ver [ADR-0011](../adr/0011-proxy-reverso-e-tls-do-backend.md) e [ADR-0014](../adr/0014-rate-limiting-hibrido.md)) e **F-07** (vínculo da solicitação de autorização ao navegador iniciador via `identra_login_binding` / `migrations/00020_login_binding.sql`, ver [ADR-0008](../adr/0008-claims-tokens-sessoes-e-recuperacao.md) e [ADR-0010](../adr/0010-perfil-de-seguranca-de-clients.md)). Permanecem abertos ou aceitos como risco/design: **F-01**, **F-04**, **F-08**, **F-09**, **F-10** e **F-11**. O corpo abaixo preserva integralmente o relatório original sobre `d5a5b5b`.
+
 - **Data:** 2026-12-15
 - **Alvo:** repositório `identra`, branch `adds-increased-security` (HEAD `d5a5b5b`)
 - **Método:** revisão estática de código (modo WAPT, grey/white-box) com as skills do Claude-BugHunter (`hunt-oauth`, `triage-validation` e correlatas). Cada achado passou pelo 7-Question Gate e pelo Pre-Severity Gate.

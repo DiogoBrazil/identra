@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 
-// End-to-end test against a REAL Identra (see README, "Teste de ponta a ponta"). It starts the SPA
+// End-to-end test against a REAL Identra (see README, "3. Testes"). It starts the SPA
 // and the example API (../go-resource-server) and logs in with E2E_EMAIL / E2E_PASSWORD.
 export default defineConfig({
 	testDir: 'e2e',

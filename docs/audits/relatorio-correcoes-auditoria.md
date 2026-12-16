@@ -1,5 +1,7 @@
 # Relatório técnico — Correções da auditoria independente de segurança
 
+> **Registro histórico (2026-12-13).** Os documentos de planejamento referenciados abaixo (`plano-evolucao-seguranca-identra.md` e `plano-correcoes-auditoria-seguranca.md`) foram consolidados nos ADRs e removidos do repositório. Em 2026-12-15, o rate limiting multi-instância e a configuração do `Caddyfile` evoluíram para o modelo híbrido descrito no [ADR-0014](../adr/0014-rate-limiting-hibrido.md) (ver também [auditoria-bughunter-2026-12-15.md](auditoria-bughunter-2026-12-15.md)).
+
 - **Data:** 2026-12-13
 - **Base:**
   - [auditoria-independente-evolucao-seguranca.md](auditoria-independente-evolucao-seguranca.md);

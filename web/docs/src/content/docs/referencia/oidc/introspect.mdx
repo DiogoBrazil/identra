@@ -48,3 +48,7 @@ Resposta real, consultada pela aplicação `acme-api`, que está no `aud` do tok
 `cnf.jkt` permite à API validar a prova DPoP de quem apresentou o token. Exemplo de cliente:
 [`go-service-account`](https://github.com/DiogoBrazil/identra/tree/main/examples/go-service-account),
 comando `introspect`.
+
+O endpoint aplica limite de taxa por prefixo de IP e por `client_id` (`429 temporarily_unavailable`
+com cabeçalho `Retry-After` dinâmico em segundos) e responde `503` em indisponibilidade da
+persistência de segurança.

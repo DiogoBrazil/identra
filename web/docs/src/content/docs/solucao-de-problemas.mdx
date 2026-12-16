@@ -66,7 +66,7 @@ description: "Sintomas comuns na integração com o Identra, suas causas e como 
 
 | Chamada | Resolução |
 |---|---|
-| Ao Identra (`/token`, `/userinfo`, `/revoke`) | Cadastre a origem exata da SPA (sem barra final) em **Origens permitidas (CORS)**; a alteração vale em até 30 s |
+| Ao Identra (`/token`, `/userinfo`, `/revoke`) | Cadastre a origem HTTPS exata da SPA (sem caminho, barra final ou wildcard; HTTP só em loopback) em **Origens permitidas (CORS)**; a alteração vale em até 30 s |
 | À sua API | Configure CORS na API aceitando `Authorization` e `DPoP` e expondo `WWW-Authenticate` |
 
 ## `/introspect` responde `{"active": false}` para um token válido
@@ -82,12 +82,39 @@ description: "Sintomas comuns na integração com o Identra, suas causas e como 
 - **Resolução:** chame `/userinfo` ou ative **Incluir declarações padrão no ID token**. Confira
   também o mapeamento em **Declarações padrão do token** do domínio e os escopos pedidos.
 
+## Login ou consentimento falha na própria página do Identra
+
+- **Causas:** cookies bloqueados no navegador, link de login/consentimento aberto em outro navegador
+  ou aba privada (quebrando o cookie `HttpOnly` `identra_login_binding` criado no `/authorize`), ou
+  pedido de autorização já concluído ou expirado (validade de 10 min).
+- **Resolução:** libere cookies para o domínio do Identra, conclua o fluxo no mesmo navegador que o
+  iniciou e, se tiver expirado, volte à aplicação para iniciar um novo login.
+
+## Respostas `429` ou `503`
+
+- **Causa (`429`):** limite de taxa atingido no endpoint. A resposta inclui o cabeçalho
+  `Retry-After` dinâmico em segundos.
+- **Resolução (`429`):** aguarde o intervalo de `Retry-After` (com backoff) e, se o Identra estiver
+  atrás de proxy reverso, confira se `TRUSTED_PROXIES` está configurado corretamente para que todos
+  os clientes não compartilhem o mesmo orçamento de IP.
+- **Causa e resolução (`503`):** indisponibilidade temporária do armazenamento de segurança (o
+  servidor opera em modo *fail-closed*). Tente novamente com backoff e verifique a conectividade do
+  Identra com o PostgreSQL.
+
 ## O link "Criar conta" não aparece
 
 - **Causa:** autocadastro desativado, ou domínio sem um atributo de e-mail publicado.
 - **Resolução:** publique os atributos do usuário com um campo de e-mail e ative **Permitir
   autocadastro de novos usuários**. O envio de e-mail precisa estar configurado na instância para
   o link de confirmação chegar.
+
+## O link "Esqueci minha senha" não chega
+
+- **Causas:** recuperação por e-mail desativada no domínio, envio de e-mail (SMTP) não configurado
+  na instância, ou o e-mail de recuperação da conta ainda não está **verificado** (por segurança, o
+  Identra não envia links de redefinição para endereços não verificados).
+- **Resolução:** confirme que **Permitir que usuários redefinam a senha por e-mail** está ativo no
+  domínio, que o SMTP da instância está funcionando e que o e-mail da conta já foi verificado.
 
 ## API de gerenciamento: `401 unauthorized` com "Valid HTTP message signature required"
 

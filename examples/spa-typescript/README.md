@@ -8,20 +8,25 @@ protegida. Todo o protocolo está em `src/oidc/` (sem bibliotecas de runtime):
 | `src/config.ts` | Lê a configuração pública (`VITE_*`) |
 | `src/oidc/pkce.ts` | PKCE S256 |
 | `src/oidc/dpop.ts` | Chave DPoP P-256 **não exportável** em IndexedDB, thumbprint (RFC 7638) e provas DPoP |
-| `src/oidc/client.ts` | Discovery, login (`/authorize` com `dpop_jkt`), callback, troca do code com o desafio `use_dpop_nonce`, verificação do ID token, sessão, renovação, `/userinfo` e logout |
+| `src/oidc/client.ts` | Discovery, login (`/authorize` com `dpop_jkt`), callback, troca do code com o desafio `use_dpop_nonce`, verificação do ID token, sessão (limpa automaticamente sessões expiradas sem refresh token), renovação, `/userinfo` (renova uma vez em `401`) e logout |
 | `src/api.ts` | `apiFetch`: chamada à sua API com `Authorization: DPoP` e prova com `ath`, renovação em 401 |
+| `src/main.ts` | Roteamento (`/callback` e tela inicial), renderização do perfil e retorno ao login em `login_required` |
 
 ## 1. Configure o Identra (console)
 
-No domínio de identidade, em **Aplicações → Nova aplicação**:
+1. No domínio de identidade, em **Aplicações → Nova aplicação**:
 
-- **Identificador da aplicação (client_id):** `acme-web`
-- **Tipo de aplicação:** Pública (SPA ou aplicativo móvel)
-- **URIs de redirecionamento:** `https://localhost:5173/callback`
-- **Redirecionamento após sair (logout):** `https://localhost:5173/`
-- **Origens permitidas (CORS):** `https://localhost:5173`
-- **Escopos permitidos:** `openid profile email offline_access orders:read`
-- **Audiências adicionais:** `acme-api` (o identificador da API de exemplo)
+   - **Identificador da aplicação (client_id):** `acme-web`
+   - **Nome de exibição:** `Acme Web` (obrigatório)
+   - **Tipo de aplicação:** Pública (SPA ou aplicativo móvel)
+   - **URIs de redirecionamento (uma por linha):** `https://localhost:5173/callback`
+   - **Escopos permitidos:** `openid profile email offline_access orders:read`
+
+2. Depois de cadastrar, abra **Editar aplicação** na aplicação criada e preencha:
+
+   - **Redirecionamento após sair (logout):** `https://localhost:5173/`
+   - **Origens permitidas (CORS):** `https://localhost:5173`
+   - **Audiências adicionais:** `acme-api` (o identificador da API de exemplo)
 
 O Identra só redireciona para URIs HTTPS, inclusive em `localhost`; por isso o servidor de
 desenvolvimento usa TLS com certificado autoassinado (`@vitejs/plugin-basic-ssl`). Aceite o

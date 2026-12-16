@@ -19,7 +19,7 @@ mesmos campos chegam como parâmetros de URL.
 | `unsupported_grant_type` | `/token` | Fluxo não suportado | Usar `authorization_code`, `refresh_token` ou `client_credentials` |
 | `access_denied` | Callback | Usuário recusou o consentimento | Informar o usuário |
 | `login_required` / `consent_required` | Callback | `prompt=none` sem sessão ou consentimento | Repetir sem `prompt=none` |
-| `temporarily_unavailable` | `/token`, `/introspect`, `/revoke` | Limite de taxa (`429`, `Retry-After: 60`) | Esperar e tentar de novo |
+| `temporarily_unavailable` | Todos | Limite de taxa (`429` com `Retry-After` dinâmico em segundos) ou indisponibilidade temporária da persistência de segurança em modo *fail-closed* (`503`) | Respeitar `Retry-After` no `429` e tentar de novo com backoff no `503` |
 
 ## Desafios `WWW-Authenticate`
 
@@ -63,8 +63,8 @@ O código está no fim do `type`. Códigos que a API usa:
 | 412 | `schema_not_published` | Domínio sem atributos do usuário publicados |
 | 413 | `request_too_large` | Corpo grande demais |
 | 428 | `version_required` | Falta `If-Match` |
-| 429 | `rate_limited` | Limite de taxa |
-| 503 | `temporarily_unavailable` | Prazo de 20 s esgotado ou armazenamento indisponível |
+| 429 | `rate_limited` | Limite de taxa; respeite o cabeçalho `Retry-After` dinâmico em segundos |
+| 503 | `temporarily_unavailable` | Prazo de 20 s esgotado ou armazenamento indisponível (incluindo o de limite de taxa, em modo *fail-closed*) |
 
 Mensagens de `detail` observadas na assinatura e no token:
 

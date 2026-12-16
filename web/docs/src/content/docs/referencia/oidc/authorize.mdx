@@ -21,7 +21,7 @@ páginas (login, cadastro, MFA, consentimento) e, ao final, para o `redirect_uri
 | `response_type` | Sim | `code` |
 | `client_id` | Sim | Identificador da aplicação |
 | `redirect_uri` | Sim | Idêntico a uma das **URIs de redirecionamento**; HTTPS |
-| `scope` | Sim | Com `openid`. Escopos próprios (como `orders:read`) só passam se estiverem em **Escopos permitidos**; os desconhecidos são descartados sem erro. Os escopos padrão do OpenID Connect são aceitos (veja a nota abaixo) |
+| `scope` | Sim | Com `openid` (sempre aceito). Os demais — inclusive `profile`, `email`, `phone`, `address` e escopos próprios — só passam se estiverem em **Escopos permitidos**; o restante é descartado sem erro (veja a nota abaixo) |
 | `code_challenge` | Sim | `BASE64URL(SHA256(code_verifier))` |
 | `code_challenge_method` | Sim | `S256` |
 | `dpop_jkt` | Sim | Thumbprint RFC 7638 da chave DPoP que fará a troca do code |
@@ -70,3 +70,15 @@ refresh token. Escopos descartados não aparecem na tela de consentimento nem no
 
 Se o `client_id` ou o `redirect_uri` forem inválidos (incluindo URI `http://`), o Identra **não**
 redireciona: mostra a mensagem de erro na própria página.
+
+## Vinculação ao navegador, isolamento e limite de taxa
+
+- **Cookie `identra_login_binding`:** ao aceitar `/authorize`, o Identra grava um cookie `HttpOnly`
+  (`Path=/realms/{slug}`, `SameSite=Lax`, validade de 10 min) para garantir que o login e o
+  consentimento ocorram no mesmo navegador que iniciou o fluxo. Se cookies estiverem bloqueados, se
+  o link for aberto em outro navegador/aba privada ou se a autorização já tiver sido concluída ou
+  expirada, o fluxo é recusado na própria página do Identra.
+- **Isolamento (`Cross-Origin-Opener-Policy: same-origin`):** inicie o login com redirecionamento
+  completo do navegador; evite popups que dependam de `window.opener`.
+- **Limite de taxa:** protegido por prefixo de IP e por `client_id` (`429 temporarily_unavailable`
+  com cabeçalho `Retry-After` dinâmico em segundos; `503` em indisponibilidade da persistência).

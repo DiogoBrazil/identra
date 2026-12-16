@@ -6,9 +6,18 @@ import { Aside } from '@astrojs/starlight/components';
 import Snippet from '../../../components/Snippet.astro';
 import Shot from '../../../components/Shot.astro';
 
-Onde encontrar cada valor no console e em que variável ele entra nos exemplos. Os nomes de
-variáveis são os dos [exemplos executáveis](https://github.com/DiogoBrazil/identra/tree/main/examples); use os
-que fizerem sentido no seu projeto.
+Onde encontrar cada valor no console e em que variável ele entra nas **aplicações de exemplo**
+(frontend, API e conta de serviço). Os nomes de variáveis são os dos
+[exemplos executáveis](https://github.com/DiogoBrazil/identra/tree/main/examples); use os que
+fizerem sentido no seu projeto.
+
+<Aside type="note" title="Variáveis do servidor Identra">
+Esta página trata apenas das variáveis das aplicações integradas. As variáveis de operação do
+**servidor Identra** (`TRUSTED_PROXIES`, `ALLOW_UNPROXIED_PRODUCTION`, `RATE_LIMIT_*`, exigências
+de `ENV=production` e SMTP) ficam em
+[`.env.example`](https://github.com/DiogoBrazil/identra/blob/main/.env.example) e em
+[`docs/OPERATIONS.md`](https://github.com/DiogoBrazil/identra/blob/main/docs/OPERATIONS.md).
+</Aside>
 
 <Shot name="client-integration-endpoints" alt="Tela Integração OpenID Connect com o emissor e os endpoints do domínio acme." caption="Aplicações → ícone Integração OpenID Connect: o emissor e todos os endpoints." />
 

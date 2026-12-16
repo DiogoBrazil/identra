@@ -18,7 +18,24 @@ All notable changes to this project will be documented in this file.
   - **Duplicate creation (medium).** `POST /api/v1/users` with an existing unique attribute answered `503` instead of `409`. When PostgreSQL aborts the idempotent transaction with a client error, Identra now returns that error unrecorded.
   - **Proxy routing.** Admin/public host routing honours `X-Forwarded-Host` only from `TRUSTED_PROXIES`, as signature verification already did. Previously a proxy that rewrites `Host` (Caddy ≥ 2.11 with HTTPS upstreams) broke the split.
   - **Non-canonical paths.** Paths such as `//`, `/./` or `/../` are refused with `400` instead of being redirected.
-- `TRUSTED_PROXIES` is required in `compose.prod.yml`.
+- Production startup fail-fast checks (`ENV=production`):
+  - `TRUSTED_PROXIES` is required by the binary itself (unless `ALLOW_UNPROXIED_PRODUCTION=true` is explicitly set for direct deployments) as well as in `compose.prod.yml`.
+  - `RATE_LIMIT_ENABLED=false` is refused.
+  - The published development `MASTER_KEY` and `ADMIN_PASSWORD` (`AdminIdentra@123`) from `.env.example` / `compose.yml` are refused.
+- Hybrid Token Bucket / GCRA rate limiting (`migrations/00021_rate_limit_buckets.sql`):
+  - 64-shard in-memory `golang.org/x/time/rate` limiter with penalty-aware admission control (never evicting actively penalized buckets) for high-throughput routes, plus shared PostgreSQL `LOGGED` `rate_limit_buckets` (fail-closed `503 temporarily_unavailable` on DB outage) for critical auth, MFA, registration, password reset, verification, and admin auth flows.
+  - Keyed HKDF/HMAC-SHA256 bucket digests derived from `MASTER_KEY` and IPv6 `/64` prefix normalization (`internal/shared/ipkey`) so PII and client IPs are never stored in plaintext.
+  - Per-endpoint policies with dynamic `Retry-After` headers, individualized by `(ip_prefix, identifier)`, canonical `user_id`, `client_id`, `sub`, `session`, or `admin_id`, with read/write separation on the management and admin APIs and failure-token refunds on valid sign-in.
+  - `RATE_LIMIT_*` environment configuration and per-policy overrides (`RATE_LIMIT_POLICY_<KEY>_RATE/_BURST`), structured `rate_limit_exceeded` / `rate_limit_store_unavailable` logs, and low-cardinality Prometheus metrics (`identra_ratelimit_*` plus HTTP `429` status class).
+- OIDC browser login-binding cookie (`identra_login_binding`, `Path=/realms/{slug}`, `HttpOnly`, `SameSite=Lax`, 10 min; SHA-256 stored on `auth_requests` via `migrations/00020_login_binding.sql`) defeating authorization-code injection and login CSRF.
+- Step-up re-authentication on `/account` and verified-only password recovery:
+  - First-time TOTP enrollment requires the current password; changing a login identifier or recovery e-mail requires the current password plus an active TOTP or recovery code when MFA is enabled.
+  - Password reset links are sent strictly to verified recovery e-mail addresses.
+- HTTP transport & proxy hardening:
+  - `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin` on all responses, plus `Cache-Control: no-store` on JSON and RFC 9457 problem responses.
+  - `/logout/confirm` reflects `post_logout_redirect_uri` into CSP `form-action` only when registered for the client.
+  - Trusted `client_ip` (resolved via `TRUSTED_PROXIES`) recorded in HTTP access logs and audit event metadata.
+  - Hardened `deploy/caddy/Caddyfile`: external `404` on `/healthz`, `/readyz`, and `/metrics` (`@internal_probes`), `max_header_size 16KiB`, explicit server `timeouts`, and `trusted_proxies_strict` guidance.
 - Realm logos (ADR-0012):
   - The format is detected from the content (PNG, JPEG or WebP; never SVG).
   - Dimensions are checked before decoding.
@@ -27,6 +44,11 @@ All notable changes to this project will be documented in this file.
   - Logos are kept in `realm_logos` under row-level security.
 
 ### Added
+- Optional per-realm account self-deletion (`self_deletion_enabled`, opt-in) on `/account` requiring current password + active MFA, atomically revoking sessions/tokens and dispatching Back-Channel Logout.
+- Offline Master Key rotation (`identra rotate-master-key --timeout`) atomically re-encrypting signing keys, active and pending TOTP secrets (users and administrators), encrypted outbox recipients/payloads, rebuilding sensitive HMAC unique/login indexes (`user_unique_attributes`), and clearing `rate_limit_buckets`.
+- Transactional outbox job leases (`migrations/00018_outbox_claims.sql`) and authorization-code lookup index (`migrations/00019_authorization_code_lookup.sql`).
+- Ephemeral PostgreSQL 19 integration runner `scripts/test-integration.sh` (`make test-integration`), automatically provisioning both the main test database and the isolated `identra_rotation` database in Docker mode.
+- Grafana k6 load & rate-limiting validation script (`tests/load/ratelimit.js`) and `rate_limiting_through_caddy_and_two_instances` topology test covering cross-instance PostgreSQL limits, NAT/CGNAT isolation, realm isolation, client isolation, and Token Bucket refill.
 - Developer portal "Copiar para LLM": each integration flow (SPA, resource server, service account) is built into one Markdown file at `/docs/llm/<flow>.md`, with the example code, Mermaid diagrams, the shared reference and, for service accounts, the management OpenAPI spec. A button on the flow pages copies it; `/docs/llms.txt` lists the files.
 - Public developer portal at `/docs/` (ADR-0013), in PT-BR, embedded in the binary and served on both hosts with its own CSP (script hashes, no `unsafe-inline` scripts):
   - quickstart with screenshots of a local Identra;
@@ -129,11 +151,11 @@ All notable changes to this project will be documented in this file.
 - The account page crashed when the display name started with a non-ASCII letter alone, such as `É`.
 - Security: a database error while checking claim sources answered `400` with the internal error message; it now answers `500` without details.
 - Signing in from a browser now returns to the client: the login, MFA, consent, registration and recovery pages of an authorization add the origin of its validated `redirect_uri` to CSP `form-action`. Browsers apply `form-action` to the redirect chain after the form POST, and with `'self'` alone they blocked the final hop to the client.
-- Security: TOTP and recovery codes are limited to 5 attempts per 5 minutes per user; exceeding it ends the MFA challenge.
-- Security: administrator sign-in is rate limited per IP and e-mail (`429 rate_limited`) and refuses a replayed TOTP code.
-- Security: the account rate limit normalizes the identifier like the lookup does, so case and Unicode variants share one budget.
+- Security: TOTP and recovery codes enforce a shared PostgreSQL GCRA limit (`auth.mfa.verify` / `admin.mfa.verify`: burst 5, +1/60 s per account plus a complementary IP cap); exceeding it rejects attempts with `429` and ends the MFA challenge when exhausted.
+- Security: administrator sign-in is rate limited with separate volume (`admin.login.volume`), shared failure (`admin.login.fail`, refunded on valid password), and MFA (`admin.mfa.verify`) policies (`429 rate_limited` + dynamic `Retry-After`) and refuses replayed TOTP codes.
+- Security: the account rate limit normalizes the identifier like the lookup does (including canonical `user_id`), so case, Unicode, and multi-identifier variants share one budget.
 - Security: the client IP is taken from the right of `X-Forwarded-For`, skipping trusted proxies, so a client cannot forge it.
-- Security: completing a password reset verifies the e-mail only if the link was mailed to the current address.
+- Security: password reset links are only sent to verified recovery e-mail addresses and are refused if the recovery address changes before use.
 - Security: forgot-password answers before the account lookup, so response time does not reveal which accounts exist.
 - Security: SSRF protection also blocks CGNAT, reserved, benchmarking and NAT64 ranges.
 - Security: a first-enrollment MFA challenge could replace an already active TOTP factor; it is now refused once a factor is active.
@@ -145,7 +167,7 @@ All notable changes to this project will be documented in this file.
 - Security: refresh grants kept scopes removed from the client's `allowed_scopes`.
 - Security: login CSRF on administrator sign-in, and logout confirmation accepted a POST without an anti-forgery token when the browser sent no `Sec-Fetch-Site`.
 - Security: `/token` and `/introspect` had no rate limit; re-proving the current password (password change, MFA management, administrator enrollment) had no attempt limit; CPF and phone formatting variants had separate sign-in budgets.
-- Security: the in-memory rate limiter could grow past its cap under a flood of distinct keys; it now evicts the least recently seen buckets.
+- Security: the in-memory rate limiter is bounded by `RATE_LIMIT_MEMORY_MAX_BUCKETS` across 64 shards with penalty-aware admission control that evicts idle/expired buckets without dropping actively penalized ones under a key flood.
 - Security: zoned IPv6 addresses bypassed the SSRF prefix blocklist.
 - The notification worker could not claim or complete realm-scoped jobs under row-level security, so realm e-mails (password reset) stayed pending (migration `00010`).
 

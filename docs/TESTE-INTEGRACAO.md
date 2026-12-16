@@ -299,9 +299,14 @@ O que acontece por trás:
 | Mesma requisição assinada reenviada (mesma ou outra instância) | `401` |
 
 As escritas de gestão devem usar fixtures isoladas e identidade M2M com apenas a permissão
-necessária. A suíte PostgreSQL `tests/integration/management_api_test.go` verifica assinatura,
-digest, idempotência, conflitos e mutações. A criação pelo client Go (`identra:users:write`,
-client separado) é executada contra a instância real na qualificação M2M (seção 6).
+necessária. O alvo `make test-integration` (`scripts/test-integration.sh`) sobe um container
+efêmero do PostgreSQL 19 (incluindo um banco dedicado `identra_rotation`) e executa as suítes
+de integração, entre elas `tests/integration/management_api_test.go` (assinatura, digest,
+idempotência, conflitos e mutações), `tests/integration/ratelimit_postgres_test.go` (GCRA
+compartilhado, reembolso e fail-closed), `tests/integration/offline_rotation_test.go` (rotação
+offline da `MASTER_KEY`) e `tests/integration/notification_outbox_test.go` (leases do outbox). A
+criação pelo client Go (`identra:users:write`, client separado) é executada contra a instância
+real na qualificação M2M (seção 6).
 
 Limitações deste roteiro local: uma instância do Identra, sem proxy. A seção 6 cobre duas
 instâncias, proxy TLS e réplica entre instâncias. Fuzzing, `govulncheck` e medição de capacidade
@@ -333,17 +338,24 @@ docker run --rm --network identra-topology_edge --env-file deploy/caddy/out/live
   -v /tmp/live.test:/live.test:ro gcr.io/distroless/static-debian12:nonroot /live.test -test.v \
   -test.run TestLiveManagementQualification   # + -e IDENTRA_LIVE_DURATION=10m -e IDENTRA_LIVE_RATE=12 para carga sustentada
 
+# teste de carga e validação de rate limiting com Grafana k6 (usando o realm provisionado)
+k6 run --insecure-skip-tls-verify \
+  -e BASE_URL=https://sso.identra.test:8443 \
+  -e REALM=<slug-do-realm-provisionado> \
+  tests/load/ratelimit.js
+
 make topology-down      # remove containers e volumes (somente dados de teste)
 ```
 
 | Verificação | Onde |
 |---|---|
-| TLS cliente → Caddy verificado só com a CA exportada; sem ela, falha | `tests/topology` (`tls_is_verified`), navegador (`ERR_CERT_AUTHORITY_INVALID`) |
-| TLS Caddy → Identra verificado (`tls_trust_pool`), backends sem porta publicada | `deploy/caddy/Caddyfile`, `compose.yml` |
+| TLS cliente → Caddy verificado só com a CA exportada; sem ela, falha; probes internos (`/healthz`, `/readyz`, `/metrics`) bloqueados externamente com `404` | `tests/topology` (`tls_is_verified`), `deploy/caddy/Caddyfile`, navegador (`ERR_CERT_AUTHORITY_INVALID`) |
+| TLS Caddy → Identra verificado (`tls_trust_pool`), limites de cabeçalho/timeouts (`max_header_size 16KiB`, `timeouts`) e backends sem porta publicada | `deploy/caddy/Caddyfile`, `deploy/caddy/compose.yml` |
 | Separação admin/público com `Host` reescrito pelo Caddy | `hosts_and_discovery` |
 | `client_credentials` com nonce, gestão assinada, idempotência, duplicidade `409` | `signed_management_requests` |
 | Réplica idêntica recusada em qualquer instância | `replay_across_instances_is_rejected`, qualificação M2M |
 | `X-Forwarded-*` forjado pelo cliente sem efeito | `client_forwarding_headers_are_ignored` |
 | `//`, `%2F`, `%2e%2e`, `\`, `/./` → `400` | `ambiguous_paths_are_rejected` |
+| Rate limiting compartilhado em PostgreSQL entre duas instâncias, isolamento NAT/CGNAT, isolamento entre realms/clients e recarga gradual Token Bucket | `rate_limiting_through_caddy_and_two_instances`, `tests/load/ratelimit.js` |
 | Queda de uma instância sem reenvio de POST | `failover_without_resending` |
 | Login, consentimento, code + DPoP + nonce, API com DPoP, refresh, logout | `tests/topology/browser-flow.cjs` |

@@ -32,7 +32,7 @@ O salto proxy → Identra também não tinha proteção de transporte própria.
      - há mais de um `Host`, `X-Forwarded-Host` ou `X-Forwarded-Proto`;
      - o `X-Forwarded-Host` vem encadeado (com vírgula);
      - o esquema ou a autoridade diverge da URL pública configurada.
-   - No `compose.prod.yml`, `TRUSTED_PROXIES` é obrigatório.
+   - Em `ENV=production`, o próprio binário exige `TRUSTED_PROXIES` configurado (salvo `ALLOW_UNPROXIED_PRODUCTION=true` para implantações diretas) e `RATE_LIMIT_ENABLED=true`; no `compose.prod.yml`, `TRUSTED_PROXIES` também é obrigatório.
 2. **Caminhos ambíguos.** O Identra recusa com `400`, em vez de redirecionar ou normalizar:
    - caminhos não canônicos (`//`, `/./`, `/../`, segmento final `.`);
    - escapes de separador (`%2F`, `%5C`, `%2e`);
@@ -51,8 +51,13 @@ O salto proxy → Identra também não tinha proteção de transporte própria.
    - O certificado é girado com reinício.
 4. **O Identra não depende de um proxy específico.** O contrato exigido está em
    `docs/OPERATIONS.md` §10. A topologia em `deploy/caddy/` (Caddy 2.11.4 fixado por digest,
-   CA local, duas instâncias, backends HTTPS verificados por `tls_trust_pool`) é o exemplo
-   **efetivamente testado** (`make topology-up topology-test topology-browser`).
+   sem módulos externos, CA local, duas instâncias, backends HTTPS verificados por
+   `tls_trust_pool`) é o exemplo **efetivamente testado**
+   (`make topology-up topology-test topology-browser`). No `Caddyfile`:
+   - `max_header_size 16KiB` e `timeouts` (`read_header 5s`, `read_body 30s`, `write 30s`,
+     `idle 60s`) protegem a borda de transporte;
+   - `@internal_probes path /healthz /readyz /metrics` responde `404` para clientes externos,
+     enquanto o `health_uri /healthz` interno do Caddy continua alcançando diretamente os backends.
 5. **Sem reenvio após o round trip.** Proxies não devem repetir uma requisição que já chegou a
    um backend:
    - a cópia seria recusada como replay (assertion, proof, assinatura);
@@ -60,7 +65,7 @@ O salto proxy → Identra também não tinha proteção de transporte própria.
 
    O reenvio só é admitido para falhas de conexão, antes de a requisição ser escrita. No Caddy,
    isso se configura com ``lb_retry_match expression `false` ``, `lb_try_duration`,
-   `dial_timeout` e health checks ativos e passivos.
+   `dial_timeout` e health checks ativos (`health_uri /healthz`) e passivos.
 
 ## Consequências
 
@@ -68,14 +73,18 @@ O salto proxy → Identra também não tinha proteção de transporte própria.
   - o mesmo contrato vale para qualquer proxy;
   - o salto interno pode ter TLS verificado sem software adicional;
   - forjar `X-Forwarded-*` ou `Host` não altera a identidade do destino;
-  - réplicas compartilham o estado de replay no PostgreSQL, e uma réplica de requisição entre
-    instâncias é recusada (comprovado na topologia).
+  - réplicas compartilham o estado de replay e os 10 limites críticos de rate limiting no
+    PostgreSQL; tanto replay entre instâncias quanto força bruta distribuída e isolamento entre
+    realms são comprovados na topologia multi-instância (`tests/topology/topology_test.go`,
+    [ADR-0014](0014-rate-limiting-hibrido.md)).
 - **Negativas:**
   - o operador gerencia os certificados do backend;
   - `TRUSTED_PROXIES` errado faz todos os clientes atrás do proxy compartilharem o mesmo
     limite de requisições, ou permite que um peer não confiável influencie a autoridade
     verificada;
-  - o limitador de requisições é por instância.
+  - no modelo híbrido de rate limiting ([ADR-0014](0014-rate-limiting-hibrido.md)), as 10
+    políticas críticas de autenticação/abuso são compartilhadas globalmente via PostgreSQL 19,
+    enquanto as 16 políticas de alta vazão (`ScopeLocal`) permanecem por instância.
 - **Dependem da infraestrutura real (não comprovados localmente):**
   - CA e certificados corporativos;
   - proxies e balanceadores gerenciados;
