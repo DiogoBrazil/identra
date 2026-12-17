@@ -579,6 +579,7 @@ code, pre, kbd, .font-mono {
 }
 
 .check-option input[type="checkbox"] {
+  flex-shrink: 0;
   inline-size: 1.125rem;
   block-size: 1.125rem;
   accent-color: var(--brand);

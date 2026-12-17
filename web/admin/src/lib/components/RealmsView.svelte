@@ -105,6 +105,7 @@
   let editClaims = $state<Record<string, string>>({});
   let editResetEnabled = $state(false);
   let editRecoveryAttr = $state('');
+  let editEmailChangeConfirmation = $state<'without_mfa' | 'never'>('without_mfa');
   let editSchemaAttrs = $state<AttributeDefinition[]>([]);
   let editSchemaLoaded = $state(false);
   let serverInfo = $state<ServerInfo | null>(null);
@@ -200,6 +201,7 @@
     editClaims = { ...(r.settings.standard_claims ?? {}) };
     editResetEnabled = r.settings.password_reset_enabled;
     editRecoveryAttr = r.settings.recovery_email_attribute ?? '';
+    editEmailChangeConfirmation = r.settings.email_change_current_confirmation ?? 'without_mfa';
     editSchemaAttrs = [];
     editSchemaLoaded = false;
     editModal?.open();
@@ -299,7 +301,8 @@
           session_idle_seconds: editIdleTouched ? editIdleMinutes * 60 : editIdleOriginal,
           standard_claims: editClaimsMode === 'custom' ? { ...editClaims } : null,
           password_reset_enabled: editResetEnabled,
-          recovery_email_attribute: editRecoveryAttr || undefined
+          recovery_email_attribute: editRecoveryAttr || undefined,
+          email_change_current_confirmation: editEmailChangeConfirmation
         },
         theme: {
           ...editing.theme,
@@ -1004,7 +1007,7 @@
       {/if}
       <div>
         <label for="edit-realm-recovery" class="field-label">Atributo de e-mail</label>
-        <span class="field-hint">Os usuários precisam confirmar este e-mail antes de entrar. Ele também recebe os links de recuperação de senha.</span>
+        <span class="field-hint">Os usuários confirmam este e-mail por link, e ele recebe a recuperação de senha. Se for o identificador de login, só entra quem já confirmou.</span>
         <select id="edit-realm-recovery" bind:value={editRecoveryAttr} class="select-field" disabled={editSchemaLoaded && emailAttrs.length === 0}>
           {#each emailAttrs as a}<option value={a.name}>{a.label} ({a.name})</option>{/each}
         </select>
@@ -1016,6 +1019,14 @@
         <input type="checkbox" bind:checked={editResetEnabled} disabled={!editRecoveryAttr} />
         <span>Permitir que usuários redefinam a senha por e-mail</span>
       </label>
+      <div>
+        <label for="edit-realm-email-change" class="field-label">Confirmação pelo e-mail atual ao trocar de e-mail</label>
+        <span class="field-hint">Quando o próprio usuário troca o e-mail, o novo endereço sempre confirma e o atual sempre é avisado e pode cancelar. Um autenticador só dispensa a confirmação do e-mail atual 7 dias depois de ativado.</span>
+        <select id="edit-realm-email-change" bind:value={editEmailChangeConfirmation} class="select-field" disabled={!editRecoveryAttr}>
+          <option value="without_mfa">Exigir em contas sem autenticador (recomendado)</option>
+          <option value="never">Nunca exigir, apenas avisar</option>
+        </select>
+      </div>
     </fieldset>
     </fieldset>
   </form>

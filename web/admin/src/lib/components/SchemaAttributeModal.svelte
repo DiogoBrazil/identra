@@ -1,14 +1,17 @@
 <script lang="ts">
   import {
+    IDENTITY_TYPES,
     LOGIN_TYPES,
     MAX_ARRAY,
     MAX_STRING,
     PRESETS,
     TEXT_TYPES,
     TYPE_OPTIONS,
+    UNIQUE_TYPES,
     attributeErrorDetails,
     blankAttribute,
     cloneEditable,
+    identityTypeOwner,
     toEditable,
     type AttrType,
     type EditableAttribute
@@ -45,6 +48,8 @@
   );
   const errors = $derived(attributeErrorDetails(draft, [...others, draft]));
   const hasErrors = $derived(errors.all.length > 0);
+  const currentLogin = $derived(others.find((a) => a.def.login_identifier));
+  const isIdentityType = $derived(IDENTITY_TYPES.includes(draft.def.type));
   const existingNames = $derived(new Set(existingAttrs.map((a) => a.def.name)));
 
   export function openCreate(newKey: number, nextOrder: number) {
@@ -63,13 +68,16 @@
 
   function applyPreset(partial: Partial<AttributeDefinition> & { name: string; label: string; type: AttrType }) {
     const base = { ...blankAttribute(draft.def.display_order), ...partial };
+    // Presets never take the login over from an attribute that already has it.
+    if (currentLogin) base.login_identifier = false;
     draft = toEditable(base, false, draft.key);
   }
 
   function setType(t: AttrType) {
     draft.def.type = t;
     if (!LOGIN_TYPES.includes(t)) draft.def.login_identifier = false;
-    if (!TEXT_TYPES.includes(t)) draft.def.unique = false;
+    if (IDENTITY_TYPES.includes(t)) draft.def.unique = true;
+    else if (!UNIQUE_TYPES.includes(t)) draft.def.unique = false;
     if (t !== 'email' && t !== 'phone') draft.def.verification_required = false;
   }
 
@@ -135,12 +143,13 @@
         </div>
         <div class="flex flex-wrap gap-1.5">
           {#each PRESETS as preset (preset.id)}
-            {@const alreadyUsed = existingNames.has(preset.def.name)}
+            {@const typeOwner = identityTypeOwner(preset.def.type, others)}
+            {@const alreadyUsed = existingNames.has(preset.def.name) || Boolean(typeOwner)}
             <button
               type="button"
               disabled={alreadyUsed}
               onclick={() => applyPreset(preset.def)}
-              title={alreadyUsed ? `"${preset.def.name}" já está definido` : `Aplicar modelo ${preset.def.label}`}
+              title={typeOwner ? `"${typeOwner.def.name}" já é do tipo ${preset.def.label}` : alreadyUsed ? `"${preset.def.name}" já está definido` : `Aplicar modelo ${preset.def.label}`}
               class={`btn btn-sm min-block-size-8 py-1 px-2.5 text-xs ${
                 alreadyUsed ? 'btn-ghost text-[#656b75]' : 'btn-secondary'
               }`}
@@ -253,7 +262,8 @@
               onchange={(e) => setType((e.currentTarget as HTMLSelectElement).value as AttrType)}
             >
               {#each TYPE_OPTIONS as opt (opt.value)}
-                <option value={opt.value}>{opt.label}</option>
+                {@const owner = identityTypeOwner(opt.value, others)}
+                <option value={opt.value} disabled={Boolean(owner)}>{opt.label}{owner ? ` (já usado em ${owner.def.name || owner.def.label})` : ''}</option>
               {/each}
             </select>
             {#if draft.published}<span class="field-hint mt-1">Imutável após publicação.</span>{/if}
@@ -287,10 +297,11 @@
           <label class="check-option">
             <input
               type="checkbox"
-              bind:checked={draft.def.unique}
-              disabled={draft.def.login_identifier || !TEXT_TYPES.includes(draft.def.type)}
+              checked={draft.def.unique || isIdentityType}
+              onchange={(e) => { draft.def.unique = (e.currentTarget as HTMLInputElement).checked; }}
+              disabled={draft.def.login_identifier || isIdentityType || !UNIQUE_TYPES.includes(draft.def.type)}
             />
-            <span>Valor único no domínio de identidade</span>
+            <span>Valor único no domínio de identidade{isIdentityType ? ' (sempre, neste tipo)' : ''}</span>
           </label>
           <label class="check-option">
             <input
@@ -351,7 +362,10 @@
             <span>Usuário pode editar</span>
           </label>
           <p class="pt-2 text-xs text-[#656b75] leading-relaxed">
-            Campos marcados como identificadores de login tornam-se automaticamente obrigatórios e únicos no domínio de identidade.
+            O domínio tem um único identificador de login, sempre obrigatório e único.
+            {#if currentLogin}
+              Hoje é "{currentLogin.def.name || currentLogin.def.label}"; marcar este atributo o substitui.
+            {/if}
           </p>
         </fieldset>
       </div>

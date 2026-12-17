@@ -145,9 +145,9 @@
         meta: `${publishedCount} publicados · ${draftNewCount} novos`
       },
       {
-        label: 'Identificadores de login',
+        label: 'Identificador de login',
         value: loginAttrs.length,
-        meta: loginAttrs.length ? loginAttrs.map((a) => a.def.name || a.def.label).join(', ') : 'Defina ao menos 1'
+        meta: loginAttrs.length ? loginAttrs.map((a) => a.def.name || a.def.label).join(', ') : 'Defina 1'
       },
       {
         label: 'Obrigatórios e únicos',
@@ -189,6 +189,11 @@
   });
 
   function handleSaveAttr(saved: EditableAttribute, isNew: boolean) {
+    if (saved.def.login_identifier) {
+      attrs = attrs.map((a) =>
+        a.key !== saved.key && a.def.login_identifier ? { ...a, def: { ...a.def, login_identifier: false } } : a
+      );
+    }
     if (isNew) {
       attrs = [...attrs, saved];
       const nextTotal = Math.max(1, Math.ceil(attrs.length / PAGE_SIZE));

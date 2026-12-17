@@ -147,7 +147,7 @@
                     <input
                       id={previewID}
                       class="input-field"
-                      placeholder={f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
+                      placeholder={f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'cnpj' ? '00.000.000/0000-00' : f.type === 'phone' ? '+5511999998888' : ''}
                     />
                   {/if}
                 {/if}
@@ -205,7 +205,7 @@
                           <input
                             id={previewID}
                             class="input-field"
-                            placeholder={f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : ''}
+                            placeholder={f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'cnpj' ? '00.000.000/0000-00' : f.type === 'phone' ? '+5511999998888' : ''}
                           />
                         {/if}
                         {#if f.description}
@@ -237,7 +237,7 @@
                         {/if}
                       </dt>
                       <dd class="text-xs text-[#141619] font-mono">
-                        {f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'phone' ? '+5511999998888' : f.type === 'boolean' ? 'Sim' : 'Valor do atributo'}
+                        {f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'cnpj' ? '00.000.000/0000-00' : f.type === 'phone' ? '+5511999998888' : f.type === 'boolean' ? 'Sim' : 'Valor do atributo'}
                       </dd>
                     </div>
                   {/each}

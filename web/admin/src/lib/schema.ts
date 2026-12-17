@@ -31,14 +31,18 @@ export const MAX_ATTRIBUTES = 50;
 export const MAX_STRING = 2048;
 export const MAX_ENUM = 100;
 export const MAX_ARRAY = 50;
-export const LOGIN_TYPES: AttrType[] = ['string', 'email', 'phone', 'cpf'];
-export const TEXT_TYPES: AttrType[] = ['string', 'email', 'phone', 'cpf'];
+export const LOGIN_TYPES: AttrType[] = ['string', 'email', 'phone', 'cpf', 'cnpj'];
+export const TEXT_TYPES: AttrType[] = ['string', 'email', 'phone', 'cpf', 'cnpj'];
+/** One attribute of each per realm, always unique. */
+export const IDENTITY_TYPES: AttrType[] = ['email', 'phone', 'cpf', 'cnpj'];
+export const UNIQUE_TYPES: AttrType[] = [...TEXT_TYPES, 'integer', 'date', 'datetime'];
 
 export const TYPE_OPTIONS: { value: AttrType; label: string }[] = [
   { value: 'string', label: 'Texto' },
   { value: 'email', label: 'E-mail' },
   { value: 'phone', label: 'Telefone (E.164)' },
   { value: 'cpf', label: 'CPF' },
+  { value: 'cnpj', label: 'CNPJ' },
   { value: 'integer', label: 'Número inteiro' },
   { value: 'decimal', label: 'Número decimal' },
   { value: 'boolean', label: 'Sim / não' },
@@ -94,12 +98,26 @@ export const PRESETS: {
     }
   },
   {
+    id: 'cnpj',
+    buttonLabel: '+ CNPJ',
+    def: {
+      name: 'cnpj',
+      label: 'CNPJ',
+      type: 'cnpj',
+      unique: true,
+      searchable: true,
+      editable_by_user: false,
+      description: 'Com ou sem pontuação. Aceita o formato com letras.'
+    }
+  },
+  {
     id: 'phone_number',
     buttonLabel: '+ Telefone',
     def: {
       name: 'phone_number',
       label: 'Telefone',
       type: 'phone',
+      unique: true,
       searchable: true,
       editable_by_user: true,
       description: 'Formato internacional E.164 (ex.: +5511999998888).'
@@ -127,6 +145,11 @@ export const PRESETS: {
     }
   }
 ];
+
+/** The attribute that already takes an identity type, if any. */
+export function identityTypeOwner(t: AttrType, others: EditableAttribute[]): EditableAttribute | undefined {
+  return IDENTITY_TYPES.includes(t) ? others.find((o) => o.def.type === t) : undefined;
+}
 
 export function typeLabel(t: AttrType): string {
   return TYPE_OPTIONS.find((o) => o.value === t)?.label ?? t;
@@ -230,7 +253,7 @@ export function normalizeSingleAttribute(a: EditableAttribute, displayOrder: num
     name: d.name.trim(),
     label: d.label.trim(),
     description: d.description?.trim() || undefined,
-    unique: TEXT_TYPES.includes(d.type) && (d.unique || d.login_identifier),
+    unique: IDENTITY_TYPES.includes(d.type) || (UNIQUE_TYPES.includes(d.type) && (d.unique || d.login_identifier)),
     editable_by_user: d.visible_to_user && d.editable_by_user,
     verification_required: d.verification_required && (d.type === 'email' || d.type === 'phone'),
     display_order: displayOrder,
@@ -265,7 +288,8 @@ export function attributeErrorDetails(a: EditableAttribute, all: EditableAttribu
   const name = d.name.trim();
   if (!NAME_RE.test(name)) {
     identity.push('Identificador: 2 a 49 caracteres, letras minúsculas, números e "_", começando por letra.');
-  } else if (RESERVED.has(name)) {
+  } else if (!a.published && RESERVED.has(name)) {
+    // An attribute published before a name became reserved keeps it; its name is immutable anyway.
     identity.push(`"${name}" é um nome reservado pelo protocolo ou pelo sistema.`);
   } else if (all.some((o) => o !== a && o.def.name.trim() === name)) {
     identity.push(`O identificador "${name}" já está em uso.`);
@@ -275,11 +299,16 @@ export function attributeErrorDetails(a: EditableAttribute, all: EditableAttribu
     identity.push('Rótulo: obrigatório, até 100 caracteres.');
   }
 
-  if (d.login_identifier && !LOGIN_TYPES.includes(d.type)) {
-    rules.push('Somente texto, e-mail, telefone ou CPF podem ser identificador de login.');
+  const owner = identityTypeOwner(d.type, all.filter((o) => o !== a));
+  if (owner) {
+    identity.push(`Só pode haver um atributo do tipo ${typeLabel(d.type)}, e "${owner.def.name || owner.def.label}" já é desse tipo.`);
   }
-  if (d.unique && !TEXT_TYPES.includes(d.type)) {
-    rules.push('Somente texto, e-mail, telefone ou CPF podem ser marcados como únicos.');
+
+  if (d.login_identifier && !LOGIN_TYPES.includes(d.type)) {
+    rules.push('Somente texto, e-mail, telefone, CPF ou CNPJ podem ser identificador de login.');
+  }
+  if (d.unique && !UNIQUE_TYPES.includes(d.type)) {
+    rules.push('Este tipo de dado não pode ser marcado como único.');
   }
 
   if (TEXT_TYPES.includes(d.type)) {
@@ -339,8 +368,10 @@ export function computeGlobalErrors(attrs: EditableAttribute[]): string[] {
   const errs: string[] = [];
   if (attrs.length === 0) errs.push('Defina ao menos um atributo.');
   if (attrs.length > MAX_ATTRIBUTES) errs.push(`Máximo de ${MAX_ATTRIBUTES} atributos por domínio de identidade.`);
-  if (!attrs.some((a) => a.def.login_identifier)) {
-    errs.push('Marque ao menos um atributo como identificador de login.');
+  const logins = attrs.filter((a) => a.def.login_identifier);
+  if (logins.length === 0) errs.push('Marque um atributo como identificador de login.');
+  if (logins.length > 1) {
+    errs.push(`Escolha um único identificador de login. Marcados: ${logins.map((a) => a.def.name || a.def.label).join(', ')}.`);
   }
   return errs;
 }
@@ -349,6 +380,14 @@ export function computePendingImpact(published: SchemaVersion | null, attrs: Edi
   const notes: string[] = [];
   if (!published) return notes;
   const prev = new Map(published.definition.attributes.map((a) => [a.id, a]));
+  const wasEmail = published.definition.attributes.some((a) => a.login_identifier && a.type === 'email');
+  const isEmail = attrs.some((a) => a.def.login_identifier && a.def.type === 'email');
+  if (!wasEmail && isEmail) {
+    notes.push('O login passa a ser por e-mail: quem ainda não verificou o e-mail perde o acesso até confirmar.');
+  }
+  if (wasEmail && !isEmail) {
+    notes.push('O login deixa de ser por e-mail: usuários com e-mail não verificado passam a poder entrar, e os tokens deles trazem email_verified = false.');
+  }
   const current = new Set(attrs.map((a) => a.def.id).filter(Boolean));
   for (const old of published.definition.attributes) {
     if (!current.has(old.id)) {
@@ -366,7 +405,7 @@ export function computePendingImpact(published: SchemaVersion | null, attrs: Edi
     if (!old.required && a.def.required) {
       notes.push(`"${a.def.name}" passa a ser obrigatório: todos os usuários precisam ter esse valor.`);
     }
-    if (!old.unique && (a.def.unique || a.def.login_identifier)) {
+    if (!old.unique && normalizeSingleAttribute(a, 0).unique) {
       notes.push(`"${a.def.name}" passa a ser único: valores repetidos impedem a publicação.`);
     }
     if (!old.sensitive && a.def.sensitive) {

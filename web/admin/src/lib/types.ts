@@ -33,6 +33,7 @@ export interface RealmSettings {
   standard_claims: Record<string, string> | null;
   password_reset_enabled: boolean;
   recovery_email_attribute?: string;
+  email_change_current_confirmation?: 'without_mfa' | 'never';
 }
 
 export interface StandardClaimInfo {
@@ -78,6 +79,8 @@ export interface Realm {
   theme: RealmTheme;
   /** null = default Identra mark. */
   logo: RealmLogo | null;
+  /** Derived from the published schema: an unverified e-mail does not block sign-in. */
+  login_without_email: boolean;
   version: number;
   created_at: string;
   updated_at: string;
@@ -100,7 +103,7 @@ export interface AttributeDefinition {
   name: string;
   label: string;
   description?: string;
-  type: 'string' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime' | 'email' | 'phone' | 'cpf' | 'enum' | 'array';
+  type: 'string' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime' | 'email' | 'phone' | 'cpf' | 'cnpj' | 'enum' | 'array';
   required: boolean;
   unique: boolean;
   searchable: boolean;
