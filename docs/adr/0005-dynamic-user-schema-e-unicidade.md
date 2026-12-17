@@ -19,3 +19,7 @@ Cada realm do Identra deve permitir perfis de usuários completamente diferentes
 ## Atualização de 15/12/2026
 
 Remover um atributo preenchido exige limpeza explícita dos perfis. A publicação retorna HTTP 409 com os nomes em `blocking_attributes` e preserva a versão publicada. Listagens administrativas e respostas de gerenciamento mascaram atributos sensíveis e falham se não puderem aplicar essa política. Administradores autorizados veem os valores originais no detalhe e nas respostas de criação e atualização.
+
+## Atualização de 17/12/2026
+
+O [ADR-0016](0016-atributos-de-identidade-e-login-unico.md) limita o schema a um atributo de cada tipo de identidade (`email`, `phone`, `cpf`, `cnpj`), sempre único, e a um só campo de login.
