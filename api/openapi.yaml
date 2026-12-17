@@ -595,6 +595,10 @@ paths:
     post:
       tags: [UserSchemas]
       summary: Create a new draft user schema version
+      description: >
+        A schema has exactly one login_identifier and at most one attribute of each of the types email,
+        phone, cpf and cnpj. Those four are stored with unique=true whatever the request says. A
+        definition outside these rules returns 400 invalid_schema naming the conflicting attributes.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -631,7 +635,10 @@ paths:
       description: >
         A stored value blocks removal of its attribute. The 409 schema_conflict response
         lists blocking_attributes by name. Clear those attributes explicitly and retry.
-        Only successful publications return an impact report.
+        Only successful publications return an impact report. A draft stored before the identity rules
+        (one login_identifier, one attribute per identity type) and outside them returns 400. Values
+        repeated in an attribute that becomes unique return 409. Publishing also updates the realm's
+        login_without_email.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -648,6 +655,8 @@ paths:
                     $ref: "#/components/schemas/SchemaVersion"
                   impact:
                     $ref: "#/components/schemas/SchemaImpactReport"
+        "400":
+          $ref: "#/components/responses/ProblemError"
         "404":
           $ref: "#/components/responses/ProblemError"
         "409":
@@ -1574,7 +1583,18 @@ components:
           description: Enables self-service password reset by e-mail. Requires instance SMTP configuration.
         recovery_email_attribute:
           type: string
-          description: E-mail attribute of the published schema that receives reset links.
+          description: >
+            E-mail attribute of the published schema. Users verify it by link, and it receives reset links.
+            When it is the login_identifier, only verified users sign in. It cannot change to another
+            attribute while the published schema has more than one e-mail attribute.
+        email_change_current_confirmation:
+          type: string
+          enum: [without_mfa, never]
+          default: without_mfa
+          description: >
+            When a self-service e-mail change must also be confirmed by the current address. without_mfa (also used
+            when the field is absent) requires it unless the account has had an active authenticator app for at least
+            7 days; never only notifies the current address, which can cancel the change.
 
     RealmTheme:
       type: object
@@ -1610,11 +1630,15 @@ components:
 
     Realm:
       type: object
-      required: [id, slug, display_name, subtitle, status, settings, theme, logo, version, created_at, updated_at]
+      required: [id, slug, display_name, subtitle, status, settings, theme, logo, login_without_email, version, created_at, updated_at]
       properties:
         id:
           type: string
           format: uuid
+        login_without_email:
+          type: boolean
+          readOnly: true
+          description: The published schema signs users in with an attribute other than the e-mail, so an unverified e-mail does not block access.
         slug:
           type: string
         display_name:
@@ -1710,15 +1734,18 @@ components:
           type: string
         type:
           type: string
-          enum: [string, integer, decimal, boolean, date, datetime, email, phone, cpf, enum, array]
+          enum: [string, integer, decimal, boolean, date, datetime, email, phone, cpf, cnpj, enum, array]
+          description: At most one attribute of each of email, phone, cpf and cnpj per realm. Both the numeric and the alphanumeric CNPJ are accepted.
         required:
           type: boolean
         unique:
           type: boolean
+          description: One user per value within the realm. Always true for email, phone, cpf and cnpj; not available for decimal, boolean, enum and array.
         searchable:
           type: boolean
         login_identifier:
           type: boolean
+          description: Exactly one attribute signs users in.
         editable_by_user:
           type: boolean
         visible_to_user:

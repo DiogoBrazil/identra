@@ -96,7 +96,8 @@ paths:
       description: >
         Requires identra:users:write and a signed Idempotency-Key. Attributes follow the realm's
         published schema. Unless email_verified is true, a verification link is e-mailed when the
-        instance can send it, and the user signs in only after using it.
+        instance can send it. In realms that sign in with the e-mail, the user signs in only after
+        using it; elsewhere the user can sign in with email_verified false.
       parameters:
         - $ref: "#/components/parameters/DPoP"
         - $ref: "#/components/parameters/SignatureInput"
@@ -160,6 +161,7 @@ paths:
       description: >
         Requires identra:users:write and the current version (If-Match or version). A changed
         e-mail address must be verified again unless email_verified is true in the same request.
+        That blocks sign-in only in realms that sign in with the e-mail.
       parameters:
         - $ref: "#/components/parameters/IfMatch"
       requestBody:
@@ -328,7 +330,7 @@ paths:
       summary: Get the realm
       description: Requires identra:realm:read.
       responses:
-        "200": { description: "The realm, in the Admin API format." }
+        "200": { description: "The realm, in the Admin API format. login_without_email (read-only) tells that users sign in with an attribute other than the e-mail, so an unverified e-mail does not block access." }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
