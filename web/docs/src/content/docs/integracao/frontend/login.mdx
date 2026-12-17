@@ -83,6 +83,10 @@ O cadastro não pede senha. O Identra envia um link de confirmação ao e-mail (
 horas); ao abri-lo, o usuário define a senha e volta à página de login **do mesmo pedido de
 autorização**. Depois de entrar, ele retorna ao `redirect_uri` da sua aplicação normalmente.
 
+Quando o identificador de login é o e-mail, só entra quem já o confirmou. Com outro identificador,
+como CPF, um usuário cadastrado com senha pelo administrador entra mesmo sem confirmar o e-mail, e sua
+aplicação recebe `email_verified: false`.
+
 <Shot name="auth-register-sent" alt="Página Confirme seu e-mail do domínio Acme Corp: o link de confirmação foi enviado e vale por 24 horas." caption="Depois do cadastro: o usuário confirma pelo link recebido por e-mail." />
 
 <Shot name="auth-verify-email" alt="Página Confirmar e-mail com os campos Nova senha e Confirme a nova senha." />

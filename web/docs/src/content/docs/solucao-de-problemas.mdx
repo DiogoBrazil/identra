@@ -108,6 +108,20 @@ description: "Sintomas comuns na integração com o Identra, suas causas e como 
   autocadastro de novos usuários**. O envio de e-mail precisa estar configurado na instância para
   o link de confirmação chegar.
 
+## "Seu e-mail ainda não foi confirmado" ao entrar
+
+- **Causa:** o login do domínio é por e-mail e o usuário ainda não confirmou o endereço.
+- **Resolução:** use **Reenviar link de confirmação** na página de login (o link vale por 24 horas),
+  ou peça ao administrador que marque o e-mail como verificado.
+
+## A publicação dos atributos do usuário é recusada
+
+- **Causas:** mais de um identificador de login; dois atributos do mesmo tipo entre e-mail, telefone,
+  CPF e CNPJ; ou valores repetidos em um atributo que passa a ser único. Versões publicadas antes
+  dessas regras continuam funcionando, mas precisam se adequar na próxima publicação.
+- **Resolução:** deixe um único identificador de login e um atributo de cada tipo (a mensagem cita os
+  atributos em conflito) e corrija os valores repetidos nos usuários.
+
 ## O link "Esqueci minha senha" não chega
 
 - **Causas:** recuperação por e-mail desativada no domínio, envio de e-mail (SMTP) não configurado

@@ -83,6 +83,12 @@ repetida (o `nonce` da assinatura é de uso único).
   (*step-up*): alterar o identificador de login ou o e-mail de recuperação, cadastrar o primeiro
   TOTP, alterar ou desativar o MFA e excluir a conta pedem a senha atual (e o código TOTP, quando
   ativo).
+- A troca do e-mail na página da conta só vale depois da confirmação por link, válido por 24 horas.
+  Até lá, o e-mail atual continua valendo. Sem MFA, ou com MFA ativado há menos de 7 dias, o e-mail
+  atual já verificado também precisa confirmar (o domínio pode dispensar isso).
+- Com login por e-mail, só entra quem verificou o endereço, e concluir a troca encerra as outras
+  sessões (todas, se a confirmação final for em outro navegador). Com outro identificador de login,
+  como CPF, o e-mail não verificado não bloqueia o acesso e a troca mantém as sessões.
 - A redefinição de senha por e-mail só entrega o link quando o e-mail de recuperação da conta
   estiver **verificado**.
 - Autoexclusão opcional por domínio (`self_deletion_enabled`, desativada por padrão): quando

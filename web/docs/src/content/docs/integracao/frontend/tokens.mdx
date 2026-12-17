@@ -119,7 +119,8 @@ sinaliza `login_required`.
 
 `email_verified` diz se o usuário confirmou o e-mail escolhido em
 **Atributo de e-mail** do domínio. Só aparece junto com `email`, e é `false` quando a declaração `email`
-vem de outro atributo.
+vem de outro atributo. Em domínios cujo login não é o e-mail, usuários podem entrar com
+`email_verified: false`: cheque a declaração antes de confiar no endereço.
 
 ## Onde guardar os tokens
 
@@ -147,3 +148,4 @@ proteja a página com CSP e sem scripts de terceiros desnecessários.
   concorrentes.
 - Sem refresh token, a sessão local expirada é descartada automaticamente ao pedir um token novo.
 - `invalid_grant` significa que é preciso entrar de novo (sessão encerrada, expirada ou revogada).
+  Isso também acontece nas outras sessões quando o usuário troca a senha ou o e-mail de login.

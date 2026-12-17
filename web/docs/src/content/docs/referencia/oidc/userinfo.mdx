@@ -24,7 +24,8 @@ Resposta real (escopos `openid profile email`, declarações padrão mapeadas pa
 
 `email_verified` diz se o usuário confirmou o e-mail escolhido em
 **Atributo de e-mail** do domínio. Só aparece junto com `email`, e é `false` quando a declaração `email`
-vem de outro atributo.
+vem de outro atributo. Em domínios cujo login não é o e-mail, usuários podem entrar com
+`email_verified: false`: cheque a declaração antes de confiar no endereço.
 
 O conteúdo depende dos escopos concedidos, do mapeamento de **Declarações padrão do token** do
 domínio e das declarações personalizadas da aplicação com destino userinfo. Atributos sensíveis

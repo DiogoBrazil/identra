@@ -23,8 +23,9 @@ gerenciamento fica em `{emissor}/api/v1`.
 ## Usuários e atributos do usuário
 
 O perfil do usuário é definido pelos **atributos do usuário** do domínio, configurados e
-publicados em versões no console. Um atributo pode ser identificador de login (como o e-mail),
-único, obrigatório ou sensível. Atributos sensíveis nunca são enviados em tokens.
+publicados em versões no console. Exatamente um atributo é o identificador de login, como o e-mail
+ou o CPF. Cada domínio tem no máximo um atributo dos tipos e-mail, telefone, CPF e CNPJ, sempre
+únicos no domínio. Os demais podem ser obrigatórios, únicos ou sensíveis. Atributos sensíveis nunca são enviados em tokens.
 
 O identificador estável de um usuário é o `sub`: um UUID gerado pelo Identra. Use-o como chave
 nos seus sistemas. O e-mail pode mudar; o `sub`, não.
