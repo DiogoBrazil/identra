@@ -20,9 +20,11 @@ import (
 var (
 	ErrInvalidEmail      = errors.New("invalid email address")
 	ErrInvalidCPF        = errors.New("invalid CPF")
+	ErrInvalidCNPJ       = errors.New("invalid CNPJ")
 	ErrInvalidPhone      = errors.New("invalid E.164 phone number")
 	ErrInvalidIdentifier = errors.New("invalid identifier")
 
+	cnpjRegexp = regexp.MustCompile(`^[0-9A-Z]{12}[0-9]{2}$`)
 	e164Regexp = regexp.MustCompile(`^\+[1-9]\d{6,14}$`)
 )
 
@@ -115,6 +117,33 @@ func verifyCPFCheckDigits(cpf string) bool {
 		rem2 = 0
 	}
 	return rem2 == int(cpf[10]-'0')
+}
+
+// NormalizeCNPJ strips standard punctuation ('.', '/', '-', whitespace) and validates both the numeric
+// and the alphanumeric CNPJ (issued since July 2026): 12 letters or digits plus 2 check digits. It
+// returns the canonical 14-character upper-case value.
+func NormalizeCNPJ(raw string) (string, error) {
+	cnpj := strings.ToUpper(strings.NewReplacer(".", "", "/", "", "-", "", " ", "").Replace(CleanUnicode(raw)))
+	if !cnpjRegexp.MatchString(cnpj) || strings.Count(cnpj, cnpj[:1]) == len(cnpj) {
+		return "", ErrInvalidCNPJ
+	}
+	if cnpjCheckDigit(cnpj[:12]) != cnpj[12] || cnpjCheckDigit(cnpj[:13]) != cnpj[13] {
+		return "", ErrInvalidCNPJ
+	}
+	return cnpj, nil
+}
+
+// cnpjCheckDigit computes a modulo-11 check digit. Weights run from 2 to 9 starting at the rightmost
+// character, and each character is worth its ASCII code minus 48, as defined by Receita Federal.
+func cnpjCheckDigit(base string) byte {
+	sum := 0
+	for i := range len(base) {
+		sum += int(base[len(base)-1-i]-'0') * (2 + i%8)
+	}
+	if rem := sum % 11; rem >= 2 {
+		return byte('0' + 11 - rem)
+	}
+	return '0'
 }
 
 // NormalizePhone strips visual separators and validates E.164 format (+<country><number>).

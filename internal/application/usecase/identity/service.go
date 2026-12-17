@@ -74,8 +74,11 @@ func NewService(
 }
 
 func (s *Service) CreateSchemaDraft(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, def identityentity.SchemaDefinition) (identityentity.SchemaVersion, error) {
-	compiled, err := identityentity.PrepareAndCompile(def)
+	compiled, err := identityentity.PrepareAndCompile(identityentity.NormalizeIdentityAttributes(def))
 	if err != nil {
+		return identityentity.SchemaVersion{}, err
+	}
+	if err := identityentity.CheckIdentityRules(compiled.Definition); err != nil {
 		return identityentity.SchemaVersion{}, err
 	}
 	var published *identityentity.SchemaDefinition
@@ -135,6 +138,9 @@ func (s *Service) PublishSchema(ctx context.Context, realmID uuid.UUID, actorID 
 		return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, err
 	}
 	// A draft may predate the rules.
+	if err := identityentity.CheckIdentityRules(draft.Definition); err != nil {
+		return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, err
+	}
 	if err := identityentity.CheckNewAttributeNames(prevDef, draft.Definition); err != nil {
 		return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, err
 	}

@@ -55,7 +55,8 @@ func setupRegressionAuthService(t *testing.T, rl outbound.RateLimiter) (*Service
 	realm.Settings.PasswordResetEnabled = true
 	realm.Settings.RecoveryEmailAttribute = "email"
 
-	draft, err := idSvc.CreateSchemaDraft(ctx, realm.ID, nil, identityentity.SchemaDefinition{
+	// Published before ADR-0016, with several login identifiers: such schemas keep working.
+	legacy, err := identityentity.PrepareAndCompile(identityentity.SchemaDefinition{
 		Attributes: []identityentity.AttributeDefinition{
 			{Name: "email", Label: "E-mail", Type: identityentity.TypeEmail, Required: true, Unique: true, LoginIdentifier: true, VisibleToUser: true},
 			{Name: "cpf", Label: "CPF", Type: identityentity.TypeCPF, Required: false, Unique: true, Sensitive: true, LoginIdentifier: true, VisibleToUser: true},
@@ -65,7 +66,11 @@ func setupRegressionAuthService(t *testing.T, rl outbound.RateLimiter) (*Service
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := idSvc.PublishSchema(ctx, realm.ID, nil, draft.VersionNumber); err != nil {
+	draft, err := idRepo.CreateSchemaDraft(ctx, realm.ID, legacy.Definition, legacy.JSONSchemaRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idRepo.PublishSchema(ctx, realm.ID, draft.VersionNumber, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 

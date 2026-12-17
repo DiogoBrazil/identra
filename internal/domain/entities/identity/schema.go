@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -27,6 +28,7 @@ const (
 	TypeEmail    AttributeType = "email"
 	TypePhone    AttributeType = "phone"
 	TypeCPF      AttributeType = "cpf"
+	TypeCNPJ     AttributeType = "cnpj"
 	TypeEnum     AttributeType = "enum"
 	TypeArray    AttributeType = "array"
 )
@@ -203,7 +205,7 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 				return nil, fmt.Errorf("%w: login_identifier %q must also have unique=true", ErrInvalidSchemaDefinition, attr.Name)
 			}
 			switch attr.Type {
-			case TypeString, TypeEmail, TypePhone, TypeCPF:
+			case TypeString, TypeEmail, TypePhone, TypeCPF, TypeCNPJ:
 			default:
 				return nil, fmt.Errorf("%w: attribute type %q cannot be a login_identifier", ErrInvalidSchemaDefinition, attr.Type)
 			}
@@ -282,7 +284,7 @@ func buildPropertySchema(attr AttributeDefinition) (map[string]any, *regexp.Rege
 	}
 
 	switch attr.Type {
-	case TypeString, TypeEmail, TypePhone, TypeCPF, TypeDate, TypeDateTime:
+	case TypeString, TypeEmail, TypePhone, TypeCPF, TypeCNPJ, TypeDate, TypeDateTime:
 		prop["type"] = "string"
 		maxLen := MaxStringValueLen
 		if attr.Validation.MaxLength != nil && *attr.Validation.MaxLength > 0 && *attr.Validation.MaxLength <= MaxStringValueLen {
@@ -401,6 +403,10 @@ func (cs *CompiledSchema) validateSpecializedValue(attr AttributeDefinition, val
 		if _, err := NormalizeCPF(strVal); err != nil {
 			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
 		}
+	case TypeCNPJ:
+		if _, err := NormalizeCNPJ(strVal); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+		}
 	case TypePhone:
 		if _, err := NormalizePhone(strVal); err != nil {
 			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
@@ -425,19 +431,27 @@ func NormalizeUniqueValue(masterKey []byte, realmID uuid.UUID, attr AttributeDef
 
 // IndexValue shares canonicalization across login, profile writes and offline key rotation.
 func IndexValue(realmID uuid.UUID, attr AttributeDefinition, raw any, derive func(uuid.UUID, uuid.UUID, string) (string, error)) (string, error) {
-	strVal, ok := raw.(string)
-	if !ok {
-		return "", fmt.Errorf("%w: unique attribute %q must be a string", ErrInvalidUserAttributes, attr.Name)
-	}
 	var normalized string
 	var err error
+	strVal, isString := raw.(string)
+	if isString == (attr.Type == TypeInteger) {
+		return "", fmt.Errorf("%w: unique attribute %q has an unexpected value type", ErrInvalidUserAttributes, attr.Name)
+	}
 	switch attr.Type {
 	case TypeEmail:
 		normalized, err = NormalizeEmail(strVal)
 	case TypeCPF:
 		normalized, err = NormalizeCPF(strVal)
+	case TypeCNPJ:
+		normalized, err = NormalizeCNPJ(strVal)
 	case TypePhone:
 		normalized, err = NormalizePhone(strVal)
+	case TypeInteger:
+		normalized, err = normalizeInteger(raw)
+	case TypeDate:
+		normalized, err = normalizeTime(strVal, time.DateOnly)
+	case TypeDateTime:
+		normalized, err = normalizeTime(strVal, time.RFC3339Nano)
 	case TypeString:
 		caseSensitive := attr.Validation.CaseSensitive != nil && *attr.Validation.CaseSensitive
 		normalized, err = NormalizeStringIdentifier(strVal, caseSensitive)
@@ -454,6 +468,32 @@ func IndexValue(realmID uuid.UUID, attr AttributeDefinition, raw any, derive fun
 		return derive(realmID, attr.ID, normalized)
 	}
 	return normalized, nil
+}
+
+// normalizeInteger renders an integer as it reads back from the stored JSON profile, where every
+// number is a float64, so that indexing on write and reindexing on publish agree.
+func normalizeInteger(raw any) (string, error) {
+	var v float64
+	switch n := raw.(type) {
+	case float64:
+		v = n
+	case int64:
+		v = float64(n)
+	case int:
+		v = float64(n)
+	default:
+		return "", ErrInvalidIdentifier
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64), nil
+}
+
+// normalizeTime renders the same instant the same way, whatever offset it was written with.
+func normalizeTime(raw, layout string) (string, error) {
+	t, err := time.Parse(layout, raw)
+	if err != nil {
+		return "", ErrInvalidIdentifier
+	}
+	return t.UTC().Format(layout), nil
 }
 
 // BlockingAttributesError contains schema names only, never stored values or user IDs.
@@ -534,6 +574,81 @@ func CheckNewAttributeNames(published *SchemaDefinition, next SchemaDefinition) 
 		return fmt.Errorf("%w: %q cannot be used as an attribute name", ErrReservedAttributeName, a.Name)
 	}
 	return nil
+}
+
+// identityTypes identify a person or company: a user has at most one value of each, and the value
+// belongs to a single user of the realm.
+var identityTypes = []AttributeType{TypeEmail, TypePhone, TypeCPF, TypeCNPJ}
+
+// NormalizeIdentityAttributes makes every identity attribute unique, so that callers need not say so.
+func NormalizeIdentityAttributes(def SchemaDefinition) SchemaDefinition {
+	def.Attributes = slices.Clone(def.Attributes)
+	for i := range def.Attributes {
+		if slices.Contains(identityTypes, def.Attributes[i].Type) {
+			def.Attributes[i].Unique = true
+		}
+	}
+	return def
+}
+
+// CheckIdentityRules enforces what a schema needs to be published: at most one attribute of each
+// identity type, always unique; exactly one login identifier; and uniqueness only on types with a
+// canonical form. PrepareAndCompile does not check it, because schemas published before these rules
+// must keep loading.
+func CheckIdentityRules(def SchemaDefinition) error {
+	byType := make(map[AttributeType]string, len(identityTypes))
+	login := ""
+	for _, a := range def.Attributes {
+		if slices.Contains(identityTypes, a.Type) {
+			if first, dup := byType[a.Type]; dup {
+				return fmt.Errorf("%w: only one attribute of type %s is allowed, found %q and %q", ErrInvalidSchemaDefinition, a.Type, first, a.Name)
+			}
+			byType[a.Type] = a.Name
+			if !a.Unique {
+				return fmt.Errorf("%w: attribute %q of type %s must be unique", ErrInvalidSchemaDefinition, a.Name, a.Type)
+			}
+		}
+		if a.LoginIdentifier {
+			if login != "" {
+				return fmt.Errorf("%w: only one login_identifier is allowed, found %q and %q", ErrInvalidSchemaDefinition, login, a.Name)
+			}
+			login = a.Name
+		}
+		switch a.Type {
+		case TypeDecimal, TypeBoolean, TypeEnum, TypeArray:
+			if a.Unique {
+				return fmt.Errorf("%w: attribute %q of type %s cannot be unique", ErrInvalidSchemaDefinition, a.Name, a.Type)
+			}
+		}
+	}
+	return nil
+}
+
+// SignsInWithEmail reports whether an e-mail attribute is a login identifier.
+func (d SchemaDefinition) SignsInWithEmail() bool {
+	return slices.ContainsFunc(d.Attributes, func(a AttributeDefinition) bool {
+		return a.LoginIdentifier && a.Type == TypeEmail
+	})
+}
+
+// EmailAttributes lists the names of the e-mail attributes.
+func (d SchemaDefinition) EmailAttributes() []string {
+	var names []string
+	for _, a := range d.Attributes {
+		if a.Type == TypeEmail {
+			names = append(names, a.Name)
+		}
+	}
+	return names
+}
+
+// RemovesEmailAttribute reports whether next drops an e-mail attribute of prev.
+func RemovesEmailAttribute(prev, next SchemaDefinition) bool {
+	kept := make(map[uuid.UUID]bool, len(next.Attributes))
+	for _, a := range next.Attributes {
+		kept[a.ID] = true
+	}
+	return slices.ContainsFunc(prev.Attributes, func(a AttributeDefinition) bool { return a.Type == TypeEmail && !kept[a.ID] })
 }
 
 // ClaimSource resolves attrName as the source of a standard OIDC token claim. Sensitive attributes
