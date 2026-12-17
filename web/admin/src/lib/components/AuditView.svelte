@@ -11,6 +11,7 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
   import Spinner from './ui/Spinner.svelte';
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
@@ -141,21 +142,11 @@
       <Badge tone="neutral" icon="lock" label="Somente leitura" />
     {/snippet}
     {#snippet actions()}
-      <button
-        type="button"
+      <RefreshButton
         onclick={() => void refresh('refresh')}
         disabled={loading}
-        aria-busy={loading && loadingSource === 'refresh' ? 'true' : undefined}
-        class="btn btn-secondary"
-      >
-        {#if loading && loadingSource === 'refresh'}
-          <Spinner size="xs" tone="current" decorative />
-          <span>Atualizando…</span>
-        {:else}
-          <Icon name="refresh" size={15} />
-          <span>Atualizar</span>
-        {/if}
-      </button>
+        refreshing={loading && loadingSource === 'refresh'}
+      />
     {/snippet}
   </PageHeader>
 

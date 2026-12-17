@@ -25,6 +25,7 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
   import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
@@ -68,6 +69,7 @@
   let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
   let currentPage = $state(1);
   let busy = $state(false);
+  let refreshing = $state(false);
   let enablingRealmID = $state<string | null>(null);
   let editSaveStep = $state<'settings' | 'logo' | null>(null);
   let feedback = $state('');
@@ -437,6 +439,15 @@
       busy = false;
     }
   }
+  async function handleRefresh() {
+    refreshing = true;
+    errorMsg = '';
+    try {
+      await onChanged();
+    } finally {
+      refreshing = false;
+    }
+  }
 </script>
 
 <div class="space-y-5">
@@ -446,6 +457,11 @@
     description="Ambientes isolados de identidade com emissores OpenID Connect, chaves de assinatura, políticas de sessão e atributos do usuário próprios."
   >
     {#snippet actions()}
+      <RefreshButton
+        onclick={() => void handleRefresh()}
+        disabled={loading || busy}
+        refreshing={refreshing}
+      />
       {#if actor.is_global_admin}
         <button type="button" onclick={openCreate} class="btn btn-primary">
           <Icon name="plus" size={16} />

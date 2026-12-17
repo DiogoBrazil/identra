@@ -16,6 +16,7 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
   import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
@@ -71,6 +72,8 @@
 
   let items: Client[] = $state([]);
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh'>('auto');
+  let clientsRequestVersion = 0;
   let busy = $state(false);
   let enablingClientID = $state<string | null>(null);
   let errorMsg = $state('');
@@ -144,23 +147,35 @@
     }
   ]);
 
-  async function refresh() {
+  async function refresh(source: 'auto' | 'refresh' = 'auto') {
     if (!realmID) return;
+    const realm = realmID;
+    const version = ++clientsRequestVersion;
     loading = true;
+    loadingSource = source;
     errorMsg = '';
     try {
-      const [clients, schema, info] = await Promise.all([
-        listAllClients(realmID),
-        getPublishedSchema(realmID).catch(() => null),
-        getServerInfo().catch(() => null)
+      const [clients, schema, info, authority, members] = await Promise.all([
+        listAllClients(realm),
+        getPublishedSchema(realm).catch(() => null),
+        getServerInfo().catch(() => null),
+        source === 'refresh' ? credentialAuthority(realm).catch(() => null) : Promise.resolve(null),
+        source === 'refresh' && globalAdmin ? credentialDelegates(realm).catch(() => null) : Promise.resolve(null)
       ]);
+      if (version !== clientsRequestVersion || realm !== realmID) return;
       items = clients;
       schemaAttributes = schema?.definition.attributes ?? [];
       if (info?.public_base_url) publicBaseURL = info.public_base_url;
+      if (authority) mayManageKeys = authority.allowed;
+      if (members) delegates = members.items ?? [];
     } catch (err) {
+      if (version !== clientsRequestVersion || realm !== realmID) return;
       errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar as aplicações.';
     } finally {
-      loading = false;
+      if (version === clientsRequestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
@@ -296,6 +311,11 @@
       {/if}
     {/snippet}
     {#snippet actions()}
+      <RefreshButton
+        onclick={() => void refresh('refresh')}
+        disabled={loading || busy}
+        refreshing={loading && loadingSource === 'refresh'}
+      />
       <button type="button" onclick={openCreate} class="btn btn-primary">
         <Icon name="plus" size={16} />
         <span>Nova aplicação</span>

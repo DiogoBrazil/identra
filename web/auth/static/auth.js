@@ -166,5 +166,245 @@
     img.addEventListener('error', done, { once: true });
   });
 
+  const toastRegion = document.getElementById('auth-toast-region');
+  const toastStatusEl = document.getElementById('auth-toast-status');
+  const dismissLabel = document.body.getAttribute('data-dismiss-label') || 'Fechar aviso';
+
+  function announceToast(text) {
+    if (!text) return;
+    if (typeof document.ariaNotify === 'function') {
+      try {
+        document.ariaNotify(text);
+        return;
+      } catch {
+        // Fall back to live region when ariaNotify throws or is restricted.
+      }
+    }
+    if (toastStatusEl) {
+      toastStatusEl.textContent = '';
+      window.requestAnimationFrame(() => {
+        toastStatusEl.textContent = text;
+      });
+    }
+  }
+
+  function createDismissButton(targetId) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'alert-dismiss';
+    btn.setAttribute('aria-label', dismissLabel);
+    if (targetId) {
+      btn.setAttribute('popovertarget', targetId);
+      btn.setAttribute('popovertargetaction', 'hide');
+    }
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('width', '15');
+    svg.setAttribute('height', '15');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const p1 = document.createElementNS(svgNS, 'path');
+    p1.setAttribute('d', 'M18 6 6 18');
+    const p2 = document.createElementNS(svgNS, 'path');
+    p2.setAttribute('d', 'm6 6 12 12');
+    svg.append(p1, p2);
+    btn.appendChild(svg);
+    return btn;
+  }
+
+  function cleanTransientQueryParams() {
+    if (!window.history || typeof window.history.replaceState !== 'function') return;
+    const url = new URL(window.location.href);
+    let changed = false;
+    ['notice', 'account_deleted'].forEach((param) => {
+      if (url.searchParams.has(param)) {
+        url.searchParams.delete(param);
+        changed = true;
+      }
+    });
+    if (changed) {
+      const next = url.pathname + (url.searchParams.toString() ? '?' + url.searchParams.toString() : '') + url.hash;
+      window.history.replaceState(window.history.state, '', next);
+    }
+  }
+
+  function initSuccessToasts() {
+    const toasts = Array.from(document.querySelectorAll('[data-toast="true"]'));
+    if (toasts.length === 0 || !toastRegion) return;
+
+    cleanTransientQueryParams();
+
+    const supportsPopover =
+      Object.hasOwn(HTMLElement.prototype, 'popover') &&
+      typeof HTMLElement.prototype.showPopover === 'function';
+    const reducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    toasts.forEach((el, idx) => {
+      const textSpan = el.querySelector('span');
+      const messageText = textSpan ? textSpan.textContent.trim() : el.textContent.trim();
+      const duration = Math.max(1000, parseInt(el.getAttribute('data-toast-duration') || '3000', 10) || 3000);
+      const toastId = el.id || `auth-toast-${idx + 1}`;
+      el.id = toastId;
+
+      const priorFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const dismissBtn = createDismissButton(supportsPopover ? toastId : '');
+      const progress = document.createElement('span');
+      progress.className = 'toast-progress';
+      progress.setAttribute('aria-hidden', 'true');
+
+      el.classList.add('toast');
+      el.append(dismissBtn, progress);
+      toastRegion.appendChild(el);
+
+      let remaining = duration;
+      let startedAt = 0;
+      let timerId = 0;
+      let hovered = false;
+      let focused = false;
+      let closed = false;
+
+      const clearTimer = () => {
+        if (timerId) {
+          window.clearTimeout(timerId);
+          timerId = 0;
+        }
+      };
+
+      const finishRemove = () => {
+        if (el.parentNode) el.remove();
+      };
+
+      const dismiss = (manual) => {
+        if (closed) return;
+        if (!manual && el.contains(document.activeElement)) {
+          return;
+        }
+        closed = true;
+        clearTimer();
+
+        const hadFocus = el.contains(document.activeElement);
+        el.classList.add('is-leaving');
+
+        if (supportsPopover && el.matches(':popover-open')) {
+          try {
+            el.hidePopover();
+          } catch {
+            // Ignore if already closed.
+          }
+        }
+
+        if (reducedMotion) {
+          finishRemove();
+        } else {
+          window.setTimeout(finishRemove, 240);
+        }
+
+        if (manual && hadFocus) {
+          const fallbackTarget = document.getElementById('portal-main-heading') || document.querySelector('h1');
+          const target = priorFocus && document.contains(priorFocus) ? priorFocus : fallbackTarget;
+          if (target instanceof HTMLElement) {
+            target.focus({ preventScroll: true });
+          }
+        }
+      };
+
+      const startTimer = () => {
+        if (closed || hovered || focused) return;
+        clearTimer();
+        el.classList.remove('is-paused');
+        startedAt = Date.now();
+        timerId = window.setTimeout(() => dismiss(false), remaining);
+      };
+
+      const pauseTimer = () => {
+        if (closed) return;
+        if (timerId) {
+          remaining = Math.max(0, remaining - (Date.now() - startedAt));
+          clearTimer();
+        }
+        el.classList.add('is-paused');
+      };
+
+      el.addEventListener('pointerenter', () => {
+        hovered = true;
+        pauseTimer();
+      });
+      el.addEventListener('pointerleave', () => {
+        hovered = false;
+        if (!focused) startTimer();
+      });
+      el.addEventListener('focusin', () => {
+        focused = true;
+        pauseTimer();
+      });
+      el.addEventListener('focusout', () => {
+        window.requestAnimationFrame(() => {
+          focused = el.contains(document.activeElement);
+          if (!focused && !hovered) startTimer();
+        });
+      });
+
+      dismissBtn.addEventListener('click', () => dismiss(true));
+
+      if (supportsPopover) {
+        el.setAttribute('popover', 'manual');
+        el.addEventListener('toggle', (ev) => {
+          if (ev.newState === 'closed' && !closed) {
+            dismiss(true);
+          }
+        });
+      }
+
+      const presentToast = () => {
+        if (supportsPopover) {
+          try {
+            el.showPopover();
+          } catch {
+            // Fall back to fixed positioning if showPopover is unavailable in this state.
+          }
+        }
+        announceToast(messageText);
+        startTimer();
+      };
+
+      const openDialog = document.querySelector('dialog[open]');
+      if (openDialog instanceof HTMLDialogElement) {
+        openDialog.addEventListener('close', presentToast, { once: true });
+      } else {
+        presentToast();
+      }
+    });
+  }
+
+  function initDismissibleAlerts() {
+    const reducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    document.querySelectorAll('.alert[data-dismissible="true"]').forEach((alertEl) => {
+      if (alertEl.querySelector('.alert-dismiss')) return;
+      const btn = createDismissButton('');
+      btn.addEventListener('click', () => {
+        if (reducedMotion) {
+          alertEl.remove();
+          return;
+        }
+        alertEl.classList.add('is-dismissing');
+        window.setTimeout(() => alertEl.remove(), 190);
+      });
+      alertEl.appendChild(btn);
+    });
+  }
+
+  initSuccessToasts();
+  initDismissibleAlerts();
+
   window.addEventListener('pageshow', resetAll);
 })();

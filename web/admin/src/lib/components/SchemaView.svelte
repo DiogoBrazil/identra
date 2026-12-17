@@ -27,6 +27,7 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
   import StatStrip from './ui/StatStrip.svelte';
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
@@ -55,6 +56,8 @@
   let currentPage = $state(1);
 
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh'>('auto');
+  let schemaRequestVersion = 0;
   let busy = $state(false);
   let errorMsg = $state('');
   let publishError = $state('');
@@ -163,22 +166,31 @@
     ];
   });
 
-  async function refresh() {
+  async function refresh(source: 'auto' | 'refresh' = 'auto') {
     if (!realmID) return;
+    const realm = realmID;
+    const version = ++schemaRequestVersion;
     loading = true;
+    loadingSource = source;
     errorMsg = '';
     published = null;
     try {
-      published = await getPublishedSchema(realmID);
+      const sv = await getPublishedSchema(realm);
+      if (version !== schemaRequestVersion || realm !== realmID) return;
+      published = sv;
       loadFrom(published);
     } catch (err) {
+      if (version !== schemaRequestVersion || realm !== realmID) return;
       if (err instanceof ApiError && err.status === 404) {
         loadFrom(null);
       } else {
         errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os atributos do usuário.';
       }
     } finally {
-      loading = false;
+      if (version === schemaRequestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
@@ -301,6 +313,12 @@
     {/snippet}
 
     {#snippet actions()}
+      <RefreshButton
+        onclick={() => void refresh('refresh')}
+        disabled={loading || busy || (isDirty && Boolean(published))}
+        refreshing={loading && loadingSource === 'refresh'}
+        title={isDirty && Boolean(published) ? 'Publique ou descarte as alterações pendentes antes de atualizar' : undefined}
+      />
       {#if !loading}
         <button
           type="button"

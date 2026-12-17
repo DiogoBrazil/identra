@@ -72,11 +72,12 @@ html:has(.portal-shell) {
 body:has(.portal-shell) {
   display: block;
   padding: 0;
-  background-color: var(--bg);
+  background-color: var(--account-bg);
   background-image:
-    radial-gradient(circle at 12% 8%, color-mix(in oklab, var(--brand-accent, var(--primary)) 8%, transparent), transparent 46%),
-    radial-gradient(circle at 88% 92%, color-mix(in oklab, var(--brand-accent, var(--primary)) 6%, transparent), transparent 44%);
+    radial-gradient(circle at 12% 8%, color-mix(in oklab, var(--account-bg-tint) 42%, transparent), transparent 46%),
+    radial-gradient(circle at 88% 92%, color-mix(in oklab, var(--account-bg-tint) 30%, transparent), transparent 44%);
   background-size: auto;
+  accent-color: var(--account-accent);
   overflow-wrap: break-word;
 }
 
@@ -238,8 +239,9 @@ h2 {
   text-wrap: pretty;
 }
 
-/* Alerts */
+/* Alerts & Dismissible Feedback */
 .alert {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 0.625rem;
@@ -248,6 +250,13 @@ h2 {
   margin-bottom: 1.25rem;
   font-size: 0.875rem;
   line-height: 1.45;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.alert > span {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: break-word;
 }
 
 .alert-icon {
@@ -265,6 +274,187 @@ h2 {
   background: var(--ok-bg);
   border: 1px solid var(--ok-border);
   color: var(--ok-text);
+}
+
+.alert-dismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  margin: -0.2rem -0.35rem -0.2rem 0.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.alert-dismiss:hover {
+  opacity: 1;
+  background: color-mix(in oklab, currentColor 11%, transparent);
+}
+
+.alert-dismiss:focus-visible {
+  opacity: 1;
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.alert.is-dismissing {
+  opacity: 0;
+  transform: translateY(-0.25rem);
+}
+
+/* Floating Success Toast (Hybrid Feedback: Popover Top Layer + Fixed Fallback) */
+.toast-region {
+  position: fixed;
+  inset-block-start: max(1rem, env(safe-area-inset-top, 0px));
+  inset-inline-end: max(1rem, env(safe-area-inset-right, 0px));
+  inset-inline-start: auto;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.625rem;
+  max-inline-size: min(25rem, calc(100vw - 2rem));
+  pointer-events: none;
+}
+
+.toast {
+  --toast-duration: 3000ms;
+  pointer-events: auto;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  inline-size: min(25rem, calc(100vw - 2rem));
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0.85rem 0.95rem 0.95rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--ok-border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 18px 40px -12px rgb(15 23 42 / 0.18), 0 4px 12px -4px rgb(15 23 42 / 0.08);
+  overflow: clip;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.22s ease, transform 0.22s ease, overlay 0.22s ease, display 0.22s ease;
+  transition-behavior: allow-discrete;
+}
+
+.toast[popover] {
+  position: fixed;
+  inset-block-start: max(1rem, env(safe-area-inset-top, 0px));
+  inset-inline-end: max(1rem, env(safe-area-inset-right, 0px));
+  inset-inline-start: auto;
+  inset-block-end: auto;
+  margin: 0;
+}
+
+.toast[popover]:not(:popover-open) {
+  display: none;
+  opacity: 0;
+  transform: translateY(-0.5rem);
+}
+
+@starting-style {
+  .toast,
+  .toast[popover]:popover-open {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
+.toast.is-leaving {
+  opacity: 0;
+  transform: translateY(-0.5rem);
+}
+
+.toast .alert-icon {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  padding: 0.25rem;
+  margin-top: -0.05rem;
+  border-radius: 999px;
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.toast > span:not(.toast-progress) {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.toast .alert-dismiss {
+  color: var(--text-secondary);
+}
+
+.toast .alert-dismiss:hover {
+  color: var(--text);
+  background: var(--surface-subtle);
+}
+
+.toast-progress {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  block-size: 3px;
+  background: var(--ok-text);
+  opacity: 0.72;
+  transform-origin: left center;
+  animation: auth-toast-countdown var(--toast-duration) linear forwards;
+}
+
+.toast-progress:dir(rtl) {
+  transform-origin: right center;
+}
+
+.toast.is-paused .toast-progress {
+  animation-play-state: paused;
+}
+
+@keyframes auth-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@media (max-width: 520px) {
+  .toast-region {
+    inset-inline: max(0.75rem, env(safe-area-inset-left, 0px)) max(0.75rem, env(safe-area-inset-right, 0px));
+    max-inline-size: none;
+    align-items: stretch;
+  }
+
+  .toast,
+  .toast[popover] {
+    inset-inline: max(0.75rem, env(safe-area-inset-left, 0px)) max(0.75rem, env(safe-area-inset-right, 0px));
+    inline-size: auto;
+    max-inline-size: calc(100vw - 1.5rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast,
+  .alert {
+    transition: none;
+  }
+
+  .toast-progress {
+    animation: none;
+    opacity: 0.35;
+  }
 }
 
 /* Forms */
@@ -600,8 +790,14 @@ select:disabled {
   .status-pill,
   .scope-item,
   .alert,
+  .toast,
   .btn {
     border: 1px solid CanvasText;
+  }
+
+  .toast-progress {
+    background: Highlight;
+    opacity: 1;
   }
 
   .portal-nav-link.is-active {
@@ -609,8 +805,8 @@ select:disabled {
     outline: 1px solid Highlight;
   }
 
-  .portal-nav-link.is-active::after {
-    display: none;
+  .portal-nav-link.is-active::before {
+    background: Highlight;
   }
 }
 
@@ -696,8 +892,34 @@ select:disabled {
 }
 
 /* ============================================================================
-   Account Portal Shell (Unified Centered Frame, Realm-Branded Sidebar)
+   Account Portal Shell (Semantic Tokens, Neutral Surfaces, Harmonized Accent)
    ============================================================================ */
+
+.portal-shell,
+body:has(.portal-shell) {
+  --account-bg: var(--bg);
+  --account-bg-tint: #d0e1e2;
+  --account-surface: var(--surface);
+  --account-surface-subtle: var(--surface-subtle);
+  --account-sidebar: #f2f6f6;
+  --account-sidebar-hover: #e5eeee;
+  --account-sidebar-border: #d8e1e1;
+  --account-border: var(--border);
+  --account-border-strong: var(--border-strong);
+  --account-text: var(--text);
+  --account-text-secondary: var(--text-secondary);
+  --account-text-muted: #59606a;
+  --account-brand-bar: #0d5c63;
+  --account-accent: #0d5c63;
+  --account-accent-foreground: #ffffff;
+  --account-accent-hover: #0a494f;
+  --account-accent-active: #07393e;
+  --account-accent-subtle: #e0eeef;
+  --account-accent-subtle-hover: #d1e5e7;
+  --account-accent-border: #aecdd0;
+  --account-accent-text: #0a4b51;
+  --account-focus-ring: #0d5c63;
+}
 
 .portal-shell {
   --portal-shadow: 0 28px 64px -26px rgb(15 23 42 / 0.16), 0 6px 20px -8px rgb(15 23 42 / 0.08);
@@ -710,6 +932,15 @@ select:disabled {
   display: flex;
   flex-direction: column;
   justify-content: center;
+  color: var(--account-text);
+  accent-color: var(--account-accent);
+}
+
+.portal-shell .skip-link:focus-visible {
+  background: var(--account-accent);
+  color: var(--account-accent-foreground);
+  outline: 2px solid var(--account-focus-ring);
+  outline-offset: 2px;
 }
 
 .portal-shell input[type="text"],
@@ -724,19 +955,50 @@ select:disabled {
   font-size: max(0.9375rem, 1em);
   padding: 0.625rem 0.875rem;
   border-radius: 0.625rem;
-  background: color-mix(in oklab, var(--surface-subtle) 80%, var(--surface));
+  background: color-mix(in oklab, var(--account-surface-subtle) 80%, var(--account-surface));
   border-color: var(--border-control);
 }
 
 .portal-shell input:focus,
 .portal-shell select:focus {
-  background: var(--surface);
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 16%, transparent);
+  background: var(--account-surface);
+  border-color: var(--account-focus-ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--account-focus-ring) 18%, transparent);
+}
+
+.portal-shell :where(button, a, input[type="checkbox"]):focus-visible {
+  outline: 2px solid var(--account-focus-ring);
+  outline-offset: 2px;
+}
+
+.portal-shell .checkbox-row input[type="checkbox"] {
+  accent-color: var(--account-accent);
 }
 
 .portal-shell .btn {
   border-radius: 0.625rem;
+}
+
+.portal-shell .btn:not(.btn-secondary):not(.btn-danger):not(.btn-danger-outline):not(.btn-outline-danger) {
+  background: var(--account-accent);
+  border-color: var(--account-accent);
+  color: var(--account-accent-foreground);
+}
+
+.portal-shell .btn:not(.btn-secondary):not(.btn-danger):not(.btn-danger-outline):not(.btn-outline-danger):hover {
+  filter: none;
+  background: var(--account-accent-hover);
+  border-color: var(--account-accent-hover);
+}
+
+.portal-shell .btn:not(.btn-secondary):not(.btn-danger):not(.btn-danger-outline):not(.btn-outline-danger):active {
+  filter: none;
+  background: var(--account-accent-active);
+  border-color: var(--account-accent-active);
+}
+
+.portal-shell .btn-outline-danger:hover {
+  filter: none;
 }
 
 .portal-container {
@@ -759,8 +1021,9 @@ select:disabled {
 /* Unified Centered Frame */
 .portal-frame {
   inline-size: 100%;
-  background: var(--surface);
-  border: 1px solid color-mix(in oklab, var(--border) 85%, transparent);
+  background: var(--account-surface);
+  border: 1px solid color-mix(in oklab, var(--account-border) 88%, transparent);
+  border-top: 3px solid var(--account-brand-bar);
   border-radius: 1.375rem;
   box-shadow: var(--portal-shadow);
   overflow: clip;
@@ -772,43 +1035,21 @@ select:disabled {
   align-items: stretch;
 }
 
-/* Integrated Realm-Branded Sidebar with Automatic WCAG Contrast */
+/* Neutral-Tinted Sidebar with Harmonized Realm Accent */
 .portal-sidebar {
-  --sidebar-bg: var(--brand-accent, var(--primary));
-  --sidebar-bg-deep: color-mix(in oklab, var(--sidebar-bg) 86%, #000000);
-  --sidebar-fg: var(--primary-contrast);
-  --sidebar-fg-muted: color-mix(in oklab, var(--sidebar-fg) 80%, var(--sidebar-bg));
-  --sidebar-surface: color-mix(in oklab, var(--sidebar-fg) 14%, transparent);
-  --sidebar-surface-strong: color-mix(in oklab, var(--sidebar-fg) 22%, transparent);
-  --sidebar-border: color-mix(in oklab, var(--sidebar-fg) 22%, transparent);
-
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 1.125rem;
   padding: clamp(1.25rem, 3vw, 1.875rem) clamp(1.125rem, 2.5vw, 1.5rem);
-  background-color: var(--sidebar-bg);
-  background-image: linear-gradient(175deg, var(--sidebar-bg) 0%, var(--sidebar-bg-deep) 100%);
-  color: var(--sidebar-fg);
+  background-color: var(--account-sidebar);
+  border-bottom: 1px solid var(--account-sidebar-border);
+  color: var(--account-text);
   min-inline-size: 0;
 }
 
-@supports (color: color(from red xyz x y z)) and (opacity: sign(1)) {
-  .portal-sidebar {
-    --wcag-y-threshold: 0.17913;
-    --y: max(0, sign(var(--wcag-y-threshold) - y));
-    --sidebar-fg: color(from var(--sidebar-bg) xyz calc(var(--y) * 0.9505) var(--y) calc(var(--y) * 1.089));
-  }
-}
-
-@supports (color: contrast-color(red)) {
-  .portal-sidebar {
-    --sidebar-fg: contrast-color(var(--sidebar-bg));
-  }
-}
-
 .portal-sidebar :where(a, button):focus-visible {
-  outline: 2px solid var(--sidebar-fg);
+  outline: 2px solid var(--account-focus-ring);
   outline-offset: 2px;
 }
 
@@ -818,7 +1059,7 @@ select:disabled {
   flex-direction: column;
   gap: 0.75rem;
   padding-block-end: 1rem;
-  border-bottom: 1px solid var(--sidebar-border);
+  border-bottom: 1px solid var(--account-sidebar-border);
 }
 
 .portal-identity-main {
@@ -835,9 +1076,9 @@ select:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in oklab, var(--sidebar-fg) 92%, transparent);
-  color: var(--sidebar-bg);
-  box-shadow: 0 0 0 4px color-mix(in oklab, var(--sidebar-fg) 20%, transparent);
+  background: var(--account-accent);
+  color: var(--account-accent-foreground);
+  box-shadow: 0 0 0 4px var(--account-accent-subtle);
   font-weight: 700;
   font-size: 1.125rem;
   letter-spacing: -0.02em;
@@ -854,7 +1095,7 @@ select:disabled {
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.015em;
-  color: var(--sidebar-fg);
+  color: var(--account-text);
   overflow-wrap: break-word;
 }
 
@@ -863,7 +1104,7 @@ select:disabled {
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.75rem;
   line-height: 1.4;
-  color: var(--sidebar-fg-muted);
+  color: var(--account-text-muted);
   overflow-wrap: anywhere;
 }
 
@@ -876,7 +1117,7 @@ select:disabled {
 .portal-member-since {
   margin: 0;
   font-size: 0.75rem;
-  color: var(--sidebar-fg-muted);
+  color: var(--account-text-muted);
 }
 
 /* Status pills */
@@ -914,9 +1155,9 @@ select:disabled {
 
 .status-pill-sidebar.status-pill-ok,
 .status-pill-sidebar.status-pill-verified {
-  background: var(--sidebar-surface);
-  border-color: var(--sidebar-border);
-  color: var(--sidebar-fg);
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
 }
 
 .status-pill-muted {
@@ -944,19 +1185,20 @@ select:disabled {
   align-items: center;
   gap: 0.625rem;
   min-block-size: 2.75rem;
-  padding: 0.55rem 0.8rem;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid transparent;
   border-radius: 0.625rem;
   text-decoration: none;
   font-size: 0.875rem;
   font-weight: 500;
-  color: var(--sidebar-fg-muted);
+  color: var(--account-text-secondary);
   min-inline-size: 0;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .portal-nav-icon {
   flex-shrink: 0;
-  color: var(--sidebar-fg-muted);
+  color: var(--account-text-muted);
   transition: color 0.14s ease;
 }
 
@@ -969,43 +1211,67 @@ select:disabled {
   margin-inline-start: auto;
   padding: 0.1rem 0.48rem;
   border-radius: 999px;
-  background: var(--sidebar-surface);
-  border: 1px solid var(--sidebar-border);
+  background: var(--account-surface);
+  border: 1px solid var(--account-border);
   font-size: 0.6875rem;
   font-weight: 600;
-  color: var(--sidebar-fg);
+  color: var(--account-text-secondary);
   flex-shrink: 0;
 }
 
 .portal-nav-badge-ok {
-  background: var(--sidebar-surface-strong);
-  border-color: color-mix(in oklab, var(--sidebar-fg) 38%, transparent);
-  color: var(--sidebar-fg);
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
 }
 
 .portal-nav-link:hover {
-  background: var(--sidebar-surface);
-  color: var(--sidebar-fg);
+  background: var(--account-sidebar-hover);
+  color: var(--account-text);
 }
 
 .portal-nav-link:hover .portal-nav-icon {
-  color: var(--sidebar-fg);
+  color: var(--account-text);
 }
 
 .portal-nav-link.is-active {
-  background: var(--sidebar-surface-strong);
-  color: var(--sidebar-fg);
+  background: var(--account-accent-subtle);
+  border-color: var(--account-accent-border);
+  color: var(--account-accent-text);
   font-weight: 600;
 }
 
-.portal-nav-link.is-active .portal-nav-icon {
-  color: var(--sidebar-fg);
+.portal-nav-link.is-active:hover {
+  background: var(--account-accent-subtle-hover);
+  color: var(--account-accent-text);
+}
+
+.portal-nav-link.is-active .portal-nav-icon,
+.portal-nav-link.is-active:hover .portal-nav-icon {
+  color: var(--account-accent-text);
+}
+
+.portal-nav-link.is-active .portal-nav-badge.tabular-nums {
+  background: var(--account-accent);
+  border-color: var(--account-accent);
+  color: var(--account-accent-foreground);
+}
+
+.portal-nav-link.is-active::before {
+  content: "";
+  position: absolute;
+  inset-block: 0.45rem;
+  inset-inline-start: 0.1875rem;
+  inline-size: 3px;
+  border-radius: 999px;
+  background: var(--account-accent);
+  pointer-events: none;
 }
 
 /* Sidebar Logout Footer */
 .portal-sidebar-footer {
   padding-block-start: 0.875rem;
-  border-top: 1px solid var(--sidebar-border);
+  border-top: 1px solid var(--account-sidebar-border);
 }
 
 .portal-logout-form {
@@ -1019,11 +1285,11 @@ select:disabled {
   gap: 0.625rem;
   inline-size: 100%;
   min-block-size: 2.75rem;
-  padding: 0.55rem 0.8rem;
+  padding: 0.55rem 0.85rem;
   border-radius: 0.625rem;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--sidebar-fg-muted);
+  color: var(--account-text-secondary);
   font-family: inherit;
   font-size: 0.875rem;
   font-weight: 500;
@@ -1033,14 +1299,14 @@ select:disabled {
 }
 
 .portal-logout-btn:hover {
-  background: var(--sidebar-surface);
-  border-color: var(--sidebar-border);
-  color: var(--sidebar-fg);
+  background: var(--account-sidebar-hover);
+  border-color: var(--account-sidebar-border);
+  color: var(--account-text);
 }
 
 .portal-logout-btn.is-loading {
-  background: var(--sidebar-surface);
-  color: var(--sidebar-fg);
+  background: var(--account-sidebar-hover);
+  color: var(--account-text);
   cursor: progress;
 }
 
@@ -1093,13 +1359,13 @@ select:disabled {
 }
 
 .lang-link:hover:not(.is-active) {
-  background: var(--surface);
-  color: var(--text);
+  background: var(--account-accent-subtle);
+  color: var(--account-accent-text);
 }
 
 .lang-link.is-active {
-  background: var(--primary);
-  color: var(--primary-contrast);
+  background: var(--account-accent);
+  color: var(--account-accent-foreground);
 }
 
 @media (min-width: 460px) and (max-width: 559.98px) {
@@ -1153,6 +1419,8 @@ select:disabled {
   .portal-sidebar {
     padding: 2.25rem 1.5rem 1.5rem;
     gap: 1.5rem;
+    border-bottom: 0;
+    border-inline-end: 1px solid var(--account-sidebar-border);
   }
 
   .portal-identity-card {
@@ -1170,7 +1438,7 @@ select:disabled {
     inline-size: 4.75rem;
     block-size: 4.75rem;
     font-size: 1.4rem;
-    box-shadow: 0 0 0 5px color-mix(in oklab, var(--sidebar-fg) 20%, transparent);
+    box-shadow: 0 0 0 5px var(--account-accent-subtle);
   }
 
   .portal-identity-status {
@@ -1183,19 +1451,7 @@ select:disabled {
   }
 
   .portal-nav-link {
-    padding: 0.625rem 0.875rem;
-  }
-
-  .portal-nav-link.is-active::after {
-    content: "";
-    position: absolute;
-    inset-block-start: 50%;
-    inset-inline-end: -1.5rem;
-    inline-size: 1.5rem;
-    block-size: 2px;
-    background: color-mix(in oklab, var(--sidebar-fg) 88%, transparent);
-    translate: 0 -50%;
-    pointer-events: none;
+    padding: 0.625rem 0.9rem;
   }
 
   .portal-sidebar-footer {
@@ -1286,17 +1542,17 @@ select:disabled {
   inline-size: 1.5rem;
   block-size: 1.5rem;
   border-radius: 999px;
-  background: var(--primary);
-  color: var(--primary-contrast);
+  background: var(--account-accent);
+  color: var(--account-accent-foreground);
   font-size: 0.75rem;
   font-weight: 700;
   flex-shrink: 0;
 }
 
 .portal-step-badge-muted {
-  background: color-mix(in oklab, var(--primary) 14%, var(--surface));
-  color: var(--primary);
-  border: 1px solid color-mix(in oklab, var(--primary) 26%, var(--border));
+  background: var(--account-accent-subtle);
+  color: var(--account-accent-text);
+  border: 1px solid var(--account-accent-border);
 }
 
 .portal-card-header h2 {
@@ -1598,7 +1854,7 @@ noscript .email-change-facts {
 .portal-checklist svg {
   flex-shrink: 0;
   margin-block-start: 0.125rem;
-  color: var(--primary);
+  color: var(--account-accent-text);
 }
 
 .portal-aside-callout {
@@ -1620,7 +1876,7 @@ noscript .email-change-facts {
   gap: 0.25rem;
   font-size: 0.8125rem;
   font-weight: 600;
-  color: var(--primary);
+  color: var(--account-accent-text);
   text-decoration: none;
 }
 
@@ -1726,7 +1982,7 @@ noscript .email-change-facts {
 }
 
 .portal-disclosure-summary:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--account-focus-ring);
   outline-offset: -2px;
 }
 
@@ -1743,7 +1999,7 @@ noscript .email-change-facts {
 
 .portal-disclosure[open] > .portal-disclosure-summary .disclosure-chevron {
   rotate: 0deg;
-  color: var(--primary);
+  color: var(--account-accent-text);
 }
 
 .portal-disclosure-danger[open] > .portal-disclosure-summary .disclosure-chevron,
@@ -2333,6 +2589,11 @@ body.is-navigating progress.top-progress-bar {
   display: block;
 }
 
+body:has(.portal-shell) progress.top-progress-bar {
+  background: color-mix(in oklab, var(--account-accent) 14%, transparent);
+  --progress-bar-fill: var(--account-accent);
+}
+
 progress.top-progress-bar:dir(rtl) {
   --progress-bar-indeterminate-animation: auth-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
 }
@@ -2502,9 +2763,9 @@ form.is-submitting select {
 }
 
 .status-pill-pending {
-  background: color-mix(in oklab, var(--primary) 12%, var(--surface));
-  color: var(--primary);
-  border: 1px solid color-mix(in oklab, var(--primary) 28%, transparent);
+  background: var(--account-accent-subtle);
+  color: var(--account-accent-text);
+  border: 1px solid var(--account-accent-border);
 }
 
 .portal-pending-email {

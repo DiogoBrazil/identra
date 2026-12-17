@@ -10,6 +10,7 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
   import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
@@ -42,6 +43,8 @@
   let keys: RealmKeyMetadata[] = $state([]);
   let currentPage = $state(1);
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh'>('auto');
+  let keysRequestVersion = 0;
   let busy = $state(false);
   let errorMsg = $state('');
   let modalError = $state('');
@@ -81,16 +84,25 @@
     }
   ]);
 
-  async function refresh() {
+  async function refresh(source: 'auto' | 'refresh' = 'auto') {
     if (!realmID) return;
+    const realm = realmID;
+    const version = ++keysRequestVersion;
     loading = true;
+    loadingSource = source;
     errorMsg = '';
     try {
-      keys = await listRealmKeys(realmID);
+      const result = await listRealmKeys(realm);
+      if (version !== keysRequestVersion || realm !== realmID) return;
+      keys = result;
     } catch (err) {
+      if (version !== keysRequestVersion || realm !== realmID) return;
       errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar as chaves de assinatura.';
     } finally {
-      loading = false;
+      if (version === keysRequestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
@@ -133,6 +145,11 @@
       <Badge tone="neutral" mono label="ES256 · JWKS" />
     {/snippet}
     {#snippet actions()}
+      <RefreshButton
+        onclick={() => void refresh('refresh')}
+        disabled={loading || busy}
+        refreshing={loading && loadingSource === 'refresh'}
+      />
       <button type="button" onclick={openRotate} class="btn btn-primary">
         <Icon name="rotate" size={15} />
         <span>Rotacionar chave</span>

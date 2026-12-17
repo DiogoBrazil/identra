@@ -22,6 +22,7 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
   import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
@@ -48,6 +49,7 @@
   let searchQuery = $state('');
 
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh'>('auto');
   let busy = $state(false);
   let resendingUserID = $state<string | null>(null);
   let errorMsg = $state('');
@@ -134,10 +136,11 @@
   const createJSONState = $derived(checkValidJSON(attrJSON));
   const editJSONState = $derived(checkValidJSON(editAttrJSON));
 
-  async function refresh(targetOffset = offset) {
+  async function refresh(targetOffset = offset, source: 'auto' | 'refresh' = 'auto') {
     if (!realmID) return;
     const version = ++usersRequestVersion;
     loading = true;
+    loadingSource = source;
     errorMsg = '';
     try {
       const [userList, schema, info] = await Promise.all([
@@ -157,7 +160,10 @@
       if (version !== usersRequestVersion) return;
       errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os usuários.';
     } finally {
-      if (version === usersRequestVersion) loading = false;
+      if (version === usersRequestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
@@ -598,6 +604,11 @@
       {/if}
     {/snippet}
     {#snippet actions()}
+      <RefreshButton
+        onclick={() => void refresh(offset, 'refresh')}
+        disabled={loading || busy}
+        refreshing={loading && loadingSource === 'refresh'}
+      />
       <button type="button" onclick={openCreate} class="btn btn-primary">
         <Icon name="plus" size={16} />
         <span>Novo usuário</span>

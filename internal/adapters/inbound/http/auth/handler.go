@@ -295,21 +295,12 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		var vars []string
-		if p := safeHexCSS(rl.Theme.PrimaryColor); p != "" {
-			vars = append(vars, "--brand-accent: "+string(p)+";")
-		}
-		if a := accessibleActionColor(rl.Theme.PrimaryColor); a != "" {
-			vars = append(vars, "--primary: "+string(a)+";")
-		}
-		if bg := safeHexCSS(rl.Theme.BackgroundColor); bg != "" {
-			vars = append(vars, "--bg: "+string(bg)+";")
-		}
+		css := buildThemeCSS(rl.Theme)
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if len(vars) > 0 {
-			_, _ = w.Write([]byte(":root {\n  " + strings.Join(vars, "\n  ") + "\n}\n"))
+		if css != "" {
+			_, _ = w.Write([]byte(css))
 		}
 	case "logo":
 		h.serveRealmLogo(w, r)

@@ -488,3 +488,81 @@ func TestDecimalStepAndAccountLanguagePersistence(t *testing.T) {
 		t.Fatalf("expected security tab to remain in English, got %d", wSec.Code)
 	}
 }
+
+func TestHybridToastAndDismissibleAlertMarkup(t *testing.T) {
+	env := newTestEnv(false)
+	rl := env.realm
+	rl.Settings.RecoveryEmailAttribute = "email"
+
+	h, err := NewHandler(Deps{
+		Auth:         env,
+		Identity:     env,
+		Realms:       mapRealmReader{rl.Slug: rl},
+		CookieSecure: true,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	reg := env.seedUserSession(t, rl, map[string]any{"name": "Ana", "email": "ana@example.com"}, "ana-strong-password-15")
+	ssoCookie := &http.Cookie{Name: sessioncookie.UserSessionCookieName, Value: reg.RawSessionToken}
+	csrfCookie := &http.Cookie{Name: sessioncookie.AuthCSRFCookieName, Value: reg.RawCSRFToken}
+
+	// 1. Account success notice renders as 3s auto-dismissing toast with notification region
+	reqOK := httptest.NewRequest(http.MethodGet, "/realms/acme/account?tab=profile&notice=email_changed", nil)
+	reqOK.AddCookie(ssoCookie)
+	reqOK.AddCookie(csrfCookie)
+	wOK := httptest.NewRecorder()
+	mux.ServeHTTP(wOK, reqOK)
+	okBody := wOK.Body.String()
+	for _, want := range []string{
+		`id="auth-toast-region"`,
+		`role="region"`,
+		`aria-label="Notificações"`,
+		`data-dismiss-label="Fechar aviso"`,
+		`class="alert alert-success" role="status" data-toast="true" data-toast-duration="3000"`,
+		`Tudo certo! Seu novo e-mail foi confirmado`,
+	} {
+		if !strings.Contains(okBody, want) {
+			t.Fatalf("account success HTML missing %q", want)
+		}
+	}
+
+	// 2. Account error alert renders inline with data-dismissible="true" (never auto-dismiss toast)
+	formBad := url.Values{
+		"_csrf":            {reg.RawCSRFToken},
+		"current_password": {"wrong-password"},
+		"new_password":     {"new-valid-password-15"},
+		"confirm_password": {"new-valid-password-15"},
+	}
+	reqErr := httptest.NewRequest(http.MethodPost, "/realms/acme/account/password", strings.NewReader(formBad.Encode()))
+	reqErr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqErr.AddCookie(ssoCookie)
+	reqErr.AddCookie(csrfCookie)
+	wErr := httptest.NewRecorder()
+	mux.ServeHTTP(wErr, reqErr)
+	errBody := wErr.Body.String()
+	if !strings.Contains(errBody, `class="alert alert-error" role="alert" data-dismissible="true"`) {
+		t.Fatalf("account error HTML missing dismissible inline alert")
+	}
+	if strings.Contains(errBody, `data-toast="true"`) {
+		t.Fatalf("account error alert must not use auto-dismiss toast")
+	}
+
+	// 3. Login success banner (?account_deleted=1) also renders as 3s toast, while dedicated error page stays permanent
+	wLogin := httptest.NewRecorder()
+	mux.ServeHTTP(wLogin, httptest.NewRequest(http.MethodGet, "/realms/acme/login?account_deleted=1", nil))
+	if !strings.Contains(wLogin.Body.String(), `class="alert alert-success" role="status" data-toast="true" data-toast-duration="3000"`) {
+		t.Fatalf("login success HTML missing 3s toast attributes")
+	}
+
+	wBadCSRF := httptest.NewRecorder()
+	reqCSRF := httptest.NewRequest(http.MethodPost, "/realms/acme/login", strings.NewReader("identifier=a&password=b"))
+	reqCSRF.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	mux.ServeHTTP(wBadCSRF, reqCSRF)
+	if strings.Contains(wBadCSRF.Body.String(), `data-dismissible="true"`) || strings.Contains(wBadCSRF.Body.String(), `data-toast="true"`) {
+		t.Fatalf("dedicated error.html page must keep error message permanent")
+	}
+}

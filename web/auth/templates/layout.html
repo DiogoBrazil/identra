@@ -12,9 +12,11 @@
   {{end}}
   <script src="/realms/{{.RealmSlug}}/static/auth.js?v={{.JSVersion}}" defer></script>
 </head>
-<body data-loading-default="{{.Msg.LoadingDefault}}">
+<body data-loading-default="{{.Msg.LoadingDefault}}" data-dismiss-label="{{.Msg.DismissAlertLabel}}">
   <progress class="top-progress-bar" aria-label="{{.Msg.LoadingAriaLabel}}"></progress>
   <p id="auth-loading-status" class="visually-hidden" role="status"></p>
+  <p id="auth-toast-status" class="visually-hidden" role="status"></p>
+  <div id="auth-toast-region" class="toast-region" role="region" aria-label="{{.Msg.NotificationsLabel}}"></div>
   {{if .IsAccountPortal}}
   <div class="portal-shell">
     <a class="skip-link visually-hidden" href="#portal-main-heading">{{.Msg.SkipToContent}}</a>
