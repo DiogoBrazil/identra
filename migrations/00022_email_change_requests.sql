@@ -122,8 +122,24 @@ $$;
 -- +goose Down
 -- +goose StatementBegin
 
+-- This rollback does not revert editable_by_user on the recovery e-mail attribute: the previous value
+-- is not recorded, so an administrator changes it back by publishing a new schema version if needed.
 ALTER TABLE action_tokens DROP CONSTRAINT IF EXISTS action_tokens_purpose_check;
-DELETE FROM action_tokens WHERE purpose IN ('email_change', 'email_change_cancel');
+
+-- action_tokens enforces RLS even for its owner, so the cleanup scopes itself to each realm in turn.
+DO $$
+DECLARE
+    rid UUID;
+BEGIN
+    FOR rid IN SELECT id FROM realms LOOP
+        PERFORM set_config('identra.realm_id', rid::text, true);
+        DELETE FROM action_tokens
+        WHERE realm_id = rid AND purpose IN ('email_change', 'email_change_cancel');
+    END LOOP;
+    PERFORM set_config('identra.realm_id', '', true);
+END
+$$;
+
 ALTER TABLE action_tokens
     ADD CONSTRAINT action_tokens_purpose_check
         CHECK (purpose IN ('password_reset', 'identifier_verification'));
