@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -56,6 +58,8 @@ type OIDCRepository struct {
 	audit         inbound.AuditUseCase
 	dispatcher    outbound.BackChannelLogoutDispatcher
 	publicBaseURL string
+	// warnedClaims remembers which client and attribute pairs were already reported by warnBlockedClaims.
+	warnedClaims sync.Map
 }
 
 // NewOIDCRepository constructs a full PostgreSQL-backed OIDC repository.
@@ -1010,6 +1014,7 @@ func (r *OIDCRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.
 		return err
 	}
 	sub.EmailVerified = emailVerified
+	r.warnBlockedClaims(ctx, realmID, sub, c)
 	populateUserInfo(userinfo, sub, c, grantedScopes, cliententity.DestinationUserInfo)
 	return nil
 }
@@ -1063,7 +1068,21 @@ func (r *OIDCRepository) loadClaimSubject(ctx context.Context, realmID uuid.UUID
 		sub.EmailVerified = emailVerified
 		return sub, err
 	})
+	if err == nil {
+		r.warnBlockedClaims(ctx, realmID, sub, c)
+	}
 	return sub, c, err
+}
+
+// warnBlockedClaims reports, once per process for each client and attribute, the mapped claims that are
+// withheld because users can edit their source. The value is never logged.
+func (r *OIDCRepository) warnBlockedClaims(ctx context.Context, realmID uuid.UUID, sub oidcentity.ClaimSubject, c cliententity.Client) {
+	for _, attr := range oidcentity.BlockedClaimSources(sub, c) {
+		if _, seen := r.warnedClaims.LoadOrStore(blockedClaimKey{realmID, c.ClientID, attr}, struct{}{}); !seen {
+			slog.WarnContext(ctx, "custom claim withheld: its source attribute is editable by users",
+				"realm_id", realmID, "client_id", c.ClientID, "attribute", attr)
+		}
+	}
 }
 
 // Memo keys for lookups repeated while one token response is built (see reqmemo).
@@ -1076,6 +1095,11 @@ type (
 	claimSubjectKey  struct{ realmID, userID uuid.UUID }
 	activeSigningKey struct{ realmID uuid.UUID }
 )
+
+type blockedClaimKey struct {
+	realmID             uuid.UUID
+	clientID, attribute string
+}
 
 func (r *OIDCRepository) clientByClientID(ctx context.Context, realmID uuid.UUID, clientID string) (cliententity.Client, error) {
 	return reqmemo.Do(ctx, clientIDKey{realmID, clientID}, func() (cliententity.Client, error) {

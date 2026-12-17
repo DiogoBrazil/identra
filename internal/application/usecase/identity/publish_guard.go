@@ -42,7 +42,7 @@ func SchemaReferenceGuard(realmUC inbound.RealmReader, clientUC inbound.ClientUs
 			}
 			for _, c := range clients {
 				for _, m := range c.Settings.ClaimMappings {
-					if _, err := next.CustomClaimSource(m.SourceAttribute); err != nil {
+					if _, err := next.CustomClaimSource(m.SourceAttribute, rl.Settings.RecoveryEmailAttribute); err != nil {
 						return fmt.Errorf("client %s maps attribute %q to claim %s: %w", c.ClientID, m.SourceAttribute, m.TargetClaim, err)
 					}
 				}

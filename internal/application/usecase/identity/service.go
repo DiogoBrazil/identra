@@ -78,6 +78,15 @@ func (s *Service) CreateSchemaDraft(ctx context.Context, realmID uuid.UUID, acto
 	if err != nil {
 		return identityentity.SchemaVersion{}, err
 	}
+	var published *identityentity.SchemaDefinition
+	if current, err := s.repo.GetPublishedSchema(ctx, realmID); err == nil {
+		published = &current.Definition
+	} else if !errors.Is(err, identityentity.ErrSchemaNotPublished) {
+		return identityentity.SchemaVersion{}, err
+	}
+	if err := identityentity.CheckNewAttributeNames(published, compiled.Definition); err != nil {
+		return identityentity.SchemaVersion{}, err
+	}
 	var out identityentity.SchemaVersion
 	run := func(txCtx context.Context) error {
 		var err error
@@ -114,13 +123,19 @@ func (s *Service) PublishSchema(ctx context.Context, realmID uuid.UUID, actorID 
 	}
 
 	var report identityentity.SchemaImpactReport
+	var prevDef *identityentity.SchemaDefinition
 	prev, err := s.repo.GetPublishedSchema(ctx, realmID)
 	if err == nil {
+		prevDef = &prev.Definition
 		report, err = identityentity.ValidateSchemaTransition(prev.Definition, draft.Definition)
 		if err != nil {
 			return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, err
 		}
 	} else if !errors.Is(err, identityentity.ErrSchemaNotPublished) {
+		return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, err
+	}
+	// A draft may predate the rules.
+	if err := identityentity.CheckNewAttributeNames(prevDef, draft.Definition); err != nil {
 		return identityentity.SchemaVersion{}, identityentity.SchemaImpactReport{}, err
 	}
 	if s.publishGuard != nil {

@@ -104,8 +104,8 @@ func BuildClaims(sub ClaimSubject, c cliententity.Client, scopes []string, desti
 		if cliententity.IsReservedClaim(m.TargetClaim) {
 			continue
 		}
-		attr, err := sub.Schema.CustomClaimSource(m.SourceAttribute)
-		if err != nil {
+		attr, err := sub.Schema.CustomClaimSource(m.SourceAttribute, sub.Realm.RecoveryEmailAttribute)
+		if err != nil || attr.EditableByUser && !sub.EmailVerified {
 			continue
 		}
 		if v, ok := sub.Attributes[attr.Name]; ok && v != nil {
@@ -113,6 +113,24 @@ func BuildClaims(sub ClaimSubject, c cliententity.Client, scopes []string, desti
 		}
 	}
 	return out
+}
+
+// BlockedClaimSources lists the attributes that c maps to custom claims but that are withheld because
+// users can edit them. The administrator has to change the mapping or the schema.
+func BlockedClaimSources(sub ClaimSubject, c cliententity.Client) []string {
+	if sub.Schema == nil {
+		return nil
+	}
+	var blocked []string
+	for _, m := range c.Settings.ClaimMappings {
+		if _, err := sub.Schema.ClaimSource(m.SourceAttribute, nil); err != nil {
+			continue
+		}
+		if _, err := sub.Schema.CustomClaimSource(m.SourceAttribute, sub.Realm.RecoveryEmailAttribute); err != nil && !slices.Contains(blocked, m.SourceAttribute) {
+			blocked = append(blocked, m.SourceAttribute)
+		}
+	}
+	return blocked
 }
 
 // DecodeClaimSubject builds a ClaimSubject from the raw JSON columns of users, user_schema_versions and realms.

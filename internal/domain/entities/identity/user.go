@@ -8,14 +8,14 @@ import (
 )
 
 var (
-	ErrUserNotFound          = errors.New("user not found")
-	ErrDuplicateAttribute    = errors.New("unique attribute value already exists in realm")
-	ErrUserConflict          = errors.New("user version conflict")
+	ErrUserNotFound                    = errors.New("user not found")
+	ErrDuplicateAttribute              = errors.New("unique attribute value already exists in realm")
+	ErrUserConflict                    = errors.New("user version conflict")
 	ErrAttributeNotEditable            = errors.New("attribute is not editable by user")
 	ErrEmailChangeRequiresVerification = errors.New("e-mail change requires verification flow")
 	ErrSchemaNotPublished              = errors.New("realm does not have a published user schema")
-	ErrSchemaNotFound        = errors.New("user schema version not found")
-	ErrSchemaVersionConflict = errors.New("schema draft state conflict")
+	ErrSchemaNotFound                  = errors.New("user schema version not found")
+	ErrSchemaVersionConflict           = errors.New("schema draft state conflict")
 )
 
 // User represents a realm-isolated digital identity with dynamic JSONB attributes.

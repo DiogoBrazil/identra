@@ -48,12 +48,19 @@ var (
 		// OIDC / JWT reserved claims
 		"iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "azp",
 		"auth_time", "acr", "amr", "sid", "jti", "at_hash", "c_hash",
-		// Internal identity / verification / security / privilege fields
+		// Internal identity / security fields
 		"id", "realm_id", "enabled", "locked_until", "schema_version", "version",
 		"created_at", "updated_at", "password", "password_hash", "totp_secret",
+		"is_global_admin", "role", "roles",
+	}
+
+	// reservedNewAttributeNames are refused only for attributes added from now on (see
+	// CheckNewAttributeNames). PrepareAndCompile also loads schemas that are already published, and
+	// refusing one of these names there would lock every user of that realm out.
+	reservedNewAttributeNames = []string{
 		"totp_pending_secret", "mfa_enabled", "email_verified", "email_verified_at",
 		"phone_number_verified", "pending_email",
-		"is_global_admin", "is_admin", "role", "roles", "permissions", "privileges", "authorities", "scopes",
+		"is_admin", "permissions", "privileges", "authorities", "scopes",
 	}
 
 	ErrInvalidSchemaDefinition  = errors.New("invalid dynamic user schema definition")
@@ -511,6 +518,24 @@ func ValidateSchemaTransition(prev, next SchemaDefinition) (SchemaImpactReport, 
 	return report, nil
 }
 
+// CheckNewAttributeNames refuses verification, security and privilege names on attributes that next
+// introduces. An attribute already in published (same ID and name) keeps its name; published is nil
+// when the realm has no published schema.
+func CheckNewAttributeNames(published *SchemaDefinition, next SchemaDefinition) error {
+	for _, a := range next.Attributes {
+		if !slices.Contains(reservedNewAttributeNames, a.Name) {
+			continue
+		}
+		if published != nil && slices.ContainsFunc(published.Attributes, func(old AttributeDefinition) bool {
+			return old.ID == a.ID && old.Name == a.Name
+		}) {
+			continue
+		}
+		return fmt.Errorf("%w: %q cannot be used as an attribute name", ErrReservedAttributeName, a.Name)
+	}
+	return nil
+}
+
 // ClaimSource resolves attrName as the source of a standard OIDC token claim. Sensitive attributes
 // are never released, and the attribute type must be one of allowedTypes when that list is not empty.
 func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (AttributeDefinition, error) {
@@ -531,13 +556,14 @@ func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (A
 
 // CustomClaimSource resolves attrName for a client's custom ClaimMapping. In addition to ClaimSource
 // checks, it refuses user-editable attributes so end users cannot self-assign values into custom
-// authorization or organizational claims.
-func (d SchemaDefinition) CustomClaimSource(attrName string) (AttributeDefinition, error) {
+// authorization or organizational claims. The exception is verifiedEmailAttr, the realm's e-mail
+// attribute: users can change it, but only to an address they proved to control.
+func (d SchemaDefinition) CustomClaimSource(attrName, verifiedEmailAttr string) (AttributeDefinition, error) {
 	a, err := d.ClaimSource(attrName, nil)
 	if err != nil {
 		return AttributeDefinition{}, err
 	}
-	if a.EditableByUser {
+	if a.EditableByUser && (a.Type != TypeEmail || a.Name != verifiedEmailAttr) {
 		return AttributeDefinition{}, fmt.Errorf("%w: attribute %q is editable by user and cannot be mapped to a custom claim", ErrInvalidClaimSource, attrName)
 	}
 	return a, nil

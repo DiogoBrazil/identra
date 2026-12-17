@@ -148,7 +148,7 @@ func RunServe() error {
 	if err := EnsureBootstrapAdmin(ctx, adminUC, logger); err != nil {
 		return err
 	}
-	clientUC := clientusecase.NewService(clientRepo, clientKeyRepo, clientKeyValidator, txManager, auditUC, identityRepo, clientusecase.WithCallbackPolicy(func(raw string) error {
+	clientUC := clientusecase.NewService(clientRepo, clientKeyRepo, clientKeyValidator, txManager, auditUC, identityRepo, clientusecase.WithRealmLookup(realmRepo), clientusecase.WithCallbackPolicy(func(raw string) error {
 		return httpclient.ValidateSafeCallbackURL(raw, cfg.Env != config.EnvProduction)
 	}))
 	keyUC := keyusecase.NewService(keyRepo, keyRepo, keyGen, txManager, auditUC)

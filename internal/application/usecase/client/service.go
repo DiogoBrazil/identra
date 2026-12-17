@@ -15,6 +15,7 @@ import (
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
 var _ inbound.ClientUseCase = (*Service)(nil)
@@ -22,6 +23,11 @@ var _ inbound.ClientUseCase = (*Service)(nil)
 // SchemaLookup provides read-only access to a realm's published schema for claim source validation.
 type SchemaLookup interface {
 	GetPublishedSchema(ctx context.Context, realmID uuid.UUID) (identityentity.SchemaVersion, error)
+}
+
+// RealmLookup reads the realm settings that claim source validation depends on.
+type RealmLookup interface {
+	GetByID(ctx context.Context, id uuid.UUID) (realmentity.Realm, error)
 }
 
 // Service manages OAuth 2.0 / OIDC clients and confidential credentials within a realm.
@@ -32,7 +38,9 @@ type Service struct {
 	tx           outbound.TxManager
 	audit        inbound.AuditUseCase
 	// schemas validates claim mappings against the published user schema; nil skips that check.
-	schemas        SchemaLookup
+	schemas SchemaLookup
+	// realms tells which attribute is the realm's verified e-mail; nil treats it as any other.
+	realms         RealmLookup
 	callbackPolicy func(string) error
 }
 
@@ -65,6 +73,12 @@ type Option func(*Service)
 
 func WithCallbackPolicy(validate func(string) error) Option {
 	return func(s *Service) { s.callbackPolicy = validate }
+}
+
+// WithRealmLookup lets custom claims read the realm's verified e-mail attribute even when users can
+// change it.
+func WithRealmLookup(realms RealmLookup) Option {
+	return func(s *Service) { s.realms = realms }
 }
 
 func (s *Service) Create(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, params inbound.CreateClientParams) (inbound.CreateClientResult, error) {
@@ -545,7 +559,7 @@ func (s *Service) RevokePublicKey(ctx context.Context, realmID uuid.UUID, actorT
 }
 
 // validateClaimSources verifies that every custom claim mapping in settings references
-// a non-sensitive attribute in the realm's published schema.
+// a non-sensitive attribute in the realm's published schema that users cannot set to any value they like.
 func (s *Service) validateClaimSources(ctx context.Context, realmID uuid.UUID, settings cliententity.Settings) error {
 	if len(settings.ClaimMappings) == 0 || s.schemas == nil {
 		return nil
@@ -557,8 +571,16 @@ func (s *Service) validateClaimSources(ctx context.Context, realmID uuid.UUID, s
 		}
 		return err
 	}
+	emailAttr := ""
+	if s.realms != nil {
+		rl, err := s.realms.GetByID(ctx, realmID)
+		if err != nil {
+			return err
+		}
+		emailAttr = rl.Settings.RecoveryEmailAttribute
+	}
 	for _, m := range settings.ClaimMappings {
-		if _, err := sv.Definition.CustomClaimSource(m.SourceAttribute); err != nil {
+		if _, err := sv.Definition.CustomClaimSource(m.SourceAttribute, emailAttr); err != nil {
 			return fmt.Errorf("%w: claim %q: %v", cliententity.ErrInvalidClientConfig, m.TargetClaim, err)
 		}
 	}
