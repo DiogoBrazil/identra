@@ -26,7 +26,7 @@ func (h *Handler) handleVerifyEmailPage(w http.ResponseWriter, r *http.Request) 
 	) {
 		return
 	}
-	if h.verify == nil || !authentity.EmailVerificationRequired(rl) {
+	if h.verify == nil || !authentity.HasAccountEmail(rl) {
 		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.VerifyInvalid)
 		return
 	}

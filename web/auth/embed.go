@@ -29,6 +29,7 @@ func ParseTemplates() (map[string]*template.Template, error) {
 		"mfa_setup.html",
 		"verify_email.html",
 		"verify_email_change.html",
+		"approve_email_change.html",
 		"cancel_email_change.html",
 		"resend_verification.html",
 		"logout_confirm.html",

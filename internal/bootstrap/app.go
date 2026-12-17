@@ -176,6 +176,7 @@ func RunServe() error {
 	var recoveryNotifier inbound.RecoveryNotifier
 	var verificationNotifier inbound.VerificationNotifier
 	var emailChangeNotifier inbound.EmailChangeNotifier
+	var mfaOptions []authusecase.MFAOption
 	if cfg.SMTP.Enabled() {
 		sender, err := mail.NewSMTPSender(mail.SMTPConfig{
 			Host:             cfg.SMTP.Host,
@@ -193,6 +194,7 @@ func RunServe() error {
 		recoveryNotifier = notifyUC
 		verificationNotifier = notifyUC
 		emailChangeNotifier = notifyUC
+		mfaOptions = append(mfaOptions, authusecase.WithMFANotices(notifyUC, identityUC))
 		go notifyUC.Run(ctx, 5*time.Second, logger)
 		logger.Info("password reset e-mail delivery enabled", "smtp_host", cfg.SMTP.Host, "smtp_tls", cfg.SMTP.TLSMode)
 	}
@@ -200,7 +202,7 @@ func RunServe() error {
 	go maintenanceusecase.NewService(postgres.NewMaintenanceRepository(pool)).Run(ctx, 15*time.Minute, logger)
 
 	// Auth, MFA, Recovery, and Verification use cases (all explicit constructor DI)
-	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, rateLimiter, oidcRepo)
+	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, rateLimiter, oidcRepo, mfaOptions...)
 	recoveryUC := authusecase.NewRecoveryService(authusecase.RecoveryDeps{
 		Tokens:      actionTokenRepo,
 		Identity:    identityUC,

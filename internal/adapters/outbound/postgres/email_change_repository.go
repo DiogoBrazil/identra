@@ -30,6 +30,11 @@ func NewEmailChangeRepository(pool *pgxpool.Pool) *EmailChangeRepository {
 	return &EmailChangeRepository{pool: pool}
 }
 
+const emailChangeColumns = `id, realm_id, user_id, attribute_id, attribute_name,
+	old_email, new_email, new_email_normalized, requested_session_id,
+	status, expires_at, last_sent_at, created_at,
+	requires_current_confirmation, new_confirmed_at, current_confirmed_at`
+
 func scanEmailChangeRequest(row pgx.Row, out *authentity.EmailChangeRequest) error {
 	return row.Scan(
 		&out.ID,
@@ -45,7 +50,102 @@ func scanEmailChangeRequest(row pgx.Row, out *authentity.EmailChangeRequest) err
 		&out.ExpiresAt,
 		&out.LastSentAt,
 		&out.CreatedAt,
+		&out.RequiresCurrentConfirmation,
+		&out.NewConfirmedAt,
+		&out.CurrentConfirmedAt,
 	)
+}
+
+// lockUserTx locks one user row. Every flow that touches the credentials, e-mail change requests,
+// action tokens or sessions of a user takes this lock first and then follows the order
+// users, user_credentials, email_change_requests, action_tokens, user_sessions, so that concurrent
+// flows of the same user wait for each other instead of deadlocking. FOR NO KEY UPDATE does not block
+// the foreign-key checks of inserts that reference the user.
+func lockUserTx(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UUID) (bool, []byte, error) {
+	var enabled bool
+	var rawAttrs []byte
+	err := tx.QueryRow(ctx, `
+		SELECT enabled, attributes FROM users WHERE realm_id = $1 AND id = $2 FOR NO KEY UPDATE
+	`, realmID, userID).Scan(&enabled, &rawAttrs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, identityentity.ErrUserNotFound
+	}
+	return enabled, rawAttrs, err
+}
+
+// cancelPendingEmailChangeTx cancels the user's pending e-mail change and retires its tokens. The
+// caller holds the user lock (see lockUserTx).
+func cancelPendingEmailChangeTx(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UUID, reason string) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE email_change_requests
+		SET status = 'cancelled', cancel_reason = $3, cancelled_at = clock_timestamp(), updated_at = clock_timestamp()
+		WHERE realm_id = $1 AND user_id = $2 AND status = 'pending'
+	`, realmID, userID, reason)
+	if err != nil {
+		return false, fmt.Errorf("cancel pending email change: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, retireEmailChangeTokensTx(ctx, tx, realmID, userID)
+}
+
+func retireEmailChangeTokensTx(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE action_tokens SET consumed_at = clock_timestamp()
+		WHERE realm_id = $1 AND user_id = $2 AND purpose IN ($3, $4, $5) AND consumed_at IS NULL
+	`, realmID, userID, authentity.PurposeEmailChange, authentity.PurposeEmailChangeApprove, authentity.PurposeEmailChangeCancel); err != nil {
+		return fmt.Errorf("retire email change tokens: %w", err)
+	}
+	return nil
+}
+
+func insertEmailChangeTokenTx(ctx context.Context, tx pgx.Tx, req authentity.EmailChangeRequest, purpose string, tokenHash []byte, expiresAt time.Time) error {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO action_tokens (realm_id, user_id, purpose, target_attribute_id, target_value, token_hash, expires_at, request_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	`, req.RealmID, req.UserID, purpose, req.AttributeID, emailChangeTokenTarget(req, purpose), tokenHash, expiresAt, req.ID); err != nil {
+		return fmt.Errorf("insert %s token: %w", purpose, err)
+	}
+	return nil
+}
+
+// emailChangeTokenTarget is the address a token of this purpose was mailed to.
+func emailChangeTokenTarget(req authentity.EmailChangeRequest, purpose string) string {
+	if purpose == authentity.PurposeEmailChange {
+		return req.NewEmailNormalized
+	}
+	return strings.ToLower(strings.TrimSpace(req.OldEmail))
+}
+
+// lockPendingEmailChangeTx locks the user's live pending request.
+func lockPendingEmailChangeTx(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UUID) (authentity.EmailChangeRequest, error) {
+	var req authentity.EmailChangeRequest
+	err := scanEmailChangeRequest(tx.QueryRow(ctx, `
+		SELECT `+emailChangeColumns+`
+		FROM email_change_requests
+		WHERE realm_id = $1 AND user_id = $2 AND status = 'pending' AND expires_at > clock_timestamp()
+		FOR UPDATE
+	`, realmID, userID), &req)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return req, authentity.ErrEmailChangeNoPending
+	}
+	return req, err
+}
+
+// requireRealmEmailAttributeTx refuses a request whose attribute is no longer the one the realm
+// verifies: completing it would mark an unproven address as verified.
+func requireRealmEmailAttributeTx(ctx context.Context, tx pgx.Tx, req authentity.EmailChangeRequest, attributeID uuid.UUID, attributeName string) error {
+	var current string
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(settings ->> 'recovery_email_attribute', '') FROM realms WHERE id = $1
+	`, req.RealmID).Scan(&current); err != nil {
+		return fmt.Errorf("read realm e-mail attribute: %w", err)
+	}
+	if current != req.AttributeName || attributeName != req.AttributeName || attributeID != req.AttributeID {
+		return authentity.ErrEmailChangeNotEditable
+	}
+	return nil
 }
 
 func (r *EmailChangeRepository) GetPendingEmailChange(ctx context.Context, realmID, userID uuid.UUID) (*authentity.EmailChangeRequest, error) {
@@ -53,9 +153,7 @@ func (r *EmailChangeRepository) GetPendingEmailChange(ctx context.Context, realm
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var req authentity.EmailChangeRequest
 		err := scanEmailChangeRequest(tx.QueryRow(ctx, `
-			SELECT id, realm_id, user_id, attribute_id, attribute_name,
-			       old_email, new_email, new_email_normalized, requested_session_id,
-			       status, expires_at, last_sent_at, created_at
+			SELECT `+emailChangeColumns+`
 			FROM email_change_requests
 			WHERE realm_id = $1 AND user_id = $2
 			  AND status = 'pending' AND expires_at > clock_timestamp()
@@ -89,17 +187,26 @@ func (r *EmailChangeRepository) IsUniqueAttributeAvailable(ctx context.Context, 
 func (r *EmailChangeRepository) CreateEmailChangeRequest(ctx context.Context, p outbound.EmailChangeCreateParams) (authentity.EmailChangeRequest, error) {
 	var created authentity.EmailChangeRequest
 	err := database.WithinRealmTx(ctx, r.pool, p.RealmID, func(tx pgx.Tx) error {
-		var enabled bool
-		err := tx.QueryRow(ctx, `
-			SELECT enabled FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
-		`, p.RealmID, p.UserID).Scan(&enabled)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return identityentity.ErrUserNotFound
-		}
+		enabled, _, err := lockUserTx(ctx, tx, p.RealmID, p.UserID)
 		if err != nil {
 			return err
 		}
 		if !enabled {
+			return authentity.ErrSessionInvalid
+		}
+		// The step-up ran before this transaction: refuse if the password changed or the session ended since.
+		if err := lockVerifiedPassword(ctx, tx, p.RealmID, p.UserID, p.VerifiedPasswordHash, ""); err != nil {
+			return err
+		}
+		var sessionActive bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM user_sessions
+			WHERE realm_id = $1 AND user_id = $2 AND id = $3 AND revoked_at IS NULL
+			  AND expires_at > clock_timestamp() AND idle_expires_at > clock_timestamp())
+		`, p.RealmID, p.UserID, p.RequestedSessionID).Scan(&sessionActive); err != nil {
+			return err
+		}
+		if !sessionActive {
 			return authentity.ErrSessionInvalid
 		}
 
@@ -111,114 +218,99 @@ func (r *EmailChangeRepository) CreateEmailChangeRequest(ctx context.Context, p 
 		`, p.RealmID, p.UserID); err != nil {
 			return fmt.Errorf("supersede pending email change: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE action_tokens
-			SET consumed_at = clock_timestamp()
-			WHERE realm_id = $1 AND user_id = $2
-			  AND purpose IN ($3, $4) AND consumed_at IS NULL
-		`, p.RealmID, p.UserID, authentity.PurposeEmailChange, authentity.PurposeEmailChangeCancel); err != nil {
-			return fmt.Errorf("retire prior email change tokens: %w", err)
+		if err := retireEmailChangeTokensTx(ctx, tx, p.RealmID, p.UserID); err != nil {
+			return err
 		}
 
 		err = scanEmailChangeRequest(tx.QueryRow(ctx, `
 			INSERT INTO email_change_requests (
 				realm_id, user_id, attribute_id, attribute_name,
 				old_email, new_email, new_email_normalized,
-				requested_session_id, status, expires_at, last_sent_at
+				requested_session_id, status, expires_at, last_sent_at, requires_current_confirmation
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, clock_timestamp())
-			RETURNING id, realm_id, user_id, attribute_id, attribute_name,
-			          old_email, new_email, new_email_normalized, requested_session_id,
-			          status, expires_at, last_sent_at, created_at
-		`, p.RealmID, p.UserID, p.AttributeID, p.AttributeName,
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, clock_timestamp(), $10)
+			RETURNING `+emailChangeColumns,
+			p.RealmID, p.UserID, p.AttributeID, p.AttributeName,
 			p.OldEmail, p.NewEmail, p.NewEmailNormalized,
-			p.RequestedSessionID, p.ExpiresAt), &created)
+			p.RequestedSessionID, p.ExpiresAt, p.RequiresCurrentConfirmation), &created)
 		if err != nil {
 			return fmt.Errorf("insert email change request: %w", err)
 		}
 
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO action_tokens (realm_id, user_id, purpose, target_attribute_id, target_value, token_hash, expires_at, request_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`, p.RealmID, p.UserID, authentity.PurposeEmailChange, p.AttributeID, p.NewEmailNormalized, p.ConfirmTokenHash, p.ExpiresAt, created.ID); err != nil {
-			return fmt.Errorf("insert email change confirm token: %w", err)
+		if err := insertEmailChangeTokenTx(ctx, tx, created, authentity.PurposeEmailChange, p.ConfirmTokenHash, p.ExpiresAt); err != nil {
+			return err
 		}
-
-		if len(p.CancelTokenHash) > 0 {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO action_tokens (realm_id, user_id, purpose, target_attribute_id, target_value, token_hash, expires_at, request_id)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			`, p.RealmID, p.UserID, authentity.PurposeEmailChangeCancel, p.AttributeID, strings.ToLower(strings.TrimSpace(p.OldEmail)), p.CancelTokenHash, p.ExpiresAt, created.ID); err != nil {
-				return fmt.Errorf("insert email change cancel token: %w", err)
+		if p.RequiresCurrentConfirmation {
+			if err := insertEmailChangeTokenTx(ctx, tx, created, authentity.PurposeEmailChangeApprove, p.ApproveTokenHash, p.ExpiresAt); err != nil {
+				return err
 			}
+		}
+		if len(p.CancelTokenHash) > 0 {
+			return insertEmailChangeTokenTx(ctx, tx, created, authentity.PurposeEmailChangeCancel, p.CancelTokenHash, p.ExpiresAt)
 		}
 		return nil
 	})
 	return created, err
 }
 
-func (r *EmailChangeRepository) RotateEmailChangeConfirmToken(ctx context.Context, realmID, userID uuid.UUID, newTokenHash []byte, expiresAt time.Time, cooldown time.Duration) (authentity.EmailChangeRequest, error) {
+func (r *EmailChangeRepository) RotateEmailChangeTokens(ctx context.Context, p outbound.EmailChangeRotateParams) (authentity.EmailChangeRequest, error) {
 	var updated authentity.EmailChangeRequest
-	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		var req authentity.EmailChangeRequest
-		var now time.Time
-		err := tx.QueryRow(ctx, `
-			SELECT id, realm_id, user_id, attribute_id, attribute_name,
-			       old_email, new_email, new_email_normalized, requested_session_id,
-			       status, expires_at, last_sent_at, created_at, clock_timestamp()
-			FROM email_change_requests
-			WHERE realm_id = $1 AND user_id = $2
-			  AND status = 'pending' AND expires_at > clock_timestamp()
-			FOR UPDATE
-		`, realmID, userID).Scan(
-			&req.ID, &req.RealmID, &req.UserID, &req.AttributeID, &req.AttributeName,
-			&req.OldEmail, &req.NewEmail, &req.NewEmailNormalized, &req.RequestedSessionID,
-			&req.Status, &req.ExpiresAt, &req.LastSentAt, &req.CreatedAt, &now,
-		)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return authentity.ErrEmailChangeNoPending
+	err := database.WithinRealmTx(ctx, r.pool, p.RealmID, func(tx pgx.Tx) error {
+		if _, _, err := lockUserTx(ctx, tx, p.RealmID, p.UserID); err != nil {
+			return err
 		}
+		req, err := lockPendingEmailChangeTx(ctx, tx, p.RealmID, p.UserID)
 		if err != nil {
 			return err
 		}
-		if cooldown > 0 && req.LastSentAt.Add(cooldown).After(now) {
+		if err := requireRealmEmailAttributeTx(ctx, tx, req, p.AttributeID, p.AttributeName); err != nil {
+			return err
+		}
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return err
+		}
+		if p.Cooldown > 0 && req.LastSentAt.Add(p.Cooldown).After(now) {
 			return authentity.ErrEmailChangeCooldown
 		}
 
+		// Sides that already confirmed have no live token, so only the waiting ones are replaced.
 		if _, err := tx.Exec(ctx, `
 			UPDATE action_tokens
 			SET consumed_at = clock_timestamp()
-			WHERE realm_id = $1 AND user_id = $2
-			  AND purpose = $3 AND consumed_at IS NULL
-		`, realmID, userID, authentity.PurposeEmailChange); err != nil {
-			return fmt.Errorf("retire old confirm tokens: %w", err)
+			WHERE realm_id = $1 AND request_id = $2
+			  AND purpose IN ($3, $4) AND consumed_at IS NULL
+		`, p.RealmID, req.ID, authentity.PurposeEmailChange, authentity.PurposeEmailChangeApprove); err != nil {
+			return fmt.Errorf("retire old confirmation tokens: %w", err)
 		}
-
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO action_tokens (realm_id, user_id, purpose, target_attribute_id, target_value, token_hash, expires_at, request_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`, realmID, userID, authentity.PurposeEmailChange, req.AttributeID, req.NewEmailNormalized, newTokenHash, expiresAt, req.ID); err != nil {
-			return fmt.Errorf("insert rotated confirm token: %w", err)
-		}
-
-		// Keep any active cancel token aligned with the extended request expiry.
+		// Every cancel link already mailed keeps working for as long as the request does.
 		if _, err := tx.Exec(ctx, `
 			UPDATE action_tokens
 			SET expires_at = GREATEST(expires_at, $3)
 			WHERE realm_id = $1 AND request_id = $2
 			  AND purpose = $4 AND consumed_at IS NULL
-		`, realmID, req.ID, expiresAt, authentity.PurposeEmailChangeCancel); err != nil {
+		`, p.RealmID, req.ID, p.ExpiresAt, authentity.PurposeEmailChangeCancel); err != nil {
 			return fmt.Errorf("extend cancel token expiry: %w", err)
+		}
+		if req.AwaitingNew() {
+			if err := insertEmailChangeTokenTx(ctx, tx, req, authentity.PurposeEmailChange, p.ConfirmTokenHash, p.ExpiresAt); err != nil {
+				return err
+			}
+		}
+		if req.AwaitingCurrent() {
+			if err := insertEmailChangeTokenTx(ctx, tx, req, authentity.PurposeEmailChangeApprove, p.ApproveTokenHash, p.ExpiresAt); err != nil {
+				return err
+			}
+			if err := insertEmailChangeTokenTx(ctx, tx, req, authentity.PurposeEmailChangeCancel, p.CancelTokenHash, p.ExpiresAt); err != nil {
+				return err
+			}
 		}
 
 		return scanEmailChangeRequest(tx.QueryRow(ctx, `
 			UPDATE email_change_requests
 			SET last_sent_at = clock_timestamp(), expires_at = $3, updated_at = clock_timestamp()
 			WHERE realm_id = $1 AND id = $2
-			RETURNING id, realm_id, user_id, attribute_id, attribute_name,
-			          old_email, new_email, new_email_normalized, requested_session_id,
-			          status, expires_at, last_sent_at, created_at
-		`, realmID, req.ID, expiresAt), &updated)
+			RETURNING `+emailChangeColumns, p.RealmID, req.ID, p.ExpiresAt), &updated)
 	})
 	return updated, err
 }
@@ -226,26 +318,11 @@ func (r *EmailChangeRepository) RotateEmailChangeConfirmToken(ctx context.Contex
 func (r *EmailChangeRepository) CancelPendingEmailChange(ctx context.Context, realmID, userID uuid.UUID) (bool, error) {
 	cancelled := false
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		var reqID uuid.UUID
-		err := tx.QueryRow(ctx, `
-			UPDATE email_change_requests
-			SET status = 'cancelled', cancelled_at = clock_timestamp(), updated_at = clock_timestamp()
-			WHERE realm_id = $1 AND user_id = $2 AND status = 'pending'
-			RETURNING id
-		`, realmID, userID).Scan(&reqID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		if _, _, err := lockUserTx(ctx, tx, realmID, userID); err != nil {
 			return err
 		}
-		cancelled = true
-		_, err = tx.Exec(ctx, `
-			UPDATE action_tokens
-			SET consumed_at = clock_timestamp()
-			WHERE realm_id = $1 AND user_id = $2
-			  AND purpose IN ($3, $4) AND consumed_at IS NULL
-		`, realmID, userID, authentity.PurposeEmailChange, authentity.PurposeEmailChangeCancel)
+		var err error
+		cancelled, err = cancelPendingEmailChangeTx(ctx, tx, realmID, userID, authentity.EmailChangeCancelledByUser)
 		return err
 	})
 	return cancelled, err
@@ -285,110 +362,69 @@ func (r *EmailChangeRepository) PeekEmailChangeToken(ctx context.Context, realmI
 func (r *EmailChangeRepository) CancelEmailChangeByToken(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (uuid.UUID, error) {
 	var userID uuid.UUID
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		var reqID uuid.UUID
-		err := tx.QueryRow(ctx, `
-			UPDATE action_tokens
-			SET consumed_at = clock_timestamp()
-			WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3
-			  AND consumed_at IS NULL AND expires_at > clock_timestamp()
-			  AND request_id IS NOT NULL
-			RETURNING user_id, request_id
-		`, realmID, authentity.PurposeEmailChangeCancel, tokenHash).Scan(&userID, &reqID)
-		if errors.Is(err, pgx.ErrNoRows) {
+		var err error
+		userID, _, _, err = lockActionTokenUserTx(ctx, tx, realmID, authentity.PurposeEmailChangeCancel, tokenHash)
+		if err != nil {
+			return err
+		}
+		req, err := lockPendingEmailChangeTx(ctx, tx, realmID, userID)
+		if errors.Is(err, authentity.ErrEmailChangeNoPending) {
 			return authentity.ErrActionTokenInvalid
 		}
 		if err != nil {
 			return err
 		}
-
-		tag, err := tx.Exec(ctx, `
-			UPDATE email_change_requests
-			SET status = 'cancelled', cancelled_at = clock_timestamp(), updated_at = clock_timestamp()
-			WHERE realm_id = $1 AND id = $2 AND user_id = $3
-			  AND status = 'pending' AND expires_at > clock_timestamp()
-		`, realmID, reqID, userID)
-		if err != nil {
+		if err := consumeEmailChangeTokenTx(ctx, tx, req, authentity.PurposeEmailChangeCancel, tokenHash); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return authentity.ErrActionTokenInvalid
-		}
-
-		_, err = tx.Exec(ctx, `
-			UPDATE action_tokens
-			SET consumed_at = clock_timestamp()
-			WHERE realm_id = $1 AND request_id = $2
-			  AND purpose IN ($3, $4) AND consumed_at IS NULL
-		`, realmID, reqID, authentity.PurposeEmailChange, authentity.PurposeEmailChangeCancel)
+		_, err = cancelPendingEmailChangeTx(ctx, tx, realmID, userID, authentity.EmailChangeCancelledByCurrentAddress)
 		return err
 	})
 	return userID, err
 }
 
-func (r *EmailChangeRepository) CompleteEmailChange(
-	ctx context.Context,
-	realmID uuid.UUID,
-	tokenHash []byte,
-	expectedSchemaVersion int,
-	callerSessionID *uuid.UUID,
-	buildUpdated func(currentAttrs map[string]any, attrName, newEmail string) (map[string]any, []identityentity.UniqueAttributeEntry, error),
-) (authentity.EmailChangeResult, error) {
+// consumeEmailChangeTokenTx spends a token that must belong to req and to the address it was mailed to.
+func consumeEmailChangeTokenTx(ctx context.Context, tx pgx.Tx, req authentity.EmailChangeRequest, purpose string, tokenHash []byte) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE action_tokens
+		SET consumed_at = clock_timestamp()
+		WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3 AND request_id = $4
+		  AND target_attribute_id = $5 AND target_value = $6
+		  AND consumed_at IS NULL AND expires_at > clock_timestamp()
+	`, req.RealmID, purpose, tokenHash, req.ID, req.AttributeID, emailChangeTokenTarget(req, purpose))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return authentity.ErrActionTokenInvalid
+	}
+	return nil
+}
+
+func (r *EmailChangeRepository) ConfirmEmailChange(ctx context.Context, p outbound.EmailChangeConfirmParams) (authentity.EmailChangeResult, error) {
 	var result authentity.EmailChangeResult
-	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
-		if err := lockPublishedVersion(ctx, tx, realmID, expectedSchemaVersion); err != nil {
+	err := database.WithinRealmTx(ctx, r.pool, p.RealmID, func(tx pgx.Tx) error {
+		if err := lockPublishedVersion(ctx, tx, p.RealmID, p.ExpectedSchemaVersion); err != nil {
 			return err
 		}
-
-		var userID, reqID uuid.UUID
-		var targetAttrID *uuid.UUID
-		var targetValue string
-		err := tx.QueryRow(ctx, `
-			UPDATE action_tokens
-			SET consumed_at = clock_timestamp()
-			WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3
-			  AND consumed_at IS NULL AND expires_at > clock_timestamp()
-			  AND request_id IS NOT NULL
-			RETURNING user_id, request_id, target_attribute_id, target_value
-		`, realmID, authentity.PurposeEmailChange, tokenHash).Scan(&userID, &reqID, &targetAttrID, &targetValue)
-		if errors.Is(err, pgx.ErrNoRows) {
+		userID, enabled, rawAttrs, err := lockActionTokenUserTx(ctx, tx, p.RealmID, p.Purpose, p.TokenHash)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return authentity.ErrActionTokenInvalid
+		}
+		req, err := lockPendingEmailChangeTx(ctx, tx, p.RealmID, userID)
+		if errors.Is(err, authentity.ErrEmailChangeNoPending) {
 			return authentity.ErrActionTokenInvalid
 		}
 		if err != nil {
 			return err
 		}
-
-		var req authentity.EmailChangeRequest
-		err = scanEmailChangeRequest(tx.QueryRow(ctx, `
-			SELECT id, realm_id, user_id, attribute_id, attribute_name,
-			       old_email, new_email, new_email_normalized, requested_session_id,
-			       status, expires_at, last_sent_at, created_at
-			FROM email_change_requests
-			WHERE realm_id = $1 AND id = $2 AND user_id = $3
-			  AND status = 'pending' AND expires_at > clock_timestamp()
-			FOR UPDATE
-		`, realmID, reqID, userID), &req)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return authentity.ErrActionTokenInvalid
-		}
-		if err != nil {
+		if err := consumeEmailChangeTokenTx(ctx, tx, req, p.Purpose, p.TokenHash); err != nil {
 			return err
 		}
-		if targetAttrID == nil || *targetAttrID != req.AttributeID || targetValue != req.NewEmailNormalized {
-			return authentity.ErrActionTokenInvalid
-		}
-
-		var enabled bool
-		var rawAttrs []byte
-		err = tx.QueryRow(ctx, `
-			SELECT enabled, attributes
-			FROM users
-			WHERE realm_id = $1 AND id = $2
-			FOR UPDATE
-		`, realmID, userID).Scan(&enabled, &rawAttrs)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !enabled) {
-			return authentity.ErrActionTokenInvalid
-		}
-		if err != nil {
+		if err := requireRealmEmailAttributeTx(ctx, tx, req, p.AttributeID, p.AttributeName); err != nil {
 			return err
 		}
 
@@ -403,79 +439,115 @@ func (r *EmailChangeRepository) CompleteEmailChange(
 			return authentity.ErrActionTokenInvalid
 		}
 
-		mergedAttrs, uniqueEntries, err := buildUpdated(currentAttrs, req.AttributeName, req.NewEmail)
-		if err != nil {
-			return err
-		}
-		attrBytes, err := json.Marshal(mergedAttrs)
-		if err != nil {
-			return fmt.Errorf("marshal updated attributes: %w", err)
-		}
-
-		if _, err := tx.Exec(ctx, `
-			UPDATE users
-			SET attributes = $1, schema_version = $2,
-			    email_verified_at = clock_timestamp(),
-			    version = version + 1, updated_at = NOW()
-			WHERE realm_id = $3 AND id = $4
-		`, attrBytes, expectedSchemaVersion, realmID, userID); err != nil {
-			return fmt.Errorf("update user email: %w", err)
-		}
-
-		if _, err := tx.Exec(ctx, `DELETE FROM user_unique_attributes WHERE realm_id = $1 AND user_id = $2`, realmID, userID); err != nil {
-			return fmt.Errorf("clear unique attributes: %w", err)
-		}
-		// Enforces realm-scoped uniqueness atomically under concurrent confirmations (23505 -> ErrDuplicateAttribute).
-		if err := insertUniqueEntries(ctx, tx, realmID, userID, uniqueEntries); err != nil {
-			return err
-		}
-
-		if _, err := tx.Exec(ctx, `
+		if err := scanEmailChangeRequest(tx.QueryRow(ctx, `
 			UPDATE email_change_requests
-			SET status = 'completed', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+			SET new_confirmed_at = CASE WHEN $3 THEN clock_timestamp() ELSE new_confirmed_at END,
+			    current_confirmed_at = CASE WHEN $3 THEN current_confirmed_at ELSE clock_timestamp() END,
+			    updated_at = clock_timestamp()
 			WHERE realm_id = $1 AND id = $2
-		`, realmID, req.ID); err != nil {
-			return fmt.Errorf("complete email change request: %w", err)
+			RETURNING `+emailChangeColumns, p.RealmID, req.ID, p.Purpose == authentity.PurposeEmailChange), &req); err != nil {
+			return fmt.Errorf("record email change confirmation: %w", err)
 		}
-
-		// Retire all outstanding verification, email change, cancel, and password reset tokens for the user.
-		if _, err := tx.Exec(ctx, `
-			UPDATE action_tokens
-			SET consumed_at = clock_timestamp()
-			WHERE realm_id = $1 AND user_id = $2
-			  AND purpose IN ($3, $4, $5, $6) AND consumed_at IS NULL
-		`, realmID, userID,
-			authentity.PurposeEmailChange,
-			authentity.PurposeEmailChangeCancel,
-			authentity.PurposeIdentifierVerification,
-			authentity.PurposePasswordReset,
-		); err != nil {
-			return fmt.Errorf("retire outstanding user action tokens: %w", err)
-		}
-
-		// Preserve the caller's session ONLY when it matches the reauthenticated session that requested the change.
-		var exceptID *uuid.UUID
-		preserved := false
-		if callerSessionID != nil && req.RequestedSessionID != nil && *callerSessionID == *req.RequestedSessionID {
-			exceptID = callerSessionID
-			preserved = true
-		}
-		revokedIDs, targets, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{
-			UserID:   userID,
-			ExceptID: exceptID,
-		})
-		if err != nil {
-			return err
-		}
-
 		result = authentity.EmailChangeResult{
-			UserID:              userID,
-			NewEmail:            req.NewEmail,
-			PreservedSession:    preserved,
-			RevokedSessionCount: len(revokedIDs),
-			LogoutTargets:       targets,
+			RequestID: req.ID,
+			UserID:    userID,
+			OldEmail:  req.OldEmail,
+			NewEmail:  req.NewEmail,
 		}
-		return nil
+		if req.AwaitingNew() || req.AwaitingCurrent() {
+			return nil
+		}
+		return completeEmailChangeTx(ctx, tx, req, currentAttrs, p, &result)
 	})
-	return result, err
+	if err != nil {
+		return authentity.EmailChangeResult{}, err
+	}
+	return result, nil
+}
+
+// completeEmailChangeTx applies a fully confirmed change to the locked user.
+func completeEmailChangeTx(ctx context.Context, tx pgx.Tx, req authentity.EmailChangeRequest, currentAttrs map[string]any, p outbound.EmailChangeConfirmParams, result *authentity.EmailChangeResult) error {
+	realmID, userID := req.RealmID, req.UserID
+	mergedAttrs, uniqueEntries, err := p.BuildUpdated(currentAttrs, req.AttributeName, req.NewEmail)
+	if err != nil {
+		return err
+	}
+	attrBytes, err := json.Marshal(mergedAttrs)
+	if err != nil {
+		return fmt.Errorf("marshal updated attributes: %w", err)
+	}
+
+	var oldVerified bool
+	if err := tx.QueryRow(ctx, `
+		UPDATE users
+		SET attributes = $1, schema_version = $2,
+		    email_verified_at = clock_timestamp(),
+		    version = version + 1, updated_at = NOW()
+		WHERE realm_id = $3 AND id = $4
+		RETURNING old.email_verified_at IS NOT NULL
+	`, attrBytes, p.ExpectedSchemaVersion, realmID, userID).Scan(&oldVerified); err != nil {
+		return fmt.Errorf("update user email: %w", err)
+	}
+	if !oldVerified {
+		result.OldEmail = "" // never proven to be the user's, so it is not told about the account
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM user_unique_attributes WHERE realm_id = $1 AND user_id = $2`, realmID, userID); err != nil {
+		return fmt.Errorf("clear unique attributes: %w", err)
+	}
+	// Enforces realm-scoped uniqueness atomically under concurrent confirmations (23505 -> ErrDuplicateAttribute).
+	if err := insertUniqueEntries(ctx, tx, realmID, userID, uniqueEntries); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE email_change_requests
+		SET status = 'completed', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+		WHERE realm_id = $1 AND id = $2
+	`, realmID, req.ID); err != nil {
+		return fmt.Errorf("complete email change request: %w", err)
+	}
+
+	// Retire all outstanding verification, email change, cancel, and password reset tokens for the user.
+	if err := retireEmailChangeTokensTx(ctx, tx, realmID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE action_tokens
+		SET consumed_at = clock_timestamp()
+		WHERE realm_id = $1 AND user_id = $2
+		  AND purpose IN ($3, $4) AND consumed_at IS NULL
+	`, realmID, userID, authentity.PurposeIdentifierVerification, authentity.PurposePasswordReset); err != nil {
+		return fmt.Errorf("retire outstanding user action tokens: %w", err)
+	}
+
+	result.Completed = true
+	// When another attribute signs the user in, the e-mail is an ordinary one and the sessions stay.
+	if err := tx.QueryRow(ctx, `
+		SELECT login_without_email, EXISTS (
+			SELECT 1 FROM user_sessions WHERE realm_id = $1 AND user_id = $2 AND id = $3 AND revoked_at IS NULL)
+		FROM realms WHERE id = $1
+	`, realmID, userID, p.CallerSessionID).Scan(&result.SessionsKept, &result.PreservedSession); err != nil {
+		return fmt.Errorf("read login attribute: %w", err)
+	}
+	if result.SessionsKept {
+		return nil
+	}
+
+	// Preserve the caller's session ONLY when it matches the reauthenticated session that requested the change.
+	var exceptID *uuid.UUID
+	if p.CallerSessionID != nil && req.RequestedSessionID != nil && *p.CallerSessionID == *req.RequestedSessionID {
+		exceptID = p.CallerSessionID
+	}
+	revokedIDs, targets, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{
+		UserID:   userID,
+		ExceptID: exceptID,
+	})
+	if err != nil {
+		return err
+	}
+	result.PreservedSession = exceptID != nil
+	result.RevokedSessionCount = len(revokedIDs)
+	result.LogoutTargets = targets
+	return nil
 }

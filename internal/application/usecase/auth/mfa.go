@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -15,9 +16,11 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
 	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
@@ -35,7 +38,23 @@ type MFAService struct {
 	limiter outbound.RateLimiter
 	// notifier tells clients about the sessions ended when a factor is activated.
 	notifier outbound.LogoutNotifier
-	now      func() time.Time
+	// notices and users warn the account owner by e-mail about a new factor; nil sends nothing.
+	notices inbound.MFANotifier
+	users   MFAUserLookup
+	now     func() time.Time
+}
+
+// MFAUserLookup reads the user whose address receives security notices.
+type MFAUserLookup interface {
+	GetUser(ctx context.Context, realmID, userID uuid.UUID) (identityentity.User, error)
+}
+
+// MFAOption configures optional MFAService behavior.
+type MFAOption func(*MFAService)
+
+// WithMFANotices e-mails the account owner whenever a second factor is activated or replaced.
+func WithMFANotices(notices inbound.MFANotifier, users MFAUserLookup) MFAOption {
+	return func(s *MFAService) { s.notices, s.users = notices, users }
 }
 
 // NewMFAService constructs an MFAService with explicit dependencies.
@@ -47,8 +66,9 @@ func NewMFAService(
 	audit inbound.AuditUseCase,
 	limiter outbound.RateLimiter,
 	notifier outbound.LogoutNotifier,
+	options ...MFAOption,
 ) *MFAService {
-	return &MFAService{
+	svc := &MFAService{
 		repo:     repo,
 		cipher:   cipher,
 		totp:     totp,
@@ -58,6 +78,10 @@ func NewMFAService(
 		notifier: notifier,
 		now:      func() time.Time { return time.Now().UTC() },
 	}
+	for _, opt := range options {
+		opt(svc)
+	}
+	return svc
 }
 
 // allowAttempt spends one code attempt from the user's and IP prefix's MFA budgets.
@@ -151,6 +175,9 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 		if err != nil {
 			return err
 		}
+		if err := s.noticeActivation(txCtx, rl, userID); err != nil {
+			return err
+		}
 		return txaudit.Record(txCtx, s.audit, auditentity.Event{
 			RealmID:      &rl.ID,
 			EventType:    "auth.mfa.totp.enabled",
@@ -169,6 +196,23 @@ func (s *MFAService) ConfirmTOTP(ctx context.Context, rl realmentity.Realm, user
 		s.notifier.NotifyLogout(ctx, rl.ID, rl.Slug, targets)
 	}
 	return rawCodes, nil
+}
+
+// noticeActivation warns the user's verified address that a second factor was activated. A user
+// without a deliverable verified address gets no notice; that must not block the activation.
+func (s *MFAService) noticeActivation(ctx context.Context, rl realmentity.Realm, userID uuid.UUID) error {
+	if s.notices == nil || s.users == nil || !authentity.HasAccountEmail(rl) {
+		return nil
+	}
+	user, err := s.users.GetUser(ctx, rl.ID, userID)
+	if err != nil {
+		return fmt.Errorf("load user for MFA notice: %w", err)
+	}
+	address := strings.TrimSpace(identityusecase.EmailAddress(user, rl.Settings.RecoveryEmailAttribute))
+	if parsed, err := mail.ParseAddress(address); !user.EmailVerified() || err != nil || parsed.Address != address {
+		return nil
+	}
+	return s.notices.EnqueueMFAActivated(ctx, rl.ID, address, rl.DisplayName, realmLocale(rl))
 }
 
 func (s *MFAService) VerifyTOTP(ctx context.Context, realmID, userID uuid.UUID, code string) error {

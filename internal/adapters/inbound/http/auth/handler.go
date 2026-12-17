@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"uuid"
 
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
@@ -166,6 +167,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/account/profile", h.handleAccountProfile)
 	mux.HandleFunc("POST /realms/{slug}/account/email/change", h.handleAccountEmailChangeRequest)
 	mux.HandleFunc("POST /realms/{slug}/account/email/resend", h.handleAccountEmailChangeResend)
+	mux.HandleFunc("POST /realms/{slug}/account/email/verify", h.handleAccountEmailVerify)
 	mux.HandleFunc("POST /realms/{slug}/account/email/cancel", h.handleAccountEmailChangeCancel)
 	mux.HandleFunc("POST /realms/{slug}/account/delete", h.handleAccountDelete)
 	mux.HandleFunc("POST /realms/{slug}/account/password", h.handleAccountPassword)
@@ -186,6 +188,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/resend-verification", h.handleResendVerificationSubmit)
 	mux.HandleFunc("GET /realms/{slug}/verify-email-change", h.handleVerifyEmailChangePage)
 	mux.HandleFunc("POST /realms/{slug}/verify-email-change", h.handleVerifyEmailChangeSubmit)
+	mux.HandleFunc("GET /realms/{slug}/approve-email-change", h.handleApproveEmailChangePage)
+	mux.HandleFunc("POST /realms/{slug}/approve-email-change", h.handleApproveEmailChangeSubmit)
 	mux.HandleFunc("GET /realms/{slug}/cancel-email-change", h.handleCancelEmailChangePage)
 	mux.HandleFunc("POST /realms/{slug}/cancel-email-change", h.handleCancelEmailChangeSubmit)
 	mux.HandleFunc("POST /realms/{slug}/account/logout", h.handleLogout)
@@ -224,6 +228,7 @@ func IsAuthUIPath(path string) bool {
 		sub == "/verify-email/resend" ||
 		sub == "/resend-verification" ||
 		sub == "/verify-email-change" ||
+		sub == "/approve-email-change" ||
 		sub == "/cancel-email-change" ||
 		sub == "/logout/confirm" ||
 		sub == "/mfa" ||
@@ -632,6 +637,12 @@ func accountNoticeMessage(notice string, msg authweb.Messages) string {
 	switch notice {
 	case "email_requested":
 		return msg.EmailChangeRequestedSuccess
+	case "email_confirmed_new":
+		return msg.EmailChangeAwaitingCurrent
+	case "email_confirmed_current":
+		return msg.EmailChangeAwaitingNew
+	case "verification_sent":
+		return msg.AccountVerifySent
 	case "email_resent":
 		return msg.EmailChangeResentSuccess
 	case "email_cancelled":
@@ -672,7 +683,7 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	// If the submitted recovery e-mail matches the current value, ignore it as a no-op; an attempt
 	// to change it directly via /account/profile still hits step-up reauth and is then rejected by
 	// identity.Service.UpdateUser with ErrEmailChangeRequiresVerification.
-	if authentity.EmailVerificationRequired(rl) {
+	if authentity.HasAccountEmail(rl) {
 		if rawNew, ok := patch[rl.Settings.RecoveryEmailAttribute]; ok {
 			curEmail, _ := user.Attributes[rl.Settings.RecoveryEmailAttribute].(string)
 			if strings.EqualFold(strings.TrimSpace(fmt.Sprint(rawNew)), strings.TrimSpace(curEmail)) {
@@ -684,7 +695,7 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	// Step-up: changing a login identifier from a (possibly stolen) session requires reauthentication,
 	// so a session alone cannot permanently take over the account (V-2).
 	if changesSensitiveIdentity(rl, sv.Definition, user, patch) {
-		if err := h.authSvc.ReauthenticateForSensitiveChange(r.Context(), rl, user.ID,
+		if _, err := h.authSvc.ReauthenticateForSensitiveChange(r.Context(), rl, user.ID,
 			r.PostFormValue("current_password"), strings.TrimSpace(r.PostFormValue("code"))); err != nil {
 			status := h.applyAccountErrorStatus(w, err)
 			h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", accountMFAError(msg, err), "", nil, "reauth", status)
@@ -996,7 +1007,7 @@ func (h *Handler) renderAccountPage(w http.ResponseWriter, r *http.Request, rl r
 	data.UserVersion = user.Version
 	data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 	data.SelfDeletionEnabled = rl.Settings.SelfDeletionEnabled
-	data.EmailVerified = authentity.EmailVerificationRequired(rl) && user.EmailVerified()
+	data.EmailVerified = authentity.HasAccountEmail(rl) && user.EmailVerified()
 	data.OpenMFAAction = opts.OpenMFAAction
 	data.OpenDeleteAccount = opts.OpenMFAAction == "delete"
 	data.OpenEmailChange = opts.OpenMFAAction == "email"
@@ -1020,7 +1031,7 @@ func (h *Handler) renderAccountPage(w http.ResponseWriter, r *http.Request, rl r
 	}
 
 	dedicatedEmailAttr := ""
-	if authentity.EmailVerificationRequired(rl) {
+	if authentity.HasAccountEmail(rl) {
 		dedicatedEmailAttr = rl.Settings.RecoveryEmailAttribute
 	}
 	data.EmailChangeAvailable = h.emailChange != nil && h.emailChange.CanChange(rl)
@@ -1030,6 +1041,10 @@ func (h *Handler) renderAccountPage(w http.ResponseWriter, r *http.Request, rl r
 			data.PendingEmailChange = &pendingEmailChangeView{
 				NewEmail:  pending.NewEmail,
 				ExpiresAt: pending.ExpiresAt.UTC().Format(timeFmt),
+
+				RequiresCurrent:  pending.RequiresCurrentConfirmation,
+				NewConfirmed:     !pending.AwaitingNew(),
+				CurrentConfirmed: pending.RequiresCurrentConfirmation && !pending.AwaitingCurrent(),
 			}
 		}
 	}
@@ -1051,7 +1066,8 @@ func (h *Handler) renderAccountPage(w http.ResponseWriter, r *http.Request, rl r
 
 		// When the realm's recovery e-mail is user-editable (or has a pending change), manage it in
 		// the dedicated Account E-mail section rather than as a raw profile form input.
-		if dedicatedEmailAttr != "" && allFields[i].Name == dedicatedEmailAttr && (allFields[i].Editable || data.PendingEmailChange != nil) {
+		if dedicatedEmailAttr != "" && allFields[i].Name == dedicatedEmailAttr &&
+			(allFields[i].Editable || data.PendingEmailChange != nil || allFields[i].Value != "" && !data.EmailVerified) {
 			data.AccountEmail = &accountEmailView{
 				Label:         allFields[i].Label,
 				Description:   allFields[i].Description,
@@ -1059,6 +1075,8 @@ func (h *Handler) renderAccountPage(w http.ResponseWriter, r *http.Request, rl r
 				Verified:      data.EmailVerified,
 				Editable:      allFields[i].Editable,
 				CanSelfChange: allFields[i].Editable && data.EmailChangeAvailable,
+				CanVerify:     allFields[i].Value != "" && !data.EmailVerified && h.canSendVerification(rl),
+				IsLogin:       loginAttrSet[allFields[i].Name],
 			}
 			continue
 		}
@@ -1083,6 +1101,9 @@ func (h *Handler) renderAccountPage(w http.ResponseWriter, r *http.Request, rl r
 		data.MFAAvailable = true
 		if st, err := h.mfaSvc.Status(r.Context(), rl.ID, user.ID); err == nil {
 			data.MFAEnabled = st.Enabled
+			if data.AccountEmail != nil {
+				data.AccountEmail.NeedsCurrent = authentity.CurrentEmailConfirmationRequired(rl.Settings, st, data.EmailVerified, time.Now().UTC())
+			}
 			data.MFAPending = st.Pending
 			data.MFARecoveryRemaining = st.RemainingRecoveryCodes
 			data.MFARecoveryLow = st.Enabled && st.RemainingRecoveryCodes <= 2
@@ -1224,39 +1245,39 @@ func (h *Handler) identifierPrompt(ctx context.Context, rl realmentity.Realm, ms
 }
 
 type pageData struct {
-	Msg                      authweb.Messages
-	PageTitle                string
-	RealmSlug                string
-	RealmName                string
-	RealmSubtitle            string
-	HasCustomTheme           bool
-	HasLogo                  bool
-	LogoVersion              string
-	CSSVersion               string
-	JSVersion                string
-	Wide                     bool
-	IsAccountPortal          bool
-	ActiveTab                string
-	DisplayName              string
-	PrimaryIdentifier        string
-	AvatarInitials           string
-	EmailVerified            bool
-	MemberSince              string
-	CurrentSessionAMR        string
-	SessionCount             int
-	CSRFToken                string
-	AuthRequestID            string
-	PrefillIdentifier        string
-	IdentifierPrompt         string
-	SelfRegistrationEnabled  bool
-	SelfDeletionEnabled      bool
-	OpenDeleteAccount        bool
-	PasswordResetAvailable   bool
-	PasswordResetUnavailable bool
-	ResetToken               string
-	Info                     string
-	PasswordMinLength        int
-	UserVersion              int
+	Msg                         authweb.Messages
+	PageTitle                   string
+	RealmSlug                   string
+	RealmName                   string
+	RealmSubtitle               string
+	HasCustomTheme              bool
+	HasLogo                     bool
+	LogoVersion                 string
+	CSSVersion                  string
+	JSVersion                   string
+	Wide                        bool
+	IsAccountPortal             bool
+	ActiveTab                   string
+	DisplayName                 string
+	PrimaryIdentifier           string
+	AvatarInitials              string
+	EmailVerified               bool
+	MemberSince                 string
+	CurrentSessionAMR           string
+	SessionCount                int
+	CSRFToken                   string
+	AuthRequestID               string
+	PrefillIdentifier           string
+	IdentifierPrompt            string
+	SelfRegistrationEnabled     bool
+	SelfDeletionEnabled         bool
+	OpenDeleteAccount           bool
+	PasswordResetAvailable      bool
+	PasswordResetUnavailable    bool
+	ResetToken                  string
+	Info                        string
+	PasswordMinLength           int
+	UserVersion                 int
 	Fields                      []fieldView
 	EditableFields              []fieldView
 	ReadOnlyFields              []fieldView
@@ -1269,25 +1290,25 @@ type pageData struct {
 	EmailChangePreview          *emailChangePreviewView
 	VerificationResendAvailable bool
 	Sessions                    []sessionView
-	MFAAvailable             bool
-	MFAEnabled               bool
-	MFAPending               bool
-	MFAPolicyRequired        bool
-	MFAManualSecret          string
-	MFAQRURL                 string
-	FreshRecoveryCodes       []string
-	MFARecoveryRemaining     int
-	MFARecoveryLow           bool
-	OpenMFAAction            string
-	MFAContinueURL           string
-	ConsentClientName        string
-	ConsentScopes            []string
-	Error                    string
-	Success                  string
-	EmailUnverified          bool
-	VerifySent               bool
-	VerifyNeedsPassword      bool
-	LogoutParams             []hiddenParam
+	MFAAvailable                bool
+	MFAEnabled                  bool
+	MFAPending                  bool
+	MFAPolicyRequired           bool
+	MFAManualSecret             string
+	MFAQRURL                    string
+	FreshRecoveryCodes          []string
+	MFARecoveryRemaining        int
+	MFARecoveryLow              bool
+	OpenMFAAction               string
+	MFAContinueURL              string
+	ConsentClientName           string
+	ConsentScopes               []string
+	Error                       string
+	Success                     string
+	EmailUnverified             bool
+	VerifySent                  bool
+	VerifyNeedsPassword         bool
+	LogoutParams                []hiddenParam
 
 	// realmID scopes the lookup of AuthRequestID when building the page's CSP (not rendered).
 	realmID uuid.UUID
@@ -1333,11 +1354,21 @@ type accountEmailView struct {
 	Verified      bool
 	Editable      bool
 	CanSelfChange bool
+	// CanVerify offers a new confirmation link for an address that is not verified.
+	CanVerify bool
+	// IsLogin tells that the address signs the user in, so a change asks for confirmation first.
+	IsLogin bool
+	// NeedsCurrent tells that the current address will have to confirm a change too.
+	NeedsCurrent bool
 }
 
 type pendingEmailChangeView struct {
 	NewEmail  string
 	ExpiresAt string
+	// RequiresCurrent tells that the current address must confirm too.
+	RequiresCurrent  bool
+	NewConfirmed     bool
+	CurrentConfirmed bool
 }
 
 type emailChangePreviewView struct {

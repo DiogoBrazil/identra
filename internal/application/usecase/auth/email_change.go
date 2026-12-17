@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -68,7 +69,7 @@ func NewEmailChangeService(deps EmailChangeDeps) *EmailChangeService {
 }
 
 func (s *EmailChangeService) CanChange(rl realmentity.Realm) bool {
-	return s != nil && s.notifier != nil && authentity.EmailVerificationRequired(rl)
+	return s != nil && s.notifier != nil && authentity.HasAccountEmail(rl)
 }
 
 func (s *EmailChangeService) GetPending(ctx context.Context, realmID, userID uuid.UUID) (*authentity.EmailChangeRequest, error) {
@@ -89,18 +90,9 @@ func (s *EmailChangeService) RequestChange(
 		return authentity.EmailChangeRequest{}, authentity.ErrEmailChangeUnavailable
 	}
 
-	sv, err := s.identity.GetPublishedSchema(ctx, rl.ID)
+	_, compiled, attr, err := s.editableEmailAttribute(ctx, rl)
 	if err != nil {
 		return authentity.EmailChangeRequest{}, err
-	}
-	compiled, err := identityentity.PrepareAndCompile(sv.Definition)
-	if err != nil {
-		return authentity.EmailChangeRequest{}, err
-	}
-
-	attr, ok := findAttributeByName(compiled.Definition, rl.Settings.RecoveryEmailAttribute)
-	if !ok || attr.Type != identityentity.TypeEmail || !attr.VisibleToUser || !attr.EditableByUser {
-		return authentity.EmailChangeRequest{}, authentity.ErrEmailChangeNotEditable
 	}
 
 	trimmedNew := strings.TrimSpace(newEmail)
@@ -138,7 +130,8 @@ func (s *EmailChangeService) RequestChange(
 	}
 
 	// Step-up authentication: current password + active second factor when MFA is enabled.
-	if err := s.auth.ReauthenticateForSensitiveChange(ctx, rl, user.ID, currentPassword, mfaCode); err != nil {
+	proof, err := s.auth.ReauthenticateForSensitiveChange(ctx, rl, user.ID, currentPassword, mfaCode)
+	if err != nil {
 		return authentity.EmailChangeRequest{}, err
 	}
 
@@ -156,37 +149,42 @@ func (s *EmailChangeService) RequestChange(
 		}
 	}
 
-	confirmRaw, confirmHash := generateTokenPair()
-	var cancelRaw string
-	var cancelHash []byte
-	if oldEmail != "" {
-		cancelRaw, cancelHash = generateTokenPair()
+	// An address that was never verified may belong to someone else: it gets neither a say nor a notice.
+	noticeEmail := oldEmail
+	if !user.EmailVerified() {
+		noticeEmail = ""
 	}
-
-	sessID := sess.ID
+	requiresCurrent := authentity.CurrentEmailConfirmationRequired(rl.Settings, proof.TOTP, noticeEmail != "", s.now())
+	confirmLink, confirmHash := s.newEmailChangeLink(rl, "verify-email-change")
+	var approveLink, cancelLink string
+	var approveHash, cancelHash []byte
+	if requiresCurrent {
+		approveLink, approveHash = s.newEmailChangeLink(rl, "approve-email-change")
+	}
+	if noticeEmail != "" {
+		cancelLink, cancelHash = s.newEmailChangeLink(rl, "cancel-email-change")
+	}
 	expiresAt := s.now().Add(authentity.EmailChangeTTL)
 	locale := realmLocale(rl)
-	confirmLink := s.publicBase + "/realms/" + url.PathEscape(rl.Slug) + "/verify-email-change?token=" + url.QueryEscape(confirmRaw)
-	cancelLink := ""
-	if cancelRaw != "" {
-		cancelLink = s.publicBase + "/realms/" + url.PathEscape(rl.Slug) + "/cancel-email-change?token=" + url.QueryEscape(cancelRaw)
-	}
 
 	var created authentity.EmailChangeRequest
 	run := func(txCtx context.Context) error {
 		var err error
 		created, err = s.repo.CreateEmailChangeRequest(txCtx, outbound.EmailChangeCreateParams{
-			RealmID:            rl.ID,
-			UserID:             user.ID,
-			AttributeID:        attr.ID,
-			AttributeName:      attr.Name,
-			OldEmail:           oldEmail,
-			NewEmail:           trimmedNew,
-			NewEmailNormalized: indexValue,
-			RequestedSessionID: &sessID,
-			ConfirmTokenHash:   confirmHash,
-			CancelTokenHash:    cancelHash,
-			ExpiresAt:          expiresAt,
+			RealmID:                     rl.ID,
+			UserID:                      user.ID,
+			AttributeID:                 attr.ID,
+			AttributeName:               attr.Name,
+			OldEmail:                    oldEmail,
+			NewEmail:                    trimmedNew,
+			NewEmailNormalized:          indexValue,
+			RequestedSessionID:          sess.ID,
+			VerifiedPasswordHash:        proof.PasswordHash,
+			RequiresCurrentConfirmation: requiresCurrent,
+			ConfirmTokenHash:            confirmHash,
+			ApproveTokenHash:            approveHash,
+			CancelTokenHash:             cancelHash,
+			ExpiresAt:                   expiresAt,
 		})
 		if err != nil {
 			return err
@@ -199,14 +197,15 @@ func (s *EmailChangeService) RequestChange(
 			ResourceType: "email_change_request",
 			ResourceID:   created.ID.String(),
 			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"requires_current_confirmation": requiresCurrent},
 		}); err != nil {
 			return err
 		}
 		if err := s.notifier.EnqueueEmailChangeConfirm(txCtx, rl.ID, trimmedNew, confirmLink, rl.DisplayName, locale); err != nil {
 			return err
 		}
-		if oldEmail != "" {
-			if err := s.notifier.EnqueueEmailChangeNotice(txCtx, rl.ID, oldEmail, trimmedNew, cancelLink, rl.DisplayName, locale); err != nil {
+		if noticeEmail != "" {
+			if err := s.notifier.EnqueueEmailChangeNotice(txCtx, rl.ID, noticeEmail, trimmedNew, approveLink, cancelLink, rl.DisplayName, locale); err != nil {
 				return err
 			}
 		}
@@ -232,15 +231,30 @@ func (s *EmailChangeService) ResendPending(ctx context.Context, rl realmentity.R
 		return authentity.EmailChangeRequest{}, err
 	}
 
-	confirmRaw, confirmHash := generateTokenPair()
-	expiresAt := s.now().Add(authentity.EmailChangeTTL)
+	_, _, attr, err := s.editableEmailAttribute(ctx, rl)
+	if err != nil {
+		return authentity.EmailChangeRequest{}, err
+	}
+
+	confirmLink, confirmHash := s.newEmailChangeLink(rl, "verify-email-change")
+	approveLink, approveHash := s.newEmailChangeLink(rl, "approve-email-change")
+	cancelLink, cancelHash := s.newEmailChangeLink(rl, "cancel-email-change")
 	locale := realmLocale(rl)
-	confirmLink := s.publicBase + "/realms/" + url.PathEscape(rl.Slug) + "/verify-email-change?token=" + url.QueryEscape(confirmRaw)
 
 	var updated authentity.EmailChangeRequest
 	run := func(txCtx context.Context) error {
 		var err error
-		updated, err = s.repo.RotateEmailChangeConfirmToken(txCtx, rl.ID, userID, confirmHash, expiresAt, authentity.EmailChangeResendCooldown)
+		updated, err = s.repo.RotateEmailChangeTokens(txCtx, outbound.EmailChangeRotateParams{
+			RealmID:          rl.ID,
+			UserID:           userID,
+			AttributeID:      attr.ID,
+			AttributeName:    attr.Name,
+			ConfirmTokenHash: confirmHash,
+			ApproveTokenHash: approveHash,
+			CancelTokenHash:  cancelHash,
+			ExpiresAt:        s.now().Add(authentity.EmailChangeTTL),
+			Cooldown:         authentity.EmailChangeResendCooldown,
+		})
 		if err != nil {
 			return err
 		}
@@ -255,7 +269,15 @@ func (s *EmailChangeService) ResendPending(ctx context.Context, rl realmentity.R
 		}); err != nil {
 			return err
 		}
-		return s.notifier.EnqueueEmailChangeConfirm(txCtx, rl.ID, updated.NewEmail, confirmLink, rl.DisplayName, locale)
+		if updated.AwaitingNew() {
+			if err := s.notifier.EnqueueEmailChangeConfirm(txCtx, rl.ID, updated.NewEmail, confirmLink, rl.DisplayName, locale); err != nil {
+				return err
+			}
+		}
+		if updated.AwaitingCurrent() {
+			return s.notifier.EnqueueEmailChangeNotice(txCtx, rl.ID, updated.OldEmail, updated.NewEmail, approveLink, cancelLink, rl.DisplayName, locale)
+		}
+		return nil
 	}
 	if err := txaudit.InRealm(ctx, s.tx, rl.ID, run); err != nil {
 		return authentity.EmailChangeRequest{}, err
@@ -286,10 +308,25 @@ func (s *EmailChangeService) CancelPending(ctx context.Context, rl realmentity.R
 }
 
 func (s *EmailChangeService) InspectConfirmToken(ctx context.Context, rl realmentity.Realm, rawToken string) (authentity.EmailChangePreview, error) {
+	return s.inspectConfirmation(ctx, rl, authentity.PurposeEmailChange, rawToken)
+}
+
+func (s *EmailChangeService) InspectApproveToken(ctx context.Context, rl realmentity.Realm, rawToken string) (authentity.EmailChangePreview, error) {
+	return s.inspectConfirmation(ctx, rl, authentity.PurposeEmailChangeApprove, rawToken)
+}
+
+func (s *EmailChangeService) inspectConfirmation(ctx context.Context, rl realmentity.Realm, purpose, rawToken string) (authentity.EmailChangePreview, error) {
 	if rawToken == "" || len(rawToken) > maxActionTokenLen {
 		return authentity.EmailChangePreview{}, authentity.ErrActionTokenInvalid
 	}
-	return s.repo.PeekEmailChangeToken(ctx, rl.ID, authentity.PurposeEmailChange, authentity.HashSessionToken(rawToken))
+	preview, err := s.repo.PeekEmailChangeToken(ctx, rl.ID, purpose, authentity.HashSessionToken(rawToken))
+	if err != nil {
+		return authentity.EmailChangePreview{}, err
+	}
+	if _, _, _, err := s.editableEmailAttribute(ctx, rl); err != nil {
+		return authentity.EmailChangePreview{}, err
+	}
+	return preview, nil
 }
 
 func (s *EmailChangeService) InspectCancelToken(ctx context.Context, rl realmentity.Realm, rawToken string) (authentity.EmailChangePreview, error) {
@@ -322,18 +359,34 @@ func (s *EmailChangeService) CancelByToken(ctx context.Context, rl realmentity.R
 }
 
 func (s *EmailChangeService) CompleteChange(ctx context.Context, rl realmentity.Realm, rawToken string, callerSessionID *uuid.UUID) (authentity.EmailChangeResult, error) {
-	if !authentity.EmailVerificationRequired(rl) {
-		return authentity.EmailChangeResult{}, authentity.ErrEmailChangeUnavailable
-	}
+	return s.confirm(ctx, rl, authentity.PurposeEmailChange, rawToken, callerSessionID)
+}
+
+func (s *EmailChangeService) ApproveChange(ctx context.Context, rl realmentity.Realm, rawToken string, callerSessionID *uuid.UUID) (authentity.EmailChangeResult, error) {
+	return s.confirm(ctx, rl, authentity.PurposeEmailChangeApprove, rawToken, callerSessionID)
+}
+
+// confirm records the confirmation of one address and applies the change when none is missing.
+func (s *EmailChangeService) confirm(ctx context.Context, rl realmentity.Realm, purpose, rawToken string, callerSessionID *uuid.UUID) (authentity.EmailChangeResult, error) {
 	if rawToken == "" || len(rawToken) > maxActionTokenLen {
 		return authentity.EmailChangeResult{}, authentity.ErrActionTokenInvalid
 	}
-
-	sv, err := s.identity.GetPublishedSchema(ctx, rl.ID)
+	result, err := s.confirmOnce(ctx, rl, purpose, rawToken, callerSessionID)
+	if errors.Is(err, identityentity.ErrSchemaVersionConflict) {
+		// A schema version was published between reading it and locking it: read the new one, once.
+		result, err = s.confirmOnce(ctx, rl, purpose, rawToken, callerSessionID)
+	}
 	if err != nil {
 		return authentity.EmailChangeResult{}, err
 	}
-	compiled, err := identityentity.PrepareAndCompile(sv.Definition)
+	if s.logout != nil && len(result.LogoutTargets) > 0 {
+		s.logout.NotifyLogout(ctx, rl.ID, rl.Slug, result.LogoutTargets)
+	}
+	return result, nil
+}
+
+func (s *EmailChangeService) confirmOnce(ctx context.Context, rl realmentity.Realm, purpose, rawToken string, callerSessionID *uuid.UUID) (authentity.EmailChangeResult, error) {
+	sv, compiled, attr, err := s.editableEmailAttribute(ctx, rl)
 	if err != nil {
 		return authentity.EmailChangeResult{}, err
 	}
@@ -357,11 +410,35 @@ func (s *EmailChangeService) CompleteChange(ctx context.Context, rl realmentity.
 	var result authentity.EmailChangeResult
 	run := func(txCtx context.Context) error {
 		var err error
-		result, err = s.repo.CompleteEmailChange(txCtx, rl.ID, authentity.HashSessionToken(rawToken), sv.VersionNumber, callerSessionID, buildUpdated)
+		result, err = s.repo.ConfirmEmailChange(txCtx, outbound.EmailChangeConfirmParams{
+			RealmID:               rl.ID,
+			Purpose:               purpose,
+			TokenHash:             authentity.HashSessionToken(rawToken),
+			ExpectedSchemaVersion: sv.VersionNumber,
+			AttributeID:           attr.ID,
+			AttributeName:         attr.Name,
+			CallerSessionID:       callerSessionID,
+			BuildUpdated:          buildUpdated,
+		})
 		if err != nil {
 			return err
 		}
-		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+		eventType := "auth.email_change.new_address_confirmed"
+		if purpose == authentity.PurposeEmailChangeApprove {
+			eventType = "auth.email_change.current_address_confirmed"
+		}
+		if err := txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &rl.ID,
+			EventType:    eventType,
+			ActorType:    auditentity.ActorUser,
+			ActorID:      &result.UserID,
+			ResourceType: "email_change_request",
+			ResourceID:   result.RequestID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+		}); err != nil || !result.Completed {
+			return err
+		}
+		if err := txaudit.Record(txCtx, s.audit, auditentity.Event{
 			RealmID:      &rl.ID,
 			EventType:    "auth.email_change.completed",
 			ActorType:    auditentity.ActorUser,
@@ -373,15 +450,42 @@ func (s *EmailChangeService) CompleteChange(ctx context.Context, rl realmentity.
 				"preserved_session": result.PreservedSession,
 				"revoked_sessions":  result.RevokedSessionCount,
 			},
-		})
+		}); err != nil {
+			return err
+		}
+		if s.notifier == nil || result.OldEmail == "" {
+			return nil
+		}
+		return s.notifier.EnqueueEmailChangeCompleted(txCtx, rl.ID, result.OldEmail, result.NewEmail, rl.DisplayName, realmLocale(rl))
 	}
 	if err := txaudit.InRealm(ctx, s.tx, rl.ID, run); err != nil {
 		return authentity.EmailChangeResult{}, err
 	}
-	if s.logout != nil && len(result.LogoutTargets) > 0 {
-		s.logout.NotifyLogout(ctx, rl.ID, rl.Slug, result.LogoutTargets)
-	}
 	return result, nil
+}
+
+// editableEmailAttribute returns the realm's e-mail attribute as currently published. It fails with
+// ErrEmailChangeNotEditable when the realm no longer lets users change it.
+func (s *EmailChangeService) editableEmailAttribute(ctx context.Context, rl realmentity.Realm) (identityentity.SchemaVersion, *identityentity.CompiledSchema, identityentity.AttributeDefinition, error) {
+	sv, err := s.identity.GetPublishedSchema(ctx, rl.ID)
+	if err != nil {
+		return identityentity.SchemaVersion{}, nil, identityentity.AttributeDefinition{}, err
+	}
+	compiled, err := identityentity.PrepareAndCompile(sv.Definition)
+	if err != nil {
+		return identityentity.SchemaVersion{}, nil, identityentity.AttributeDefinition{}, err
+	}
+	attr, ok := findAttributeByName(compiled.Definition, rl.Settings.RecoveryEmailAttribute)
+	if !ok || attr.Type != identityentity.TypeEmail || !attr.VisibleToUser || !attr.EditableByUser {
+		return identityentity.SchemaVersion{}, nil, identityentity.AttributeDefinition{}, authentity.ErrEmailChangeNotEditable
+	}
+	return sv, compiled, attr, nil
+}
+
+// newEmailChangeLink mints a single-use token and returns its link and stored hash.
+func (s *EmailChangeService) newEmailChangeLink(rl realmentity.Realm, page string) (string, []byte) {
+	raw, hash := generateTokenPair()
+	return s.publicBase + "/realms/" + url.PathEscape(rl.Slug) + "/" + page + "?token=" + url.QueryEscape(raw), hash
 }
 
 func (s *EmailChangeService) buildUniqueEntries(realmID uuid.UUID, def identityentity.SchemaDefinition, attrs map[string]any) ([]identityentity.UniqueAttributeEntry, error) {

@@ -1,6 +1,7 @@
 package authhttp
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -47,6 +48,11 @@ func (h *Handler) handleAccountEmailChangeRequest(w http.ResponseWriter, r *http
 	mfaCode := strings.TrimSpace(r.PostFormValue("code"))
 
 	_, err := h.emailChange.RequestChange(r.Context(), rl, sess, user, newEmail, currentPassword, mfaCode, h.clientIP(r))
+	if errors.Is(err, authentity.ErrSessionInvalid) {
+		h.clearRealmSessionCookies(w, rl.Slug)
+		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/login", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
 		status := h.applyAccountErrorStatus(w, err)
 		errText := emailChangeError(msg, err)
@@ -91,6 +97,39 @@ func (h *Handler) handleAccountEmailChangeResend(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=profile&notice=email_resent", http.StatusSeeOther)
 }
 
+// handleAccountEmailVerify mails a new confirmation link to the current address of a signed-in user.
+// Only realms that sign in with another attribute have signed-in users with an unverified e-mail.
+func (h *Handler) handleAccountEmailVerify(w http.ResponseWriter, r *http.Request) {
+	rl, sess, user, ok := h.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
+	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if !h.canSendVerification(rl) {
+		h.renderAccountWithTab(w, r, rl, sess, user, "profile", msg.EmailChangeUnavailableNote, "", nil)
+		return
+	}
+	if err := h.verify.ResendForUser(r.Context(), rl, user.ID, h.clientIP(r), ""); err != nil {
+		status := h.applyAccountErrorStatus(w, err)
+		if status == http.StatusOK {
+			slog.ErrorContext(r.Context(), "verification e-mail resend failed", "realm", rl.Slug, "error", err)
+		}
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", emailChangeError(msg, err), "", nil, "", status)
+		return
+	}
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=profile&notice=verification_sent", http.StatusSeeOther)
+}
+
 func (h *Handler) handleAccountEmailChangeCancel(w http.ResponseWriter, r *http.Request) {
 	rl, sess, user, ok := h.requireUserSession(w, r)
 	if !ok {
@@ -118,9 +157,56 @@ func (h *Handler) handleAccountEmailChangeCancel(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=profile&notice=email_cancelled", http.StatusSeeOther)
 }
 
-// handleVerifyEmailChangePage renders a read-only confirmation form so mail scanners prefetching
-// GET URLs never consume the single-use e-mail change token.
+// emailChangeSide describes the confirmation page of one address: the new one proves that the user
+// controls it, the current one approves leaving it.
+type emailChangeSide struct {
+	template string
+	title    func(authweb.Messages) string
+	inspect  func(context.Context, realmentity.Realm, string) (authentity.EmailChangePreview, error)
+	confirm  func(context.Context, realmentity.Realm, string, *uuid.UUID) (authentity.EmailChangeResult, error)
+	// partialNotice is the Account notice used when the other address still has to confirm.
+	partialNotice string
+}
+
+func (h *Handler) newEmailSide() emailChangeSide {
+	return emailChangeSide{
+		template:      "verify_email_change.html",
+		title:         func(m authweb.Messages) string { return m.VerifyEmailChangeTitle },
+		inspect:       h.emailChange.InspectConfirmToken,
+		confirm:       h.emailChange.CompleteChange,
+		partialNotice: "email_confirmed_new",
+	}
+}
+
+func (h *Handler) currentEmailSide() emailChangeSide {
+	return emailChangeSide{
+		template:      "approve_email_change.html",
+		title:         func(m authweb.Messages) string { return m.ApproveEmailChangeTitle },
+		inspect:       h.emailChange.InspectApproveToken,
+		confirm:       h.emailChange.ApproveChange,
+		partialNotice: "email_confirmed_current",
+	}
+}
+
 func (h *Handler) handleVerifyEmailChangePage(w http.ResponseWriter, r *http.Request) {
+	h.emailChangeConfirmPage(w, r, h.newEmailSide)
+}
+
+func (h *Handler) handleVerifyEmailChangeSubmit(w http.ResponseWriter, r *http.Request) {
+	h.emailChangeConfirmSubmit(w, r, h.newEmailSide)
+}
+
+func (h *Handler) handleApproveEmailChangePage(w http.ResponseWriter, r *http.Request) {
+	h.emailChangeConfirmPage(w, r, h.currentEmailSide)
+}
+
+func (h *Handler) handleApproveEmailChangeSubmit(w http.ResponseWriter, r *http.Request) {
+	h.emailChangeConfirmSubmit(w, r, h.currentEmailSide)
+}
+
+// emailChangeConfirmPage renders a read-only confirmation form so mail scanners prefetching GET URLs
+// never consume the single-use token.
+func (h *Handler) emailChangeConfirmPage(w http.ResponseWriter, r *http.Request, sideOf func() emailChangeSide) {
 	rl, ok := h.resolveActiveRealm(w, r)
 	if !ok {
 		return
@@ -131,27 +217,28 @@ func (h *Handler) handleVerifyEmailChangePage(w http.ResponseWriter, r *http.Req
 	) {
 		return
 	}
-	if h.emailChange == nil || !authentity.EmailVerificationRequired(rl) {
+	if h.emailChange == nil || !authentity.HasAccountEmail(rl) {
 		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.VerifyEmailChangeInvalid)
 		return
 	}
+	side := sideOf()
 	token := r.URL.Query().Get("token")
-	preview, err := h.emailChange.InspectConfirmToken(r.Context(), rl, token)
+	preview, err := side.inspect(r.Context(), rl, token)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.VerifyEmailChangeInvalid)
+		h.renderEmailChangeLinkError(w, r, rl, msg, err, msg.VerifyEmailChangeInvalid)
 		return
 	}
 	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
-	data := h.basePageData(rl, msg, msg.VerifyEmailChangeTitle, false, csrfToken)
+	data := h.basePageData(rl, msg, side.title(msg), false, csrfToken)
 	data.ResetToken = token
 	data.EmailChangePreview = &emailChangePreviewView{
 		OldEmail: preview.OldEmail,
 		NewEmail: preview.NewEmail,
 	}
-	h.render(w, r, http.StatusOK, "verify_email_change.html", data)
+	h.render(w, r, http.StatusOK, side.template, data)
 }
 
-func (h *Handler) handleVerifyEmailChangeSubmit(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) emailChangeConfirmSubmit(w http.ResponseWriter, r *http.Request, sideOf func() emailChangeSide) {
 	rl, ok := h.resolveActiveRealm(w, r)
 	if !ok {
 		return
@@ -175,7 +262,7 @@ func (h *Handler) handleVerifyEmailChangeSubmit(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	token := r.FormValue("token")
+	side := sideOf()
 	var callerSessionID *uuid.UUID
 	var callerUserID uuid.UUID
 	if c, err := r.Cookie(sessioncookie.UserSessionCookieName); err == nil && c.Value != "" {
@@ -186,34 +273,62 @@ func (h *Handler) handleVerifyEmailChangeSubmit(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	res, err := h.emailChange.CompleteChange(r.Context(), rl, token, callerSessionID)
+	res, err := side.confirm(r.Context(), rl, r.FormValue("token"), callerSessionID)
 	if err != nil {
-		switch {
-		case errors.Is(err, identityentity.ErrDuplicateAttribute):
-			h.renderError(w, r, rl, msg, http.StatusConflict, msg.EmailChangeDuplicateError)
-		case errors.Is(err, authentity.ErrActionTokenInvalid):
-			h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.VerifyEmailChangeInvalid)
-		default:
-			slog.ErrorContext(r.Context(), "e-mail change completion failed", "realm", rl.Slug, "error", err)
-			h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.VerifyEmailChangeInvalid)
+		h.renderEmailChangeLinkError(w, r, rl, msg, err, msg.VerifyEmailChangeInvalid)
+		return
+	}
+	accountURL := "/realms/" + url.PathEscape(rl.Slug) + "/account?tab=profile&notice="
+
+	if !res.Completed {
+		// Nothing changed yet, so a signed-in owner goes back to the pending request.
+		if callerUserID == res.UserID {
+			http.Redirect(w, r, accountURL+side.partialNotice, http.StatusSeeOther)
+			return
 		}
+		h.renderLoginSuccess(w, r, rl, msg, accountNoticeMessage(side.partialNotice, msg))
 		return
 	}
 
 	// Only redirect straight into Account when the caller holds the preserved reauthenticated session.
 	if res.PreservedSession && callerUserID == res.UserID {
-		http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=profile&notice=email_changed", http.StatusSeeOther)
+		http.Redirect(w, r, accountURL+"email_changed", http.StatusSeeOther)
 		return
 	}
 
 	// If the browser had another session of this user, it was just revoked; clear stale cookies.
-	if callerUserID == res.UserID {
+	if callerUserID == res.UserID && !res.SessionsKept {
 		h.clearRealmSessionCookies(w, rl.Slug)
 	}
+	if res.SessionsKept {
+		h.renderLoginSuccess(w, r, rl, msg, msg.EmailChangeConfirmedSuccess)
+		return
+	}
+	h.renderLoginSuccess(w, r, rl, msg, msg.VerifyEmailChangeDoneLogin)
+}
+
+func (h *Handler) renderLoginSuccess(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, msg authweb.Messages, text string) {
 	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 	data := h.loginPageData(r, rl, msg, csrfToken, "")
-	data.Success = msg.VerifyEmailChangeDoneLogin
+	data.Success = text
 	h.render(w, r, http.StatusOK, "login.html", data)
+}
+
+// renderEmailChangeLinkError tells a spent link apart from a change the realm no longer allows and from
+// a temporary failure, after which the same link still works.
+func (h *Handler) renderEmailChangeLinkError(w http.ResponseWriter, r *http.Request, rl realmentity.Realm, msg authweb.Messages, err error, invalidText string) {
+	switch {
+	case errors.Is(err, authentity.ErrActionTokenInvalid):
+		h.renderError(w, r, rl, msg, http.StatusBadRequest, invalidText)
+	case errors.Is(err, identityentity.ErrDuplicateAttribute):
+		h.renderError(w, r, rl, msg, http.StatusConflict, msg.EmailChangeDuplicateError)
+	case errors.Is(err, authentity.ErrEmailChangeNotEditable), errors.Is(err, authentity.ErrEmailChangeUnavailable),
+		errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrProfileTooLarge):
+		h.renderError(w, r, rl, msg, http.StatusConflict, msg.EmailChangeNoLongerAllowed)
+	default:
+		slog.ErrorContext(r.Context(), "e-mail change link failed", "realm", rl.Slug, "error", err)
+		h.renderError(w, r, rl, msg, http.StatusServiceUnavailable, msg.EmailChangeTemporaryError)
+	}
 }
 
 // handleCancelEmailChangePage renders a read-only veto confirmation screen for the old-email link.
@@ -235,7 +350,7 @@ func (h *Handler) handleCancelEmailChangePage(w http.ResponseWriter, r *http.Req
 	token := r.URL.Query().Get("token")
 	preview, err := h.emailChange.InspectCancelToken(r.Context(), rl, token)
 	if err != nil {
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.CancelEmailChangeInvalid)
+		h.renderEmailChangeLinkError(w, r, rl, msg, err, msg.CancelEmailChangeInvalid)
 		return
 	}
 	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
@@ -273,16 +388,10 @@ func (h *Handler) handleCancelEmailChangeSubmit(w http.ResponseWriter, r *http.R
 	}
 	token := r.FormValue("token")
 	if err := h.emailChange.CancelByToken(r.Context(), rl, token); err != nil {
-		if !errors.Is(err, authentity.ErrActionTokenInvalid) {
-			slog.ErrorContext(r.Context(), "e-mail change veto failed", "realm", rl.Slug, "error", err)
-		}
-		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.CancelEmailChangeInvalid)
+		h.renderEmailChangeLinkError(w, r, rl, msg, err, msg.CancelEmailChangeInvalid)
 		return
 	}
-	csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
-	data := h.loginPageData(r, rl, msg, csrfToken, "")
-	data.Success = msg.CancelEmailChangeDone
-	h.render(w, r, http.StatusOK, "login.html", data)
+	h.renderLoginSuccess(w, r, rl, msg, msg.CancelEmailChangeDone)
 }
 
 func isExpectedEmailChangeUserError(err error) bool {

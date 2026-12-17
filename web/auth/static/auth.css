@@ -1350,6 +1350,62 @@ select:disabled {
   color: var(--text-secondary);
 }
 
+.portal-inline-note + form {
+  margin-top: 16px;
+}
+
+.portal-email-verify {
+  margin-block: 16px;
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.confirm-dialog {
+  inline-size: min(30rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.confirm-dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
+}
+
+.confirm-dialog h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.125rem;
+}
+
+.confirm-dialog-value {
+  margin: 0 0 1rem;
+  overflow-wrap: anywhere;
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+.email-change-facts {
+  margin: 0;
+  padding-inline-start: 1.125rem;
+  display: grid;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+noscript .email-change-facts {
+  margin-top: 1rem;
+}
+
 .portal-note-flush {
   margin: 0;
 }

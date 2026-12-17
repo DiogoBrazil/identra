@@ -42,6 +42,10 @@ type memEmailChangeRepo struct {
 	now      func() time.Time
 	requests map[uuid.UUID]*authentity.EmailChangeRequest
 	tokens   map[string]*memEmailChangeToken
+	// realmAttr mirrors the realm's recovery_email_attribute column as read inside the transaction.
+	realmAttr string
+	// confirmErr, when set, is returned by the next ConfirmEmailChange calls, one per call.
+	confirmErrs []error
 }
 
 func newMemEmailChangeRepo(idRepo *memIdentityRepo, authRepo *memAuthRepo, now func() time.Time) *memEmailChangeRepo {
@@ -51,6 +55,8 @@ func newMemEmailChangeRepo(idRepo *memIdentityRepo, authRepo *memAuthRepo, now f
 		now:      now,
 		requests: map[uuid.UUID]*authentity.EmailChangeRequest{},
 		tokens:   map[string]*memEmailChangeToken{},
+
+		realmAttr: "email",
 	}
 }
 
@@ -87,6 +93,9 @@ func (m *memEmailChangeRepo) CreateEmailChangeRequest(_ context.Context, p outbo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
+	if h, err := m.authRepo.GetPasswordCredential(context.Background(), p.RealmID, p.UserID); err != nil || h != p.VerifiedPasswordHash {
+		return authentity.EmailChangeRequest{}, authentity.ErrInvalidCredentials
+	}
 	for _, r := range m.requests {
 		if r.RealmID == p.RealmID && r.UserID == p.UserID && r.Status == "pending" {
 			r.Status = "superseded"
@@ -106,43 +115,48 @@ func (m *memEmailChangeRepo) CreateEmailChangeRequest(_ context.Context, p outbo
 		OldEmail:           p.OldEmail,
 		NewEmail:           p.NewEmail,
 		NewEmailNormalized: p.NewEmailNormalized,
-		RequestedSessionID: p.RequestedSessionID,
+		RequestedSessionID: &p.RequestedSessionID,
 		Status:             "pending",
 		ExpiresAt:          p.ExpiresAt,
 		LastSentAt:         now,
 		CreatedAt:          now,
+
+		RequiresCurrentConfirmation: p.RequiresCurrentConfirmation,
 	}
 	m.requests[req.ID] = req
-	m.tokens[string(p.ConfirmTokenHash)] = &memEmailChangeToken{
-		realmID:   p.RealmID,
-		userID:    p.UserID,
-		requestID: req.ID,
-		purpose:   authentity.PurposeEmailChange,
-		attrID:    p.AttributeID,
-		target:    p.NewEmailNormalized,
-		expiresAt: p.ExpiresAt,
+	m.addToken(req, authentity.PurposeEmailChange, p.ConfirmTokenHash, p.ExpiresAt)
+	if p.RequiresCurrentConfirmation {
+		m.addToken(req, authentity.PurposeEmailChangeApprove, p.ApproveTokenHash, p.ExpiresAt)
 	}
 	if len(p.CancelTokenHash) > 0 {
-		m.tokens[string(p.CancelTokenHash)] = &memEmailChangeToken{
-			realmID:   p.RealmID,
-			userID:    p.UserID,
-			requestID: req.ID,
-			purpose:   authentity.PurposeEmailChangeCancel,
-			attrID:    p.AttributeID,
-			target:    strings.ToLower(strings.TrimSpace(p.OldEmail)),
-			expiresAt: p.ExpiresAt,
-		}
+		m.addToken(req, authentity.PurposeEmailChangeCancel, p.CancelTokenHash, p.ExpiresAt)
 	}
 	return *req, nil
 }
 
-func (m *memEmailChangeRepo) RotateEmailChangeConfirmToken(_ context.Context, realmID, userID uuid.UUID, newTokenHash []byte, expiresAt time.Time, cooldown time.Duration) (authentity.EmailChangeRequest, error) {
+func (m *memEmailChangeRepo) addToken(req *authentity.EmailChangeRequest, purpose string, hash []byte, expiresAt time.Time) {
+	target := req.NewEmailNormalized
+	if purpose != authentity.PurposeEmailChange {
+		target = strings.ToLower(strings.TrimSpace(req.OldEmail))
+	}
+	m.tokens[string(hash)] = &memEmailChangeToken{
+		realmID:   req.RealmID,
+		userID:    req.UserID,
+		requestID: req.ID,
+		purpose:   purpose,
+		attrID:    req.AttributeID,
+		target:    target,
+		expiresAt: expiresAt,
+	}
+}
+
+func (m *memEmailChangeRepo) RotateEmailChangeTokens(_ context.Context, p outbound.EmailChangeRotateParams) (authentity.EmailChangeRequest, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	var active *authentity.EmailChangeRequest
 	for _, r := range m.requests {
-		if r.RealmID == realmID && r.UserID == userID && r.Status == "pending" && now.Before(r.ExpiresAt) {
+		if r.RealmID == p.RealmID && r.UserID == p.UserID && r.Status == "pending" && now.Before(r.ExpiresAt) {
 			active = r
 			break
 		}
@@ -150,25 +164,31 @@ func (m *memEmailChangeRepo) RotateEmailChangeConfirmToken(_ context.Context, re
 	if active == nil {
 		return authentity.EmailChangeRequest{}, authentity.ErrEmailChangeNoPending
 	}
-	if cooldown > 0 && active.LastSentAt.Add(cooldown).After(now) {
+	if m.realmAttr != active.AttributeName || p.AttributeID != active.AttributeID {
+		return authentity.EmailChangeRequest{}, authentity.ErrEmailChangeNotEditable
+	}
+	if p.Cooldown > 0 && active.LastSentAt.Add(p.Cooldown).After(now) {
 		return authentity.EmailChangeRequest{}, authentity.ErrEmailChangeCooldown
 	}
 	for _, t := range m.tokens {
-		if t.realmID == realmID && t.userID == userID && t.purpose == authentity.PurposeEmailChange && !t.consumed {
+		if t.requestID != active.ID || t.consumed {
+			continue
+		}
+		if t.purpose == authentity.PurposeEmailChangeCancel {
+			t.expiresAt = p.ExpiresAt
+		} else {
 			t.consumed = true
 		}
 	}
-	m.tokens[string(newTokenHash)] = &memEmailChangeToken{
-		realmID:   realmID,
-		userID:    userID,
-		requestID: active.ID,
-		purpose:   authentity.PurposeEmailChange,
-		attrID:    active.AttributeID,
-		target:    active.NewEmailNormalized,
-		expiresAt: expiresAt,
+	if active.AwaitingNew() {
+		m.addToken(active, authentity.PurposeEmailChange, p.ConfirmTokenHash, p.ExpiresAt)
+	}
+	if active.AwaitingCurrent() {
+		m.addToken(active, authentity.PurposeEmailChangeApprove, p.ApproveTokenHash, p.ExpiresAt)
+		m.addToken(active, authentity.PurposeEmailChangeCancel, p.CancelTokenHash, p.ExpiresAt)
 	}
 	active.LastSentAt = now
-	active.ExpiresAt = expiresAt
+	active.ExpiresAt = p.ExpiresAt
 	return *active, nil
 }
 
@@ -243,19 +263,18 @@ func (m *memEmailChangeRepo) CancelEmailChangeByToken(_ context.Context, realmID
 	return req.UserID, nil
 }
 
-func (m *memEmailChangeRepo) CompleteEmailChange(
-	ctx context.Context,
-	realmID uuid.UUID,
-	tokenHash []byte,
-	expectedSchemaVersion int,
-	callerSessionID *uuid.UUID,
-	buildUpdated func(currentAttrs map[string]any, attrName, newEmail string) (map[string]any, []identityentity.UniqueAttributeEntry, error),
-) (authentity.EmailChangeResult, error) {
+func (m *memEmailChangeRepo) ConfirmEmailChange(ctx context.Context, p outbound.EmailChangeConfirmParams) (authentity.EmailChangeResult, error) {
+	realmID, callerSessionID := p.RealmID, p.CallerSessionID
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
-	t, ok := m.tokens[string(tokenHash)]
-	if !ok || t.realmID != realmID || t.purpose != authentity.PurposeEmailChange || t.consumed || now.After(t.expiresAt) {
+	if len(m.confirmErrs) > 0 {
+		err := m.confirmErrs[0]
+		m.confirmErrs = m.confirmErrs[1:]
+		return authentity.EmailChangeResult{}, err
+	}
+	t, ok := m.tokens[string(p.TokenHash)]
+	if !ok || t.realmID != realmID || t.purpose != p.Purpose || t.consumed || now.After(t.expiresAt) {
 		return authentity.EmailChangeResult{}, authentity.ErrActionTokenInvalid
 	}
 	req, ok := m.requests[t.requestID]
@@ -271,7 +290,22 @@ func (m *memEmailChangeRepo) CompleteEmailChange(
 		return authentity.EmailChangeResult{}, authentity.ErrActionTokenInvalid
 	}
 
-	merged, entries, err := buildUpdated(u.Attributes, req.AttributeName, req.NewEmail)
+	if m.realmAttr != req.AttributeName || p.AttributeID != req.AttributeID {
+		return authentity.EmailChangeResult{}, authentity.ErrEmailChangeNotEditable
+	}
+	next := *req
+	if p.Purpose == authentity.PurposeEmailChange {
+		next.NewConfirmedAt = &now
+	} else {
+		next.CurrentConfirmedAt = &now
+	}
+	if next.AwaitingNew() || next.AwaitingCurrent() {
+		*req = next
+		t.consumed = true
+		return authentity.EmailChangeResult{RequestID: req.ID, UserID: req.UserID, OldEmail: req.OldEmail, NewEmail: req.NewEmail}, nil
+	}
+
+	merged, entries, err := p.BuildUpdated(u.Attributes, req.AttributeName, req.NewEmail)
 	if err != nil {
 		return authentity.EmailChangeResult{}, err
 	}
@@ -291,7 +325,7 @@ func (m *memEmailChangeRepo) CompleteEmailChange(
 		}
 	}
 	m.idRepo.mu.Unlock()
-	if _, err := m.idRepo.UpdateUser(ctx, realmID, req.UserID, u.Version, merged, expectedSchemaVersion, entries); err != nil {
+	if _, err := m.idRepo.UpdateUser(ctx, realmID, req.UserID, u.Version, merged, p.ExpectedSchemaVersion, entries); err != nil {
 		return authentity.EmailChangeResult{}, err
 	}
 	if _, err := m.idRepo.SetEmailVerified(ctx, realmID, req.UserID, true); err != nil {
@@ -331,6 +365,9 @@ func (m *memEmailChangeRepo) CompleteEmailChange(
 	m.authRepo.mu.Unlock()
 
 	return authentity.EmailChangeResult{
+		RequestID:           req.ID,
+		Completed:           true,
+		OldEmail:            req.OldEmail,
 		UserID:              req.UserID,
 		NewEmail:            req.NewEmail,
 		PreservedSession:    preserved,
@@ -347,6 +384,23 @@ type captureEmailChangeNotifier struct {
 	confirmTo    []string
 	noticeLinks  []string
 	noticeTo     []string
+	approveLinks []string
+	completedTo  []string
+	mfaTo        []string
+}
+
+func (c *captureEmailChangeNotifier) EnqueueEmailChangeCompleted(_ context.Context, _ uuid.UUID, oldEmail, _, _, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.completedTo = append(c.completedTo, oldEmail)
+	return nil
+}
+
+func (c *captureEmailChangeNotifier) EnqueueMFAActivated(_ context.Context, _ uuid.UUID, email, _, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.mfaTo = append(c.mfaTo, email)
+	return nil
 }
 
 func (c *captureEmailChangeNotifier) EnqueueEmailChangeConfirm(_ context.Context, _ uuid.UUID, newEmail, confirmLink, _, _ string) error {
@@ -360,7 +414,7 @@ func (c *captureEmailChangeNotifier) EnqueueEmailChangeConfirm(_ context.Context
 	return nil
 }
 
-func (c *captureEmailChangeNotifier) EnqueueEmailChangeNotice(_ context.Context, _ uuid.UUID, oldEmail, _, cancelLink, _, _ string) error {
+func (c *captureEmailChangeNotifier) EnqueueEmailChangeNotice(_ context.Context, _ uuid.UUID, oldEmail, _, approveLink, cancelLink, _, _ string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.failNotice != nil {
@@ -368,6 +422,7 @@ func (c *captureEmailChangeNotifier) EnqueueEmailChangeNotice(_ context.Context,
 	}
 	c.noticeTo = append(c.noticeTo, oldEmail)
 	c.noticeLinks = append(c.noticeLinks, cancelLink)
+	c.approveLinks = append(c.approveLinks, approveLink)
 	return nil
 }
 
@@ -435,7 +490,8 @@ func setupEmailChangeTestEnv(t *testing.T) (
 	ecNotifier := &captureEmailChangeNotifier{}
 
 	idSvc := identityusecase.NewService(idRepo, hasher, indexHasher, nil, auditSvc, nil, nil)
-	mfaSvc := NewMFAService(mfaRepo, cipher, totpProv, nil, auditSvc, limiter, logout)
+	mfaRepo.now = nowFn
+	mfaSvc := NewMFAService(mfaRepo, cipher, totpProv, nil, auditSvc, limiter, logout, WithMFANotices(ecNotifier, idSvc))
 	authSvc := NewService(ServiceDeps{
 		Repo:        authRepo,
 		Identity:    idSvc,
@@ -477,6 +533,8 @@ func setupEmailChangeTestEnv(t *testing.T) (
 	settings.RecoveryEmailAttribute = "email"
 	settings.PasswordResetEnabled = true
 	settings.SelfRegistrationEnabled = true
+	// Most tests cover the one-sided flow; the two-sided one has its own tests.
+	settings.EmailChangeCurrentConfirmation = realmentity.EmailChangeConfirmationNever
 	rl := realmentity.Realm{
 		ID:          uuid.NewV7(),
 		Slug:        "acme",
@@ -847,6 +905,12 @@ func TestPublicVerificationResendAndUnverifiedSessionEnforcement(t *testing.T) {
 	// CompleteMFALogin must reject unverified user
 	if _, err := authSvc.CompleteMFALogin(ctx, rl, user.ID, "ua"); !errors.Is(err, authentity.ErrEmailNotVerified) {
 		t.Fatalf("CompleteMFALogin must reject unverified account, got %v", err)
+	}
+	// ... unless the realm signs in with another attribute.
+	withoutEmail := rl
+	withoutEmail.LoginWithoutEmail = true
+	if _, err := authSvc.CompleteMFALogin(ctx, withoutEmail, user.ID, "ua"); err != nil {
+		t.Fatalf("CompleteMFALogin with another login attribute: %v", err)
 	}
 
 	// Complete verification -> sign in -> revoke verification -> ValidateSession must reject

@@ -17,7 +17,7 @@ type AuthUseCase interface {
 	VerifyCurrentPassword(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword string) error
 	// ReauthenticateForSensitiveChange proves the account password (plus a current TOTP code when a
 	// second factor is active) before a self-service change to a login identifier or recovery e-mail.
-	ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error
+	ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) (authentity.ReauthProof, error)
 	// ChallengeBinding digests the user's password credential; it changes whenever the password does.
 	ChallengeBinding(ctx context.Context, realmID, userID uuid.UUID) (string, error)
 	ValidateSession(ctx context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error)
@@ -84,6 +84,10 @@ type EmailChangeUseCase interface {
 	ResendPending(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, clientIP string) (authentity.EmailChangeRequest, error)
 	CancelPending(ctx context.Context, rl realmentity.Realm, userID uuid.UUID) error
 	InspectConfirmToken(ctx context.Context, rl realmentity.Realm, rawToken string) (authentity.EmailChangePreview, error)
+	InspectApproveToken(ctx context.Context, rl realmentity.Realm, rawToken string) (authentity.EmailChangePreview, error)
+	// CompleteChange confirms the new address; ApproveChange confirms the current one. The change takes
+	// effect with the last confirmation it requires (see EmailChangeResult.Completed).
+	ApproveChange(ctx context.Context, rl realmentity.Realm, rawToken string, callerSessionID *uuid.UUID) (authentity.EmailChangeResult, error)
 	CompleteChange(ctx context.Context, rl realmentity.Realm, rawToken string, callerSessionID *uuid.UUID) (authentity.EmailChangeResult, error)
 	InspectCancelToken(ctx context.Context, rl realmentity.Realm, rawToken string) (authentity.EmailChangePreview, error)
 	CancelByToken(ctx context.Context, rl realmentity.Realm, rawToken string) error

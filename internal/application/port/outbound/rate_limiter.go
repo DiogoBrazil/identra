@@ -16,12 +16,12 @@ var ErrRateLimitUnavailable = errors.New("rate limit store unavailable")
 type RateLimitPolicy string
 
 const (
-	PolicyAuthLoginVolume      RateLimitPolicy = "auth.login.volume"
-	PolicyAuthLoginFail        RateLimitPolicy = "auth.login.fail"
-	PolicyAuthLoginFailUser    RateLimitPolicy = "auth.login.fail_user"
-	PolicyAuthRegister         RateLimitPolicy = "auth.register"
-	PolicyAuthRecoveryRequest  RateLimitPolicy = "auth.recovery.request"
-	PolicyAuthRecoveryUser     RateLimitPolicy = "auth.recovery.user"
+	PolicyAuthLoginVolume        RateLimitPolicy = "auth.login.volume"
+	PolicyAuthLoginFail          RateLimitPolicy = "auth.login.fail"
+	PolicyAuthLoginFailUser      RateLimitPolicy = "auth.login.fail_user"
+	PolicyAuthRegister           RateLimitPolicy = "auth.register"
+	PolicyAuthRecoveryRequest    RateLimitPolicy = "auth.recovery.request"
+	PolicyAuthRecoveryUser       RateLimitPolicy = "auth.recovery.user"
 	PolicyAuthRecoveryComplete   RateLimitPolicy = "auth.recovery.complete"
 	PolicyAuthVerifyResend       RateLimitPolicy = "auth.verify.resend"
 	PolicyAuthVerifyResendPublic RateLimitPolicy = "auth.verify.resend_public"
@@ -29,8 +29,8 @@ const (
 	PolicyAuthEmailChangeRequest RateLimitPolicy = "auth.email_change.request"
 	PolicyAuthEmailChangeResend  RateLimitPolicy = "auth.email_change.resend"
 	PolicyAuthMFAVerify          RateLimitPolicy = "auth.mfa.verify"
-	PolicyAuthAccountReauth    RateLimitPolicy = "auth.account.reauth"
-	PolicyAuthAccountOps       RateLimitPolicy = "auth.account.ops"
+	PolicyAuthAccountReauth      RateLimitPolicy = "auth.account.reauth"
+	PolicyAuthAccountOps         RateLimitPolicy = "auth.account.ops"
 
 	PolicyOIDCAuthorize  RateLimitPolicy = "oidc.authorize"
 	PolicyOIDCToken      RateLimitPolicy = "oidc.token"

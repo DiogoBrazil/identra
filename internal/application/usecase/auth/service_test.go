@@ -91,6 +91,11 @@ func (m *memIdentityRepo) PublishSchema(_ context.Context, realmID uuid.UUID, ve
 	defer m.mu.Unlock()
 	for i := range m.schemas[realmID] {
 		if m.schemas[realmID][i].VersionNumber == versionNumber {
+			for j := range m.schemas[realmID] {
+				if m.schemas[realmID][j].Status == identityentity.SchemaStatusPublished {
+					m.schemas[realmID][j].Status = identityentity.SchemaStatusArchived
+				}
+			}
 			m.schemas[realmID][i].Status = identityentity.SchemaStatusPublished
 			return m.schemas[realmID][i], nil
 		}

@@ -85,6 +85,25 @@
       return;
     }
 
+    // Forms with consequences worth reading ask first; the dialog submits them again once confirmed.
+    const dialog = document.getElementById(form.dataset.confirmDialog || '');
+    if (dialog instanceof HTMLDialogElement && form.dataset.confirmed !== 'true') {
+      event.preventDefault();
+      dialog.querySelectorAll('[data-dialog-value]').forEach((el) => {
+        const field = form.elements.namedItem(el.dataset.dialogValue);
+        el.textContent = field instanceof HTMLInputElement ? field.value.trim() : '';
+      });
+      dialog.querySelector('[data-dialog-close]').onclick = () => dialog.close();
+      dialog.querySelector('[data-dialog-confirm]').onclick = () => {
+        dialog.close();
+        form.dataset.confirmed = 'true';
+        form.requestSubmit();
+      };
+      dialog.showModal();
+      return;
+    }
+    delete form.dataset.confirmed;
+
     const submitter =
       event.submitter instanceof HTMLElement
         ? event.submitter

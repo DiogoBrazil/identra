@@ -98,6 +98,9 @@ func (s *Service) Create(ctx context.Context, actorID *uuid.UUID, params inbound
 		if settings.SessionIdleSeconds == 0 {
 			settings.SessionIdleSeconds = def.SessionIdleSeconds
 		}
+		if settings.EmailChangeCurrentConfirmation == "" {
+			settings.EmailChangeCurrentConfirmation = def.EmailChangeCurrentConfirmation
+		}
 	}
 	if err := settings.Validate(); err != nil {
 		return realmentity.Realm{}, err
@@ -366,6 +369,17 @@ func (s *Service) validateClaimSettings(ctx context.Context, realmID uuid.UUID, 
 		if _, err := sv.Definition.ClaimSource(settings.RecoveryEmailAttribute, []string{"email"}); err != nil {
 			return fmt.Errorf("%w: recovery_email_attribute: %v", realmentity.ErrInvalidSettings, err)
 		}
+		// Schemas published before ADR-0016 may hold several e-mail attributes. The verification state
+		// belongs to the one in use, so it cannot move to another that users never confirmed.
+		if len(sv.Definition.EmailAttributes()) > 1 {
+			current, err := s.repo.GetByID(ctx, realmID)
+			if err != nil {
+				return err
+			}
+			if current.Settings.RecoveryEmailAttribute != settings.RecoveryEmailAttribute {
+				return fmt.Errorf("%w: recovery_email_attribute cannot change while the schema has more than one e-mail attribute; publish a schema with only one first", realmentity.ErrInvalidSettings)
+			}
+		}
 	}
 	return nil
 }
@@ -373,5 +387,5 @@ func (s *Service) validateClaimSettings(ctx context.Context, realmID uuid.UUID, 
 func isZeroSettings(s realmentity.Settings) bool {
 	return !s.SelfRegistrationEnabled && !s.SelfDeletionEnabled && s.MFAPolicy == "" && s.PasswordMinLength == 0 &&
 		s.SessionTTLSeconds == 0 && s.SessionIdleSeconds == 0 && s.StandardClaims == nil &&
-		!s.PasswordResetEnabled && s.RecoveryEmailAttribute == ""
+		!s.PasswordResetEnabled && s.RecoveryEmailAttribute == "" && s.EmailChangeCurrentConfirmation == ""
 }

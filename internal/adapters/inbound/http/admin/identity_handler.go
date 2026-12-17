@@ -117,7 +117,8 @@ type createUserRequest struct {
 	Attributes map[string]any `json:"attributes"`
 	Password   string         `json:"password,omitempty"`
 	// EmailVerified creates the user with the e-mail already verified. Otherwise a verification
-	// link is e-mailed when the instance can deliver it, and the user signs in only after using it.
+	// link is e-mailed when the instance can deliver it. Where the login is the e-mail, the user signs
+	// in only after using it.
 	EmailVerified bool `json:"email_verified"`
 }
 

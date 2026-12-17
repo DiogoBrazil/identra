@@ -28,6 +28,8 @@ type pgCaptureEmailChangeNotifier struct {
 	mu           sync.Mutex
 	confirmLinks []string
 	cancelLinks  []string
+	approveLinks []string
+	completedTo  []string
 }
 
 func (c *pgCaptureEmailChangeNotifier) EnqueueEmailChangeConfirm(_ context.Context, _ uuid.UUID, _, link, _, _ string) error {
@@ -37,10 +39,18 @@ func (c *pgCaptureEmailChangeNotifier) EnqueueEmailChangeConfirm(_ context.Conte
 	return nil
 }
 
-func (c *pgCaptureEmailChangeNotifier) EnqueueEmailChangeNotice(_ context.Context, _ uuid.UUID, _, _, cancelLink, _, _ string) error {
+func (c *pgCaptureEmailChangeNotifier) EnqueueEmailChangeNotice(_ context.Context, _ uuid.UUID, _, _, approveLink, cancelLink, _, _ string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cancelLinks = append(c.cancelLinks, cancelLink)
+	c.approveLinks = append(c.approveLinks, approveLink)
+	return nil
+}
+
+func (c *pgCaptureEmailChangeNotifier) EnqueueEmailChangeCompleted(_ context.Context, _ uuid.UUID, oldEmail, _, _, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.completedTo = append(c.completedTo, oldEmail)
 	return nil
 }
 
@@ -115,6 +125,7 @@ func TestPostgreSQL19EmailChangeConcurrencyRLSAndSessionRevocation(t *testing.T)
 		}
 		settings := rl.Settings
 		settings.RecoveryEmailAttribute = "email"
+		settings.EmailChangeCurrentConfirmation = realmentity.EmailChangeConfirmationNever
 		rl, err = realms.Update(ctx, "administrator", nil, outbound.RealmUpdateParams{
 			ID:              rl.ID,
 			ExpectedVersion: rl.Version,

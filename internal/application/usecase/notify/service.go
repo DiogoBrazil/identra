@@ -112,12 +112,32 @@ func (s *Service) EnqueueEmailChangeConfirm(ctx context.Context, realmID uuid.UU
 }
 
 // EnqueueEmailChangeNotice implements inbound.EmailChangeNotifier.
-func (s *Service) EnqueueEmailChangeNotice(ctx context.Context, realmID uuid.UUID, oldEmail, newEmail, cancelLink, realmName, locale string) error {
+func (s *Service) EnqueueEmailChangeNotice(ctx context.Context, realmID uuid.UUID, oldEmail, newEmail, approveLink, cancelLink, realmName, locale string) error {
 	_, err := s.Enqueue(ctx, &realmID, "smtp", oldEmail, "email_change_notice", map[string]any{
-		"new_email":   newEmail,
-		"cancel_link": cancelLink,
-		"realm":       realmName,
-		"locale":      locale,
+		"new_email":    newEmail,
+		"approve_link": approveLink,
+		"cancel_link":  cancelLink,
+		"realm":        realmName,
+		"locale":       locale,
+	})
+	return err
+}
+
+// EnqueueEmailChangeCompleted implements inbound.EmailChangeNotifier.
+func (s *Service) EnqueueEmailChangeCompleted(ctx context.Context, realmID uuid.UUID, oldEmail, newEmail, realmName, locale string) error {
+	_, err := s.Enqueue(ctx, &realmID, "smtp", oldEmail, "email_change_completed", map[string]any{
+		"new_email": newEmail,
+		"realm":     realmName,
+		"locale":    locale,
+	})
+	return err
+}
+
+// EnqueueMFAActivated implements inbound.MFANotifier.
+func (s *Service) EnqueueMFAActivated(ctx context.Context, realmID uuid.UUID, recipientEmail, realmName, locale string) error {
+	_, err := s.Enqueue(ctx, &realmID, "smtp", recipientEmail, "mfa_activated", map[string]any{
+		"realm":  realmName,
+		"locale": locale,
 	})
 	return err
 }

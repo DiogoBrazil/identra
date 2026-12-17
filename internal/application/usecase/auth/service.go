@@ -269,20 +269,26 @@ func (s *Service) ChallengeBinding(ctx context.Context, realmID, userID uuid.UUI
 }
 
 func (s *Service) VerifyCurrentPassword(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, password string) error {
+	_, err := s.verifiedPasswordHash(ctx, rl, userID, password)
+	return err
+}
+
+// verifiedPasswordHash checks the current password and returns the stored hash it matched.
+func (s *Service) verifiedPasswordHash(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, password string) (string, error) {
 	lease, err := s.allowPasswordCheck(ctx, rl.ID, userID, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, userID)
 	if err != nil {
-		return authentity.ErrInvalidCredentials
+		return "", authentity.ErrInvalidCredentials
 	}
 	ok, err := s.hasher.Verify(ctx, password, storedHash)
 	if err != nil || !ok {
-		return authentity.ErrInvalidCredentials
+		return "", authentity.ErrInvalidCredentials
 	}
 	_ = lease.Refund(ctx)
-	return nil
+	return storedHash, nil
 }
 
 func (s *Service) EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName, currentPassword, code string) error {
@@ -331,13 +337,27 @@ func (s *Service) proveFactorOwner(ctx context.Context, rl realmentity.Realm, us
 // ReauthenticateForSensitiveChange enforces step-up before a self-service change that could let a
 // stolen session permanently take over the account (V-2): changing the login identifier / recovery
 // e-mail. It requires the account password, plus a current TOTP code when a second factor is active.
-func (s *Service) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
+//
+// It fails when the second-factor state cannot be read: falling back to the password alone would drop
+// the factor exactly when it cannot be checked.
+func (s *Service) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) (authentity.ReauthProof, error) {
+	var totp authentity.TOTPStatus
 	if s.mfa != nil {
-		if st, err := s.mfa.Status(ctx, rl.ID, userID); err == nil && st.Enabled {
-			return s.proveFactorOwner(ctx, rl, userID, currentPassword, code)
+		var err error
+		if totp, err = s.mfa.Status(ctx, rl.ID, userID); err != nil {
+			return authentity.ReauthProof{}, fmt.Errorf("read second factor status: %w", err)
 		}
 	}
-	return s.VerifyCurrentPassword(ctx, rl, userID, currentPassword)
+	hash, err := s.verifiedPasswordHash(ctx, rl, userID, currentPassword)
+	if err != nil {
+		return authentity.ReauthProof{}, err
+	}
+	if totp.Enabled {
+		if err := s.mfa.VerifySecondFactor(ctx, rl.ID, userID, code); err != nil {
+			return authentity.ReauthProof{}, err
+		}
+	}
+	return authentity.ReauthProof{PasswordHash: hash, TOTP: totp}, nil
 }
 
 func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error) {

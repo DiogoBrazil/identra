@@ -30,8 +30,8 @@ func (e *fixedErrorAuthEnv) RegisterSelf(context.Context, realmentity.Realm, map
 func (e *fixedErrorAuthEnv) ChangePassword(context.Context, realmentity.Realm, authentity.Session, string, string) error {
 	return e.err
 }
-func (e *fixedErrorAuthEnv) ReauthenticateForSensitiveChange(context.Context, realmentity.Realm, uuid.UUID, string, string) error {
-	return e.err
+func (e *fixedErrorAuthEnv) ReauthenticateForSensitiveChange(context.Context, realmentity.Realm, uuid.UUID, string, string) (authentity.ReauthProof, error) {
+	return authentity.ReauthProof{}, e.err
 }
 func (e *fixedErrorAuthEnv) DeleteOwnAccount(context.Context, realmentity.Realm, authentity.Session, string, string) error {
 	return e.err

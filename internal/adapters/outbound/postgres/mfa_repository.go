@@ -109,7 +109,8 @@ func (r *MFARepository) ActivateTOTPAndSaveRecoveryCodes(ctx context.Context, re
 		// Promote only the candidate that was verified; a newer enrollment started meanwhile wins.
 		result, err := tx.Exec(ctx, `
 			UPDATE user_credentials
-			SET secret_data = $4, pending_secret_data = NULL, metadata = $1, updated_at = NOW()
+			SET secret_data = $4, pending_secret_data = NULL, metadata = $1,
+			    confirmed_at = clock_timestamp(), updated_at = NOW()
 			WHERE realm_id = $2 AND user_id = $3 AND type = 'totp'
 			  AND (pending_secret_data = $4 OR (pending_secret_data IS NULL AND secret_data = $4
 			       AND (metadata->>'enabled')::boolean IS NOT TRUE))
@@ -169,9 +170,9 @@ func (r *MFARepository) GetTOTPStatus(ctx context.Context, realmID, userID uuid.
 		var rawMeta []byte
 		var hasPending bool
 		err := tx.QueryRow(ctx, `
-			SELECT metadata, pending_secret_data IS NOT NULL FROM user_credentials
+			SELECT metadata, pending_secret_data IS NOT NULL, confirmed_at FROM user_credentials
 			WHERE realm_id = $1 AND user_id = $2 AND type = 'totp'
-		`, realmID, userID).Scan(&rawMeta, &hasPending)
+		`, realmID, userID).Scan(&rawMeta, &hasPending, &st.ConfirmedAt)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil

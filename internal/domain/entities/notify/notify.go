@@ -104,9 +104,22 @@ func RenderTemplate(name string, payload map[string]any) (string, string) {
 				"Se você não solicitou esta alteração, ignore esta mensagem.\r\n"
 	case "email_change_notice":
 		cancelLink, _ := payload["cancel_link"].(string)
+		approveLink, _ := payload["approve_link"].(string)
 		newEmail, _ := payload["new_email"].(string)
 		realmName, _ := payload["realm"].(string)
 		locale, _ := payload["locale"].(string)
+		if approveLink != "" {
+			if locale == "en" {
+				return "Confirm the e-mail change of your account — " + realmName,
+					"We received a request to change the e-mail address of your " + realmName + " account to " + newEmail + ".\r\n\r\n" +
+						"If you did NOT request this change, cancel it immediately using the link below and change your password:\r\n" + cancelLink + "\r\n\r\n" +
+						"If this was you, open the link below within 24 hours to approve it. The change only takes effect after both this address and the new one confirm:\r\n" + approveLink + "\r\n"
+			}
+			return "Confirme a alteração de e-mail da sua conta — " + realmName,
+				"Recebemos uma solicitação para alterar o endereço de e-mail da sua conta em " + realmName + " para " + newEmail + ".\r\n\r\n" +
+					"Se você NÃO reconhece esta solicitação, cancele imediatamente pelo link abaixo e altere sua senha:\r\n" + cancelLink + "\r\n\r\n" +
+					"Se foi você quem solicitou, abra o link abaixo em até 24 horas para autorizar. A alteração só é efetivada depois que este endereço e o novo confirmarem:\r\n" + approveLink + "\r\n"
+		}
 		if locale == "en" {
 			return "Security alert: e-mail change requested — " + realmName,
 				"We received a request to change the e-mail address of your " + realmName + " account to " + newEmail + ".\r\n\r\n" +
@@ -117,6 +130,33 @@ func RenderTemplate(name string, payload map[string]any) (string, string) {
 			"Recebemos uma solicitação para alterar o endereço de e-mail da sua conta em " + realmName + " para " + newEmail + ".\r\n\r\n" +
 				"Se foi você quem solicitou, nenhuma ação é necessária neste e-mail: basta confirmar pelo link enviado ao novo endereço.\r\n\r\n" +
 				"Se você NÃO reconhece esta solicitação, cancele imediatamente pelo link abaixo e altere sua senha:\r\n" + cancelLink + "\r\n"
+	case "email_change_completed":
+		newEmail, _ := payload["new_email"].(string)
+		realmName, _ := payload["realm"].(string)
+		locale, _ := payload["locale"].(string)
+		if locale == "en" {
+			return "Your account e-mail was changed — " + realmName,
+				"The e-mail address of your " + realmName + " account was changed to " + newEmail + ". This address no longer gives access to the account.\r\n\r\n" +
+					"If this was you, no action is needed.\r\n\r\n" +
+					"If you do NOT recognize this change, contact the administrator of " + realmName + " immediately to recover your account.\r\n"
+		}
+		return "O e-mail da sua conta foi alterado — " + realmName,
+			"O endereço de e-mail da sua conta em " + realmName + " foi alterado para " + newEmail + ". Este endereço não dá mais acesso à conta.\r\n\r\n" +
+				"Se foi você, nenhuma ação é necessária.\r\n\r\n" +
+				"Se você NÃO reconhece esta alteração, procure imediatamente o administrador de " + realmName + " para recuperar sua conta.\r\n"
+	case "mfa_activated":
+		realmName, _ := payload["realm"].(string)
+		locale, _ := payload["locale"].(string)
+		if locale == "en" {
+			return "Authenticator app activated — " + realmName,
+				"An authenticator app was activated as the second sign-in factor of your " + realmName + " account.\r\n\r\n" +
+					"If this was you, no action is needed.\r\n\r\n" +
+					"If you do NOT recognize this, someone may know your password: reset it now and contact the administrator of " + realmName + ".\r\n"
+		}
+		return "Aplicativo autenticador ativado — " + realmName,
+			"Um aplicativo autenticador foi ativado como segundo fator de acesso da sua conta em " + realmName + ".\r\n\r\n" +
+				"Se foi você, nenhuma ação é necessária.\r\n\r\n" +
+				"Se você NÃO reconhece esta ativação, alguém pode conhecer sua senha: redefina-a agora e procure o administrador de " + realmName + ".\r\n"
 	default:
 		return "Identra security notification", "Notification: " + name
 	}

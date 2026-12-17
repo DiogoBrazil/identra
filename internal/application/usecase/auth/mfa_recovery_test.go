@@ -25,6 +25,9 @@ type memMFARepo struct {
 	pending  map[string]string
 	metas    map[string]authentity.TOTPMetadata
 	recovery map[string][]string
+
+	confirmed map[string]time.Time
+	now       func() time.Time
 }
 
 func newMemMFARepo() *memMFARepo {
@@ -33,6 +36,9 @@ func newMemMFARepo() *memMFARepo {
 		pending:  make(map[string]string),
 		metas:    make(map[string]authentity.TOTPMetadata),
 		recovery: make(map[string][]string),
+
+		confirmed: make(map[string]time.Time),
+		now:       time.Now,
 	}
 }
 
@@ -100,6 +106,7 @@ func (m *memMFARepo) ActivateTOTPAndSaveRecoveryCodes(_ context.Context, realmID
 	m.secrets[k] = confirmed
 	delete(m.pending, k)
 	m.metas[k] = meta
+	m.confirmed[k] = m.now()
 	m.recovery[k] = slices.Clone(codeHashes)
 	return nil, nil
 }
@@ -127,11 +134,15 @@ func (m *memMFARepo) GetTOTPStatus(_ context.Context, realmID, userID uuid.UUID)
 	}
 	meta := m.metas[k]
 	_, rotating := m.pending[k]
-	return authentity.TOTPStatus{
+	st := authentity.TOTPStatus{
 		Enabled:                meta.Enabled,
 		Pending:                !meta.Enabled || rotating,
 		RemainingRecoveryCodes: len(m.recovery[k]),
-	}, nil
+	}
+	if at, ok := m.confirmed[k]; ok {
+		st.ConfirmedAt = &at
+	}
+	return st, nil
 }
 
 func (m *memMFARepo) GetPendingTOTPSecret(_ context.Context, realmID, userID uuid.UUID) (string, error) {
@@ -448,8 +459,11 @@ func TestPasswordResetNotDeliveredToUnverifiedAddress(t *testing.T) {
 		Notifier: notifier, PublicBase: "https://id.example.test",
 	})
 
-	if err := recSvc.RequestPasswordReset(ctx, rl, "victim@example.com", "10.0.0.1", ""); err != nil {
-		t.Fatal(err)
+	// Signing in with another attribute allows an unverified e-mail, but never a reset sent to it.
+	for _, rl.LoginWithoutEmail = range []bool{false, true} {
+		if err := recSvc.RequestPasswordReset(ctx, rl, "victim@example.com", "10.0.0.1", ""); err != nil {
+			t.Fatal(err)
+		}
 	}
 	recSvc.waitIdle()
 	if len(notifier.sent) != 0 {

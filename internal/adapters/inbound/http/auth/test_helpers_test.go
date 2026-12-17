@@ -466,14 +466,14 @@ func (e *testEnv) VerifyCurrentPassword(_ context.Context, _ realmentity.Realm, 
 	return nil
 }
 
-func (e *testEnv) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
-	if e.mfaEnabledFor(userID) {
-		if err := e.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
-			return err
-		}
-		return e.VerifySecondFactor(ctx, rl.ID, userID, code)
+func (e *testEnv) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) (authentity.ReauthProof, error) {
+	if err := e.VerifyCurrentPassword(ctx, rl, userID, currentPassword); err != nil {
+		return authentity.ReauthProof{}, err
 	}
-	return e.VerifyCurrentPassword(ctx, rl, userID, currentPassword)
+	if e.mfaEnabledFor(userID) {
+		return authentity.ReauthProof{}, e.VerifySecondFactor(ctx, rl.ID, userID, code)
+	}
+	return authentity.ReauthProof{}, nil
 }
 
 func (e *testEnv) mfaEnabledFor(userID uuid.UUID) bool {
@@ -761,7 +761,7 @@ func (e *testEnv) RenderQRPNG(_ string, _ int) ([]byte, error) {
 var _ inbound.VerificationUseCase = (*testEnv)(nil)
 
 func (e *testEnv) CanSend(rl realmentity.Realm) bool {
-	return e.verifyCanSend && authentity.EmailVerificationRequired(rl)
+	return e.verifyCanSend && authentity.HasAccountEmail(rl)
 }
 
 func (e *testEnv) RequestPublicResend(ctx context.Context, rl realmentity.Realm, identifier, clientIP, authRequestID string) error {

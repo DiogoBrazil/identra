@@ -302,7 +302,7 @@ func (s *Service) ListUsers(ctx context.Context, realmID uuid.UUID, limit, offse
 }
 
 func (s *Service) UpdateUserProfile(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, patchAttrs map[string]any, isSelfEdit bool) (identityentity.User, error) {
-	// Without the realm e-mail attribute no verification rule applies.
+	// Without the realm e-mail attribute a changed address is never verified by link, only unverified.
 	res, err := s.UpdateUser(ctx, realmentity.Realm{ID: realmID}, actorType, actorID, userID, expectedVersion,
 		inbound.UserUpdate{Attributes: patchAttrs, SelfEdit: isSelfEdit})
 	return res.User, err
@@ -325,6 +325,9 @@ func (s *Service) UpdateUser(ctx context.Context, rl realmentity.Realm, actorTyp
 	after := current
 	var schemaVersion int
 	var uniqueEntries []identityentity.UniqueAttributeEntry
+	// The address verified so far may live in an e-mail attribute the realm stopped managing; it must not
+	// come back as verified after being edited in the meantime.
+	verifiedAddressChanged := false
 	if updateProfile {
 		schemaVer, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
 		if err != nil {
@@ -339,13 +342,18 @@ func (s *Service) UpdateUser(ctx context.Context, rl realmentity.Realm, actorTyp
 		}
 		schemaVersion = schemaVer.VersionNumber
 		after.Attributes = merged
+		if rl.Settings.RecoveryEmailAttribute == "" {
+			for _, name := range compiled.Definition.EmailAttributes() {
+				verifiedAddressChanged = verifiedAddressChanged || EmailChanged(current, after, name)
+			}
+		}
 	}
 
 	emailChanged := EmailChanged(current, after, rl.Settings.RecoveryEmailAttribute)
 	if upd.SelfEdit && rl.Settings.RecoveryEmailAttribute != "" && emailChanged {
 		return inbound.UserUpdateResult{}, identityentity.ErrEmailChangeRequiresVerification
 	}
-	verified := current.EmailVerified() && !emailChanged
+	verified := current.EmailVerified() && !emailChanged && !verifiedAddressChanged
 	if upd.EmailVerified != nil {
 		verified = *upd.EmailVerified
 	}

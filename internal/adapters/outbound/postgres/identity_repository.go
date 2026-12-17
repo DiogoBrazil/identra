@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
@@ -135,6 +136,12 @@ func (r *IdentityRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 			return err
 		}
 
+		if _, err := tx.Exec(ctx, `
+			UPDATE realms SET login_without_email = $2 WHERE id = $1 AND login_without_email <> $2
+		`, realmID, !current.Definition.SignsInWithEmail()); err != nil {
+			return fmt.Errorf("record login attribute: %w", err)
+		}
+
 		if reindex != nil {
 			rows, err := tx.Query(ctx, `
 				SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
@@ -169,6 +176,17 @@ func (r *IdentityRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 				}
 				if err := identityentity.CheckRemovedAttributes(prev, current.Definition, existing); err != nil {
 					return err
+				}
+				// The e-mail attribute in use cannot be removed, so this only happens while none is
+				// configured. A later one must not inherit the verification of the removed address.
+				if identityentity.RemovesEmailAttribute(prev, current.Definition) {
+					if _, err := tx.Exec(ctx, `
+						UPDATE users SET email_verified_at = NULL
+						WHERE realm_id = $1 AND email_verified_at IS NOT NULL AND EXISTS (
+							SELECT 1 FROM realms WHERE id = $1 AND COALESCE(settings ->> 'recovery_email_attribute', '') = '')
+					`, realmID); err != nil {
+						return fmt.Errorf("clear e-mail verification: %w", err)
+					}
 				}
 			}
 			for _, u := range existing {
@@ -391,7 +409,8 @@ func (r *IdentityRepository) DisableUser(ctx context.Context, realmID, userID uu
 			return err
 		}
 		_ = json.Unmarshal(rawAttrs, &updated.Attributes)
-		return nil
+		_, err = cancelPendingEmailChangeTx(ctx, tx, realmID, userID, authentity.EmailChangeCancelledByAccountDisabled)
+		return err
 	})
 	return updated, err
 }

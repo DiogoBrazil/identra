@@ -44,3 +44,14 @@ func TestEffectiveStandardClaimsKeepsLegacyMappingWhenUnset(t *testing.T) {
 		t.Fatalf("an explicit mapping must release only the configured claims, got %v", eff)
 	}
 }
+
+func TestEmailChangeCurrentConfirmationSetting(t *testing.T) {
+	if got := DefaultSettings().EmailChangeCurrentConfirmation; got != EmailChangeConfirmationWithoutMFA {
+		t.Fatalf("default = %q", got)
+	}
+	for value, ok := range map[string]bool{"": true, "without_mfa": true, "never": true, "always": false, "NEVER": false} {
+		if err := (Settings{EmailChangeCurrentConfirmation: value}).Validate(); (err == nil) != ok {
+			t.Errorf("%q: err = %v", value, err)
+		}
+	}
+}

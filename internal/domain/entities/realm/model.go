@@ -24,6 +24,13 @@ const (
 	MFAPolicyRequired = "required"
 )
 
+// Values for Settings.EmailChangeCurrentConfirmation. An empty value means
+// EmailChangeConfirmationWithoutMFA.
+const (
+	EmailChangeConfirmationWithoutMFA = "without_mfa"
+	EmailChangeConfirmationNever      = "never"
+)
+
 var (
 	slugRegexp     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 	hexColorRegexp = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -71,6 +78,9 @@ type Settings struct {
 	// RecoveryEmailAttribute names the realm e-mail attribute: it receives password reset and
 	// verification links, and users must verify it before signing in.
 	RecoveryEmailAttribute string `json:"recovery_email_attribute,omitempty"`
+	// EmailChangeCurrentConfirmation decides when a self-service e-mail change must also be confirmed
+	// by the current address: "without_mfa" (default) or "never".
+	EmailChangeCurrentConfirmation string `json:"email_change_current_confirmation,omitempty"`
 }
 
 // DefaultSettings returns Secure-by-Default settings aligned with NIST SP 800-63B Rev 4.
@@ -82,6 +92,8 @@ func DefaultSettings() Settings {
 		PasswordMinLength:       15,
 		SessionTTLSeconds:       86400, // 24h
 		SessionIdleSeconds:      7200,  // 2h
+
+		EmailChangeCurrentConfirmation: EmailChangeConfirmationWithoutMFA,
 	}
 }
 
@@ -116,6 +128,11 @@ func (s Settings) Validate() error {
 	case "", MFAPolicyOptional, MFAPolicyRequired:
 	default:
 		return fmtError(ErrInvalidSettings, "mfa_policy must be optional or required")
+	}
+	switch s.EmailChangeCurrentConfirmation {
+	case "", EmailChangeConfirmationWithoutMFA, EmailChangeConfirmationNever:
+	default:
+		return fmtError(ErrInvalidSettings, "email_change_current_confirmation must be without_mfa or never")
 	}
 	if s.PasswordMinLength != 0 {
 		minAllowed := 8
@@ -198,8 +215,11 @@ type Realm struct {
 	Settings Settings `json:"settings"`
 	Theme    Theme    `json:"theme"`
 	// Logo identifies the realm's custom logo; nil means the default Identra mark.
-	Logo      *LogoRef  `json:"logo"`
-	Version   int       `json:"version"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Logo *LogoRef `json:"logo"`
+	// LoginWithoutEmail is derived from the published schema: the realm signs users in with another
+	// attribute, so an unverified e-mail does not block access. False is the stricter rule.
+	LoginWithoutEmail bool      `json:"login_without_email"`
+	Version           int       `json:"version"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }

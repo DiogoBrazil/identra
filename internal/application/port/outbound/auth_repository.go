@@ -68,10 +68,46 @@ type EmailChangeCreateParams struct {
 	OldEmail           string
 	NewEmail           string
 	NewEmailNormalized string
-	RequestedSessionID *uuid.UUID
-	ConfirmTokenHash   []byte
-	CancelTokenHash    []byte
-	ExpiresAt          time.Time
+	// RequestedSessionID must still be active when the request is stored.
+	RequestedSessionID uuid.UUID
+	// VerifiedPasswordHash is the hash the step-up checked; a password changed since then is refused.
+	VerifiedPasswordHash        string
+	RequiresCurrentConfirmation bool
+	ConfirmTokenHash            []byte
+	// ApproveTokenHash is stored only when RequiresCurrentConfirmation is set.
+	ApproveTokenHash []byte
+	CancelTokenHash  []byte
+	ExpiresAt        time.Time
+}
+
+// EmailChangeRotateParams carries fresh tokens for the sides of a pending change that have not
+// confirmed yet. Earlier cancel links stay valid.
+type EmailChangeRotateParams struct {
+	RealmID uuid.UUID
+	UserID  uuid.UUID
+	// AttributeID and AttributeName identify the realm's current e-mail attribute; a request made for
+	// another one is refused.
+	AttributeID      uuid.UUID
+	AttributeName    string
+	ConfirmTokenHash []byte
+	ApproveTokenHash []byte
+	CancelTokenHash  []byte
+	ExpiresAt        time.Time
+	Cooldown         time.Duration
+}
+
+// EmailChangeConfirmParams carries one confirmation (PurposeEmailChange for the new address,
+// PurposeEmailChangeApprove for the current one).
+type EmailChangeConfirmParams struct {
+	RealmID               uuid.UUID
+	Purpose               string
+	TokenHash             []byte
+	ExpectedSchemaVersion int
+	AttributeID           uuid.UUID
+	AttributeName         string
+	CallerSessionID       *uuid.UUID
+	// BuildUpdated merges and validates the profile; it runs only for the last required confirmation.
+	BuildUpdated func(currentAttrs map[string]any, attrName, newEmail string) (map[string]any, []identityentity.UniqueAttributeEntry, error)
 }
 
 // EmailChangeRepository manages realm-isolated pending e-mail changes and atomic completion.
@@ -79,16 +115,10 @@ type EmailChangeRepository interface {
 	GetPendingEmailChange(ctx context.Context, realmID, userID uuid.UUID) (*authentity.EmailChangeRequest, error)
 	IsUniqueAttributeAvailable(ctx context.Context, realmID, attributeID uuid.UUID, normalizedValue string, excludeUserID uuid.UUID) (bool, error)
 	CreateEmailChangeRequest(ctx context.Context, p EmailChangeCreateParams) (authentity.EmailChangeRequest, error)
-	RotateEmailChangeConfirmToken(ctx context.Context, realmID, userID uuid.UUID, newTokenHash []byte, expiresAt time.Time, cooldown time.Duration) (authentity.EmailChangeRequest, error)
+	RotateEmailChangeTokens(ctx context.Context, p EmailChangeRotateParams) (authentity.EmailChangeRequest, error)
 	CancelPendingEmailChange(ctx context.Context, realmID, userID uuid.UUID) (bool, error)
 	PeekEmailChangeToken(ctx context.Context, realmID uuid.UUID, purpose string, tokenHash []byte) (authentity.EmailChangePreview, error)
 	CancelEmailChangeByToken(ctx context.Context, realmID uuid.UUID, tokenHash []byte) (uuid.UUID, error)
-	CompleteEmailChange(
-		ctx context.Context,
-		realmID uuid.UUID,
-		tokenHash []byte,
-		expectedSchemaVersion int,
-		callerSessionID *uuid.UUID,
-		buildUpdated func(currentAttrs map[string]any, attrName, newEmail string) (map[string]any, []identityentity.UniqueAttributeEntry, error),
-	) (authentity.EmailChangeResult, error)
+	// ConfirmEmailChange records one confirmation and, when it is the last one required, applies the change.
+	ConfirmEmailChange(ctx context.Context, p EmailChangeConfirmParams) (authentity.EmailChangeResult, error)
 }

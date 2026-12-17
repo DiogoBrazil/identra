@@ -239,7 +239,7 @@
                   <span class="portal-step-badge" aria-hidden="true">{{if .EditableFields}}2{{else}}1{{end}}</span>
                   <h2 id="account-email-heading">{{.Msg.AccountEmailHeading}}</h2>
                 </div>
-                <p class="portal-card-desc">{{.Msg.AccountEmailSubtitle}}</p>
+                <p class="portal-card-desc">{{if .AccountEmail.IsLogin}}{{.Msg.AccountEmailSubtitle}}{{else}}{{.Msg.AccountEmailSubtitleNotLogin}}{{end}}</p>
               </div>
               {{if .AccountEmail.Verified}}
               <span class="status-pill status-pill-verified status-pill-xs">
@@ -270,6 +270,16 @@
               {{end}}
             </div>
 
+            {{if and .AccountEmail.CanVerify (not .PendingEmailChange)}}
+            <div class="portal-email-verify">
+              <p class="portal-pending-email-desc">{{.Msg.AccountVerifyHint}}</p>
+              <form method="post" action="/realms/{{.RealmSlug}}/account/email/verify">
+                <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                <button class="btn btn-secondary btn-sm btn-auto" type="submit" data-loading-text="{{.Msg.LoadingResendVerify}}">{{.Msg.VerifyResendButton}}</button>
+              </form>
+            </div>
+            {{end}}
+
             {{if .PendingEmailChange}}
             <div class="portal-pending-email" role="region" aria-labelledby="pending-email-heading">
               <div class="portal-pending-email-header">
@@ -279,7 +289,7 @@
                 </svg>
                 <div>
                   <h3 id="pending-email-heading">{{.Msg.PendingEmailHeading}}</h3>
-                  <p class="portal-pending-email-desc">{{.Msg.PendingEmailNotice}}</p>
+                  <p class="portal-pending-email-desc">{{if .PendingEmailChange.RequiresCurrent}}{{.Msg.PendingEmailBothNotice}}{{else}}{{.Msg.PendingEmailNotice}}{{end}}</p>
                 </div>
               </div>
 
@@ -292,7 +302,20 @@
                   <dt>{{.Msg.PendingEmailExpiresLabel}}</dt>
                   <dd>{{.PendingEmailChange.ExpiresAt}}</dd>
                 </div>
+                {{if .PendingEmailChange.RequiresCurrent}}
+                <div>
+                  <dt>{{.Msg.PendingEmailNewStatus}}</dt>
+                  <dd>{{if .PendingEmailChange.NewConfirmed}}{{.Msg.PendingEmailConfirmed}}{{else}}{{.Msg.PendingEmailAwaiting}}{{end}}</dd>
+                </div>
+                <div>
+                  <dt>{{.Msg.PendingEmailCurrentStatus}}</dt>
+                  <dd>{{if .PendingEmailChange.CurrentConfirmed}}{{.Msg.PendingEmailConfirmed}}{{else}}{{.Msg.PendingEmailAwaiting}}{{end}}</dd>
+                </div>
+                {{end}}
               </dl>
+              {{if and .PendingEmailChange.RequiresCurrent (not .PendingEmailChange.CurrentConfirmed)}}
+              <p class="portal-pending-email-desc">{{.Msg.PendingEmailLostAccess}}</p>
+              {{end}}
 
               <div class="portal-pending-actions">
                 {{if .EmailChangeAvailable}}
@@ -317,16 +340,16 @@
                 </svg>
                 <span class="disclosure-summary-text">
                   <span class="disclosure-title">{{.Msg.ChangeEmailSummary}}</span>
-                  <span class="disclosure-desc">{{.Msg.ChangeEmailHint}}</span>
+                  <span class="disclosure-desc">{{if .AccountEmail.Verified}}{{.Msg.ChangeEmailHint}}{{else}}{{.Msg.EmailDialogOnlyNew}}{{end}}</span>
                 </span>
               </summary>
               <div class="portal-disclosure-body">
-                <form method="post" action="/realms/{{.RealmSlug}}/account/email/change" aria-labelledby="account-email-heading">
+                <form method="post" action="/realms/{{.RealmSlug}}/account/email/change" aria-labelledby="account-email-heading"{{if .AccountEmail.IsLogin}} data-confirm-dialog="email-change-dialog"{{end}}>
                   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
                   <div class="field">
                     <label for="new_email">{{.Msg.NewEmailLabel}}<span class="required-mark" aria-hidden="true">*</span></label>
                     <input id="new_email" name="new_email" type="email" value="{{.EmailChangeNewValue}}" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="320" required aria-describedby="hint_email_change">
-                    <span class="hint" id="hint_email_change">{{.Msg.ChangeEmailHint}}</span>
+                    <span class="hint" id="hint_email_change">{{if .AccountEmail.Verified}}{{.Msg.ChangeEmailHint}}{{else}}{{.Msg.EmailDialogOnlyNew}}{{end}}</span>
                   </div>
                   <div class="portal-field-pair">
                     <div class="field">
@@ -340,12 +363,28 @@
                     </div>
                     {{end}}
                   </div>
+                  {{if .AccountEmail.IsLogin}}
+                  <noscript>
+                    <ul class="email-change-facts">{{template "email-change-facts" .}}</ul>
+                  </noscript>
+                  {{end}}
                   <div class="portal-card-footer">
                     <button class="btn btn-auto" type="submit" data-loading-text="{{.Msg.LoadingRequestEmailChange}}">{{.Msg.ChangeEmailSubmitButton}}</button>
                   </div>
                 </form>
               </div>
             </details>
+            {{if .AccountEmail.IsLogin}}
+            <dialog id="email-change-dialog" class="confirm-dialog" aria-labelledby="email-change-dialog-title" aria-describedby="email-change-dialog-facts">
+              <h2 id="email-change-dialog-title">{{.Msg.EmailDialogTitle}}</h2>
+              <p class="confirm-dialog-value"><span>{{.Msg.EmailDialogNew}}</span> <strong class="font-mono" data-dialog-value="new_email"></strong></p>
+              <ul id="email-change-dialog-facts" class="email-change-facts">{{template "email-change-facts" .}}</ul>
+              <div class="confirm-dialog-actions">
+                <button class="btn btn-secondary btn-auto" type="button" data-dialog-close autofocus>{{.Msg.EmailDialogBack}}</button>
+                <button class="btn btn-auto" type="button" data-dialog-confirm>{{.Msg.EmailDialogConfirm}}</button>
+              </div>
+            </dialog>
+            {{end}}
             {{else if .AccountEmail.Editable}}
             <p class="portal-inline-note portal-note-flush">{{.Msg.EmailChangeUnavailableNote}}</p>
             {{end}}
@@ -457,6 +496,9 @@
                 <h2 id="account-password">{{.Msg.PasswordHeading}}</h2>
               </div>
             </div>
+            {{if .PendingEmailChange}}
+            <p class="portal-inline-note">{{.Msg.PasswordCancelsEmailChange}}</p>
+            {{end}}
             <form method="post" action="/realms/{{.RealmSlug}}/account/password" aria-labelledby="account-password">
               <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
               <div class="field">
@@ -795,4 +837,11 @@
     </div>
   </div>
 </div>
+{{end}}
+
+{{define "email-change-facts"}}
+<li>{{if .AccountEmail.NeedsCurrent}}{{.Msg.EmailDialogBoth}}{{else}}{{.Msg.EmailDialogOnlyNew}}{{end}}</li>
+<li>{{.Msg.EmailDialogKeep}}</li>
+<li>{{.Msg.EmailDialogExpiry}}</li>
+<li>{{.Msg.EmailDialogDone}}</li>
 {{end}}

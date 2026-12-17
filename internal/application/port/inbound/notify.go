@@ -19,7 +19,16 @@ type VerificationNotifier interface {
 // EmailChangeNotifier enqueues outbound notifications for pending e-mail changes.
 type EmailChangeNotifier interface {
 	EnqueueEmailChangeConfirm(ctx context.Context, realmID uuid.UUID, newEmail, confirmLink, realmName, locale string) error
-	EnqueueEmailChangeNotice(ctx context.Context, realmID uuid.UUID, oldEmail, newEmail, cancelLink, realmName, locale string) error
+	// EnqueueEmailChangeNotice warns the current address. approveLink is empty when its confirmation is
+	// not required.
+	EnqueueEmailChangeNotice(ctx context.Context, realmID uuid.UUID, oldEmail, newEmail, approveLink, cancelLink, realmName, locale string) error
+	// EnqueueEmailChangeCompleted tells the previous address that the change took effect.
+	EnqueueEmailChangeCompleted(ctx context.Context, realmID uuid.UUID, oldEmail, newEmail, realmName, locale string) error
+}
+
+// MFANotifier enqueues the security notice sent when a second factor is activated or replaced.
+type MFANotifier interface {
+	EnqueueMFAActivated(ctx context.Context, realmID uuid.UUID, recipientEmail, realmName, locale string) error
 }
 
 // NotifyLogger is the minimal logger interface needed by the background outbox worker.
@@ -32,6 +41,7 @@ type NotifyUseCase interface {
 	RecoveryNotifier
 	VerificationNotifier
 	EmailChangeNotifier
+	MFANotifier
 	Enqueue(ctx context.Context, realmID *uuid.UUID, channel, recipient, template string, payload map[string]any) (uuid.UUID, error)
 	ProcessBatch(ctx context.Context, limit int) (int, error)
 	Run(ctx context.Context, pollInterval time.Duration, logger NotifyLogger)

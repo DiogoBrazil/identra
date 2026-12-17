@@ -68,7 +68,7 @@ func NewVerificationService(deps VerificationDeps) *VerificationService {
 }
 
 func (s *VerificationService) CanSend(rl realmentity.Realm) bool {
-	return s != nil && s.notifier != nil && authentity.EmailVerificationRequired(rl)
+	return s != nil && s.notifier != nil && authentity.HasAccountEmail(rl)
 }
 
 func (s *VerificationService) SendVerification(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID, authRequestID string) error {
@@ -197,7 +197,7 @@ func (s *VerificationService) InspectToken(ctx context.Context, rl realmentity.R
 }
 
 func (s *VerificationService) CompleteVerification(ctx context.Context, rl realmentity.Realm, rawToken, newPassword string) error {
-	if !authentity.EmailVerificationRequired(rl) {
+	if !authentity.HasAccountEmail(rl) {
 		return authentity.ErrVerificationUnavailable
 	}
 	needsPassword, err := s.InspectToken(ctx, rl, rawToken)
