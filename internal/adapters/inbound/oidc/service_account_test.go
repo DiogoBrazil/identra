@@ -207,6 +207,9 @@ func TestClientCredentialsIssuesManagementToken(t *testing.T) {
 	if claims["scope"] != "identra:users:read identra:users:write" {
 		t.Fatalf("scope = %v", claims["scope"])
 	}
+	if _, ok := claims["auth_time"]; ok {
+		t.Fatalf("a service account token has no sign-in, so no auth_time: %v", claims)
+	}
 
 	tok, err := h.verifier.Verify(realmCtx(h.realmA, "realm-a"), resp.AccessToken)
 	if err != nil {

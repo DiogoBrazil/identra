@@ -722,12 +722,14 @@ func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID 
 	}
 
 	var scopes, audiences []string
-	var expiresAt, createdAt time.Time
+	var expiresAt, createdAt, authTime time.Time
 	var ownerClientID, dpopJKT string
 
+	// The session's auth_time never changes, and every token issued from the session (including
+	// through refresh) carries it, so it is the token's auth_time.
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, c.client_id, COALESCE(t.dpop_jkt, '')`+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID, &dpopJKT)
+			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, c.client_id, COALESCE(t.dpop_jkt, ''), us.auth_time`+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID, &dpopJKT, &authTime)
 	})
 	if err != nil {
 		return errors.New("token inactive")
@@ -749,6 +751,7 @@ func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID 
 	resp.Audience = audiences
 	resp.Expiration = zoidc.Time(expiresAt.Unix())
 	resp.IssuedAt = zoidc.Time(createdAt.Unix())
+	resp.AuthTime = zoidc.Time(authTime.Unix())
 	resp.JWTID = tokenID
 	resp.Claims = map[string]any{"cnf": map[string]string{"jkt": dpopJKT}}
 	return nil

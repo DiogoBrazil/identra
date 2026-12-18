@@ -219,6 +219,10 @@ func TestPostgreSQL19TokenShapeAsSeenByResourceServer(t *testing.T) {
 	if cnf, _ := atClaims["cnf"].(map[string]any); cnf == nil || cnf["jkt"] != dpopJKT {
 		t.Errorf("access token cnf = %v, want jkt=%s", atClaims["cnf"], dpopJKT)
 	}
+	// RFC 9068 §2.2.1: the sign-in time of the session, the same instant the ID token reports.
+	if atAuth, ok := atClaims["auth_time"].(float64); !ok || atAuth != idClaims["auth_time"] {
+		t.Errorf("access token auth_time = %v, want the id token's %v", atClaims["auth_time"], idClaims["auth_time"])
+	}
 	if idClaims["cnf"] != nil {
 		t.Errorf("id token must NOT carry cnf claim: %v", idClaims["cnf"])
 	}
