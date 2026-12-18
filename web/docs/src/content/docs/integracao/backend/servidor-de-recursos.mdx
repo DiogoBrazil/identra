@@ -50,6 +50,7 @@ Checklist do que a API deve conferir:
 | `exp` / `nbf` | Dentro da validade (tolerância de poucos segundos) |
 | `client_id` | Opcional: só as aplicações que você espera |
 | `cnf.jkt` | Presente; igual ao thumbprint da chave da prova |
+| `auth_time` | Opcional: exija um login recente em operações sensíveis |
 | Prova `htm` / `htu` | Método e URL **pública** desta requisição, sem query |
 | Prova `iat` | Recente (o Identra usa 60 s de validade e 5 s de tolerância) |
 | Prova `ath` | SHA-256 do token, em base64url |
@@ -69,6 +70,11 @@ Use o `sub` (UUID estável do usuário no domínio) como chave nos seus dados. O
 `scope`, `client_id`, `aud` e `cnf`; dados de perfil só aparecem nele se a aplicação ativar
 **Incluir declarações padrão no token de acesso** ou criar declarações personalizadas.
 
+O token de um usuário também traz `auth_time` (RFC 9068), o instante do login da sessão. Uma
+renovação mantém o valor original. Para exigir login recente, compare-o com o relógio e, se for
+antigo, responda `401` com `error="insufficient_user_authentication"`; o frontend então pede
+`max_age` ou `prompt=login`. O token de uma conta de serviço não tem `auth_time`.
+
 Token de acesso real recebido pela API de exemplo (valores locais):
 
 ```json
@@ -79,6 +85,7 @@ Token de acesso real recebido pela API de exemplo (valores locais):
   "client_id": "acme-web",
   "scope": "openid profile email offline_access orders:read",
   "cnf": { "jkt": "7pfNMEXfzYybu9DhwOx3OHPAgiE9dqq2fu73D4YZLvg" },
+  "auth_time": 1797289650,
   "iat": 1797289690,
   "nbf": 1797289690,
   "exp": 1797289990,

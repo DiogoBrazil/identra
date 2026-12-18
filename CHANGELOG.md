@@ -51,6 +51,11 @@ All notable changes to this project will be documented in this file.
   - Logos are kept in `realm_logos` under row-level security.
 
 ### Added
+- Account operations on the realm management API (ADR-0017):
+  - `GET /api/v1/users?email=` finds the user with that account e-mail (zero or one item);
+  - `POST /api/v1/users/{id}/send-invite` e-mails the verification link, or a password reset link once the e-mail is verified;
+  - `POST /api/v1/users/{id}/sessions/revoke` ends every session of the user, with its refresh tokens.
+- User access tokens and introspection responses carry `auth_time` (RFC 9068 §2.2.1), kept across refresh, so resource servers can require a recent sign-in.
 - Identity attributes (ADR-0016, migration `00024`):
   - One attribute at most of each type `email`, `phone`, `cpf` and `cnpj`, always unique within the realm, and exactly one login identifier. Published schemas outside these rules keep working until the next publication.
   - New `cnpj` type, numeric and alphanumeric. Integer, date and date-time attributes can be unique.
@@ -182,6 +187,7 @@ All notable changes to this project will be documented in this file.
 - Security: the in-memory rate limiter is bounded by `RATE_LIMIT_MEMORY_MAX_BUCKETS` across 64 shards with penalty-aware admission control that evicts idle/expired buckets without dropping actively penalized ones under a key flood.
 - Security: zoned IPv6 addresses bypassed the SSRF prefix blocklist.
 - The notification worker could not claim or complete realm-scoped jobs under row-level security, so realm e-mails (password reset) stayed pending (migration `00010`).
+- Admin console: the "Nome completo" column joins `first_name` and `last_name` when the realm keeps them as separate attributes, as it already did for `given_name` and `family_name`. It showed only the first name.
 
 ## [1.0.0] - 2026-12-06
 

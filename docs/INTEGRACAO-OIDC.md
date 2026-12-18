@@ -101,7 +101,8 @@ DPoP: <proof nova: htm, htu (sem query), iat, jti, ath = base64url(SHA-256(acces
 O resource server deve:
 
 1. validar o token: assinatura ES256 pelo JWKS (ou introspecção), `typ at+jwt`, `iss`, `aud`
-   contendo o identificador da API, `exp` e `nbf`, `client_id` permitido;
+   contendo o identificador da API, `exp` e `nbf`, `client_id` permitido; `auth_time`, quando a
+   operação exige login recente (ausente em tokens de conta de serviço; a renovação mantém o valor);
 2. exigir `cnf.jkt` e verificar a proof: assinatura, chave igual a `cnf.jkt`, `htm`, `htu`
    calculado a partir da **origem pública configurada da API** (nunca de `Host` ou
    `X-Forwarded-*`), `iat`, `ath` e `jti` não usado, num armazenamento compartilhado pelas

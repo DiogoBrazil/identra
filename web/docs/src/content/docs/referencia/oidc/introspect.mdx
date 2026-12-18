@@ -39,13 +39,15 @@ Resposta real, consultada pela aplicação `acme-api`, que está no `aud` do tok
   "token_type": "DPoP",
   "cnf": { "jkt": "…" },
   "sub": "…",
+  "auth_time": 1797290100,
   "exp": 1797290421,
   "iat": 1797290121,
   "jti": "01a276d6-d811-73c7-82bc-267a49d6d256"
 }
 ```
 
-`cnf.jkt` permite à API validar a prova DPoP de quem apresentou o token. Exemplo de cliente:
+`cnf.jkt` permite à API validar a prova DPoP de quem apresentou o token. `auth_time` é o instante
+do login da sessão que originou o token, mantido na renovação; serve para exigir um login recente. Exemplo de cliente:
 [`go-service-account`](https://github.com/DiogoBrazil/identra/tree/main/examples/go-service-account),
 comando `introspect`.
 

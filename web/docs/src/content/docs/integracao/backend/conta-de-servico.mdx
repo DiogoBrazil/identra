@@ -122,6 +122,24 @@ Em uma nova tentativa depois de falha de rede, **reuse a mesma `Idempotency-Key`
 DPoP, `nonce` e assinatura novos.
 </Aside>
 
+## Operações de conta
+
+Para quem mantém o cadastro dos próprios usuários e usa o Identra só para identidade:
+
+| Operação | Permissão | Resposta |
+|---|---|---|
+| `GET /users?email=<e-mail>` | `identra:users:read` | `200` com `items` vazio ou com o usuário cujo e-mail é esse, sem diferenciar maiúsculas |
+| `POST /users/{user_id}/send-invite` | `identra:users:write` | `202` com `delivery`: `email_verification` (e-mail não verificado; o link vale 24 h e define a primeira senha) ou `password_reset` (já verificado; o link vale 15 min) |
+| `POST /users/{user_id}/sessions/revoke` | `identra:users:write` | `204`; encerra as sessões e os refresh tokens do usuário |
+
+- A busca exige que o atributo de e-mail de recuperação do domínio seja identificador de login;
+  sem isso, responde `412` `email_lookup_unavailable`. O e-mail vai na query string: não registre
+  queries nos logs do proxy.
+- `send-invite` e `sessions/revoke` não têm corpo. `send-invite` recusa conta desabilitada (`409`
+  `user_disabled`), domínio sem envio de e-mail ou sem redefinição de senha (`412`) e usuário sem
+  e-mail (`422`), e aplica o mesmo limite por usuário dos reenvios feitos pela tela de login.
+- Depois de `sessions/revoke`, um JWT de acesso já emitido vale até expirar.
+
 ## O que uma conta de serviço não pode fazer
 
 Gerenciar credenciais de aplicações, criar ou alterar contas de serviço, alterar a si mesma e
