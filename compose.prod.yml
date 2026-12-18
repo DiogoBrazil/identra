@@ -77,6 +77,14 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       ADMIN_PASSWORD_FILE: ${ADMIN_PASSWORD_FILE:-}
+      # Outbound e-mail (docs/OPERATIONS.md §6); disabled while SMTP_HOST is empty. Mount the
+      # password as a secret and point SMTP_PASSWORD_FILE at it (see compose.vps.yml).
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD_FILE: ${SMTP_PASSWORD_FILE:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     secrets:
       - identra_app_dsn
       - identra_master_key
