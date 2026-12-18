@@ -61,6 +61,12 @@ type RecoveryUseCase interface {
 	CompletePasswordReset(ctx context.Context, rl realmentity.Realm, rawToken, newPassword string) error
 }
 
+// PasswordResetIssuer sends a password reset link on behalf of a caller that already knows the
+// account, such as a service account of the realm.
+type PasswordResetIssuer interface {
+	SendPasswordReset(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID) error
+}
+
 // VerificationUseCase manages e-mail verification link issuance, inspection, and completion.
 type VerificationUseCase interface {
 	CanSend(rl realmentity.Realm) bool

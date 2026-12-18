@@ -15,6 +15,7 @@ import (
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/ratelimit"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	"github.com/DiogoBrazil/identra/internal/testsupport/fakes"
 )
@@ -468,5 +469,66 @@ func TestPasswordResetNotDeliveredToUnverifiedAddress(t *testing.T) {
 	recSvc.waitIdle()
 	if len(notifier.sent) != 0 {
 		t.Fatalf("no reset may be delivered to an unverified recovery address, sent=%v", notifier.sent)
+	}
+}
+
+// TestSendPasswordResetForServiceAccount covers the reset a service account requests for a known
+// account: it answers once the e-mail is queued, says why nothing was sent, keeps V-2 and audits
+// the client as the actor.
+func TestSendPasswordResetForServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	authSvc, idSvc, _, _, rl := setupAuthTestService(t, false)
+	rita, err := idSvc.CreateUser(ctx, rl.ID, "admin", nil, map[string]any{"name": "Rita", "email": "rita@example.com"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifier := &captureNotifier{}
+	auditRepo := &fakes.AuditRepository{}
+	tokens := newMemActionTokenRepo()
+	recSvc := NewRecoveryService(RecoveryDeps{
+		Tokens: tokens, Identity: authSvc.identity, Hasher: authSvc.hasher,
+		Notifier: notifier, Audit: auditusecase.NewService(auditRepo), PublicBase: "https://id.example.test",
+	})
+	clientRef := uuid.NewV7()
+
+	if err := recSvc.SendPasswordReset(ctx, rl, rita, auditentity.ActorClient, &clientRef); !errors.Is(err, authentity.ErrRecoveryUnavailable) {
+		t.Fatalf("realm without password reset: err = %v", err)
+	}
+	rl.Settings.PasswordResetEnabled = true
+	rl.Settings.RecoveryEmailAttribute = "email"
+	if err := recSvc.SendPasswordReset(ctx, rl, rita, auditentity.ActorClient, &clientRef); !errors.Is(err, authentity.ErrEmailNotVerified) {
+		t.Fatalf("unverified address: err = %v", err)
+	}
+	noAddress := rita
+	noAddress.Attributes = map[string]any{"name": "Rita"}
+	if err := recSvc.SendPasswordReset(ctx, rl, noAddress, auditentity.ActorClient, &clientRef); !errors.Is(err, authentity.ErrNoEmailAddress) {
+		t.Fatalf("no address: err = %v", err)
+	}
+	if len(notifier.sent) != 0 {
+		t.Fatalf("nothing may be sent before the address is verified, sent=%v", notifier.sent)
+	}
+
+	rita, err = idSvc.SetEmailVerified(ctx, rl.ID, "admin", nil, rita.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recSvc.SendPasswordReset(ctx, rl, rita, auditentity.ActorClient, &clientRef); err != nil {
+		t.Fatal(err)
+	}
+	if len(notifier.sent) != 1 || notifier.sent[0] != "rita@example.com" {
+		t.Fatalf("sent = %v", notifier.sent)
+	}
+	link, err := url.Parse(notifier.links[0])
+	if err != nil || !recSvc.ResetTokenValid(ctx, rl, link.Query().Get("token")) {
+		t.Fatalf("the e-mailed link must carry a valid reset token: %s", notifier.links[0])
+	}
+	var issued *auditentity.Event
+	for i := range auditRepo.Events {
+		if auditRepo.Events[i].EventType == "auth.recovery.password_reset.issued" {
+			issued = &auditRepo.Events[i]
+		}
+	}
+	if issued == nil || issued.ActorType != auditentity.ActorClient || issued.ActorID == nil || *issued.ActorID != clientRef || issued.ResourceID != rita.ID.String() {
+		t.Fatalf("issued event = %+v", issued)
 	}
 }

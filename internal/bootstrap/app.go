@@ -303,6 +303,8 @@ func RunServe() error {
 		Identity:       identityUC,
 		Realms:         realmUC,
 		Verification:   verificationUC,
+		Recovery:       recoveryUC,
+		Sessions:       authUC,
 		Audit:          auditUC,
 		Limiter:        rateLimiter,
 		TrustedProxies: cfg.TrustedProxies,

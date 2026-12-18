@@ -70,10 +70,23 @@ func (f *fakeClients) Update(_ context.Context, _ uuid.UUID, actorType string, _
 type fakeIdentity struct {
 	schemaErr error
 	inbound.IdentityUseCase
-	user    identityentity.User
-	schema  identityentity.SchemaVersion
-	deleted bool
-	actor   string
+	user      identityentity.User
+	schema    identityentity.SchemaVersion
+	deleted   bool
+	actor     string
+	byLogin   map[string]identityentity.User // keyed by lower-case identifier
+	lookupErr error
+}
+
+func (f *fakeIdentity) LookupByLoginIdentifier(_ context.Context, _ uuid.UUID, raw string) (identityentity.User, error) {
+	if f.lookupErr != nil {
+		return identityentity.User{}, f.lookupErr
+	}
+	u, ok := f.byLogin[strings.ToLower(raw)]
+	if !ok {
+		return identityentity.User{}, identityentity.ErrUserNotFound
+	}
+	return u, nil
 }
 
 func (f *fakeIdentity) GetUser(_ context.Context, _ uuid.UUID, id uuid.UUID) (identityentity.User, error) {
@@ -99,11 +112,12 @@ func (f *fakeIdentity) DeleteUser(_ context.Context, _ uuid.UUID, actorType stri
 type fakeRealms struct {
 	lookupErr error
 	inbound.RealmUseCase
-	updated *outbound.RealmUpdateParams
+	updated  *outbound.RealmUpdateParams
+	settings realmentity.Settings
 }
 
 func (f *fakeRealms) GetByID(_ context.Context, id uuid.UUID) (realmentity.Realm, error) {
-	return realmentity.Realm{ID: id, Slug: "acme", Version: 3}, f.lookupErr
+	return realmentity.Realm{ID: id, Slug: "acme", Version: 3, Settings: f.settings}, f.lookupErr
 }
 
 func (f *fakeRealms) Update(_ context.Context, _ string, _ *uuid.UUID, params outbound.RealmUpdateParams) (realmentity.Realm, error) {

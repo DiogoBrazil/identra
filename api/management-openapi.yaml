@@ -69,11 +69,21 @@ paths:
   /users:
     get:
       tags: [Users]
-      summary: List the realm's users
-      description: Requires identra:users:read.
+      summary: List the realm's users or find one by e-mail
+      description: >
+        Requires identra:users:read. With email, the only parameter allowed then, it returns the
+        user whose account e-mail (the realm's recovery_email_attribute) is that address, compared
+        without case, so zero or one item. The attribute must be a login identifier of the
+        published schema; otherwise the answer is 412 email_lookup_unavailable. The address travels
+        in the query string: keep query strings out of proxy and access logs.
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - name: email
+          in: query
+          required: false
+          description: Account e-mail to look up (at most 320 characters). Excludes limit and offset.
+          schema: { type: string, format: email, maxLength: 320 }
       responses:
         "200":
           description: Users with sensitive attributes masked. Schema lookup failures abort the response.
@@ -88,6 +98,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "412": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
     post:
@@ -202,6 +213,68 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "412": { $ref: "#/components/responses/Problem" }
         "428": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
+  /users/{user_id}/send-invite:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    post:
+      tags: [Users]
+      summary: E-mail the user a link to finish setting up the account
+      description: >
+        Requires identra:users:write. Takes no body. While the user's e-mail is unverified, sends
+        the verification link (valid for 24 hours), which also sets the first password when the
+        user has none. Once it is verified, sends a password reset link (valid for 15 minutes),
+        which needs password reset enabled in the realm. Each user shares the per-user limits of
+        the self-service resend and reset flows. The link is audited with the client as actor.
+      responses:
+        "202":
+          description: The e-mail is queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery]
+                properties:
+                  delivery: { type: string, enum: [email_verification, password_reset] }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409":
+          description: user_disabled.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "412":
+          description: >
+            verification_unavailable or password_reset_unavailable: the realm has no e-mail
+            attribute, password reset is disabled, or the instance has no SMTP.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: no_email_address.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
+  /users/{user_id}/sessions/revoke:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    post:
+      tags: [Users]
+      summary: End every session of a user
+      description: >
+        Requires identra:users:write. Takes no body. Revokes the user's SSO sessions with the
+        refresh tokens and opaque access tokens issued from them, cancels a pending e-mail change
+        and sends back-channel logout to the clients. A JWT access token already issued stays
+        valid until it expires. Audited with the client as actor.
+      responses:
+        "204": { description: Revoked. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
 

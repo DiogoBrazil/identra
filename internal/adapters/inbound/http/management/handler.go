@@ -24,6 +24,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
+	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
 // Token is the verified content of a service account access token.
@@ -39,6 +40,11 @@ type TokenVerifier interface {
 	Verify(ctx context.Context, raw string) (Token, error)
 }
 
+// SessionRevoker ends every session of a user and the grants issued from them.
+type SessionRevoker interface {
+	RevokeAllSessions(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, actorType string, actorID *uuid.UUID) error
+}
+
 // Deps groups the use cases and settings of the management API.
 type Deps struct {
 	Signatures   *httpsec.MessageSignatureVerifier
@@ -50,6 +56,8 @@ type Deps struct {
 	Identity     inbound.IdentityUseCase
 	Realms       inbound.RealmUseCase
 	Verification inbound.VerificationUseCase
+	Recovery     inbound.PasswordResetIssuer
+	Sessions     SessionRevoker
 	Audit        inbound.AuditUseCase
 	// Limiter, when set, enforces read/write Token Bucket policies per IP prefix (pre-auth)
 	// and per authenticated service-account client_id (post-auth).
