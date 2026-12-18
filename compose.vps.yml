@@ -1,0 +1,36 @@
+# Single-VPS deployment behind the shared Caddy of portal-nfse-api (deploy/caddy), on top of
+# compose.prod.yml. The .env created by scripts/prod-secrets.sh sets COMPOSE_FILE, so plain
+# `docker compose` commands use both files.
+name: identra-prod
+
+services:
+  migrate:
+    build: .
+    image: ${IDENTRA_IMAGE:-identra:prod}
+
+  identra:
+    build: .
+    image: ${IDENTRA_IMAGE:-identra:prod}
+    # Reached only through Caddy, on the shared network.
+    ports: !reset []
+    environment:
+      ADMIN_PASSWORD_FILE: /run/secrets/identra_admin_password
+      SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+    secrets:
+      - identra_admin_password
+      - smtp_password
+    networks:
+      internal:
+      edge:
+        ipv4_address: 172.30.250.30
+
+networks:
+  edge:
+    name: nfse-edge
+    external: true
+
+secrets:
+  identra_admin_password:
+    file: ./secrets/identra_admin_password.txt
+  smtp_password:
+    file: ./secrets/smtp_password.txt

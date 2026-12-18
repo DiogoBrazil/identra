@@ -329,6 +329,10 @@ Only Caddy publishes a port. The relevant Caddyfile settings:
 
 The topology does not prove anything about your corporate CA, managed load balancers, network isolation, clock synchronization or PostgreSQL high availability.
 
+### Single VPS behind a shared Caddy (`compose.vps.yml`)
+
+[compose.vps.yml](../compose.vps.yml) extends `compose.prod.yml` for one server whose Caddy is shared with portal-nfse-api: it builds the image locally, publishes no port, joins the `nfse-edge` network and reads the SMTP and first administrator passwords from secrets. `scripts/prod-secrets.sh` creates `.env` and `./secrets`, keeping existing files. The step-by-step guide is `docs/deploy.md` in portal-nfse-api. The proxy-to-Identra hop is plain HTTP on that Docker network, so Identra logs the missing-TLS warning.
+
 ### Other proxies: nginx
 
 These points come from the nginx documentation; this configuration was not tested here.
