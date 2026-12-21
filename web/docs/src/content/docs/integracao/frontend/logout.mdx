@@ -6,15 +6,16 @@ import { Aside } from '@astrojs/starlight/components';
 import Snippet from '../../../../components/Snippet.astro';
 import Diagram from '../../../../components/Diagram.astro';
 
-Sair tem três partes, nesta ordem:
+Sair envolve estas etapas ordenadas:
 
-1. **Revogar o token de atualização** no `/revoke`. Uma aplicação pública envia só `token`,
-   `token_type_hint` e `client_id`; não precisa de prova DPoP.
-2. **Apagar o estado local**: tokens, nonce guardado e a chave DPoP.
+1. **Entrar em `logging_out` e apagar o estado local**: bloqueia novos logins/renovações (`sessionEpoch`),
+   limpa tokens, nonce e a chave DPoP desta aba.
+2. **Revogar o token de atualização** no `/revoke` (*best effort*). Uma aplicação pública envia só
+   `token`, `token_type_hint` e `client_id`; não precisa de prova DPoP.
 3. **Encerrar a sessão SSO** redirecionando o navegador ao `end_session_endpoint` (`/logout`) com
-   `id_token_hint`, `client_id` e `post_logout_redirect_uri`.
+   `id_token_hint`, `client_id` e `post_logout_redirect_uri` (apontando para uma rota pública).
 
-<Diagram name="logout" alt="O usuário clica em sair; o frontend revoga o refresh token, apaga a sessão local e a chave DPoP, e redireciona ao /logout do Identra com id_token_hint; o Identra encerra a sessão SSO, notifica backends com back-channel logout e redireciona ao post_logout_redirect_uri." />
+<Diagram name="logout" alt="O usuário clica em sair; o frontend entra em logging_out (bloqueando route guards e renovações) e apaga a sessão local e a chave DPoP; revoga o refresh token; redireciona ao /logout do Identra com id_token_hint; o Identra encerra a sessão SSO, notifica backends com back-channel logout e redireciona ao post_logout_redirect_uri em rota pública." />
 
 <Snippet file="spa-typescript/src/oidc/client.ts" region="logout" />
 
@@ -34,8 +35,37 @@ porque a sessão SSO acabou.
 
 <Aside type="note">
 Sem `id_token_hint`, o Identra mostra a página de confirmação (`/realms/{slug}/logout/confirm`) e
-o usuário decide se encerra a sessão.
+o usuário decide se encerra a sessão. Sem `post_logout_redirect_uri`, o Identra redireciona para
+`/realms/{slug}/login`. O exemplo isola a chave DPoP por aba (`identra.dpop_key_id`), evitando
+quebrar outras abas ao sair; se quiser encerrar todas as abas juntas, publique o evento via
+`BroadcastChannel`.
 </Aside>
+
+## Evitando condição de corrida entre logout e route guards
+
+Em SPAs com proteção de rotas (`<RequireAuth>`, `beforeEach`, `CanActivate`), observadores de estado
+e interceptadores HTTP, remover a sessão local antes de o navegador concluir o redirecionamento para
+o `end_session_endpoint` pode fazer o guard interpretar o usuário como "não autenticado" e disparar
+um novo `login()` imediatamente — interrompendo o `/logout` e reautenticando pela sessão SSO ainda
+ativa (loop de login/logout).
+
+**Estratégia segura (sem temporizadores arbitrários):**
+
+1. **Estado intermediário explícito (`logging_out`):** ao iniciar o logout (de forma idempotente),
+   transite o estado de autenticação para `logging_out` antes de limpar a sessão local.
+2. **Bloqueio de novos logins e renovações:** `login()` e `refresh()` não executam enquanto o estado
+   for `logging_out`; timers proativos de renovação são cancelados imediatamente.
+3. **Proteção contra renovações tardias (`sessionEpoch`):** incremente um contador monotônico
+   `sessionEpoch` ao iniciar o logout; qualquer `refresh()` iniciado antes do logout verifica
+   `isLoggingOut() || sessionEpoch !== startEpoch` antes de gravar a sessão, descartando respostas
+   tardias para não recriar uma sessão encerrada.
+4. **Route guards e interceptadores HTTP:** durante `logging_out`, route guards renderizam estado de
+   carregamento ("Encerrando sessão...") sem redirecionar para login; interceptadores abortam
+   chamadas em voo (`AbortController`) e ignoram respostas `401`.
+5. **Rota de retorno pública e recuperação em falha:** mantenha `post_logout_redirect_uri` em uma
+   rota pública (ex.: `/` ou `/signed-out`). Se falhar antes da navegação (ex.: offline ao consultar
+   o discovery), mantenha a sessão local limpa e saia de `logging_out` para `unauthenticated`,
+   evitando travar a interface.
 
 ## Logout em outras aplicações (back-channel)
 

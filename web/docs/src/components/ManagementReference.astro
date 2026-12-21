@@ -1,71 +1,30 @@
 ---
-// Management API reference rendered from api/management-openapi.yaml at build time. The YAML is
-// the single source of truth; descriptions stay in English, as written in the spec.
-import { parse } from 'yaml';
-import spec from '../../../../api/management-openapi.yaml?raw';
+// Management API reference rendered from api/management-openapi.yaml at build time via
+// src/lib/management-spec.ts. The YAML is the single source of truth; descriptions stay in
+// English, as written in the spec.
+import {
+	deref,
+	managementOps,
+	managementScopes,
+	managementTagLabels,
+	managementTags,
+	schemaText,
+} from '../lib/management-spec';
 
 type Any = Record<string, any>;
-const doc: Any = parse(spec);
-const deref = (node: Any | undefined): Any | undefined => {
-	if (!node || typeof node.$ref !== 'string') return node;
-	const target = node.$ref.replace(/^#\//, '').split('/').reduce((o: Any, k: string) => o?.[k], doc);
-	return deref(target);
-};
-
-const METHODS = ['get', 'post', 'patch', 'put', 'delete'];
-interface Op {
-	method: string;
-	path: string;
-	id: string;
-	op: Any;
-	params: Any[];
-}
-const ops: Op[] = [];
-for (const [path, item] of Object.entries<Any>(doc.paths)) {
-	for (const method of METHODS) {
-		const op = item[method];
-		if (!op) continue;
-		const params = [...(item.parameters ?? []), ...(op.parameters ?? [])].map((p: Any) => deref(p)!);
-		ops.push({ method, path, op, params, id: `${method}-${path.replace(/[{}]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}` });
-	}
-}
-const tags: string[] = doc.tags.map((t: Any) => t.name);
-const tagLabel: Record<string, string> = { Users: 'Usuários', Clients: 'Aplicações', Realm: 'Domínio de identidade' };
-const scopes: Record<string, string> = doc.components.securitySchemes.serviceAccount.flows.clientCredentials.scopes;
-
-function schemaText(s: Any | undefined, depth = 0): string {
-	s = deref(s);
-	if (!s) return '';
-	if (s.allOf) return s.allOf.map((x: Any) => schemaText(x, depth)).join('\n');
-	if (s.type === 'array') return `array of ${schemaText(s.items, depth).trim() || 'items'}`;
-	if (s.properties) {
-		const pad = '  '.repeat(depth);
-		const req: string[] = s.required ?? [];
-		return Object.entries<Any>(s.properties)
-			.map(([k, v]) => {
-				const d = deref(v)!;
-				const type = d.properties ? 'object' : d.type === 'array' ? 'array' : Array.isArray(d.type) ? d.type.join(' | ') : d.type ?? 'object';
-				const extra = [d.format, d.maxLength && `max ${d.maxLength}`, d.default !== undefined && `default ${JSON.stringify(d.default)}`].filter(Boolean).join(', ');
-				const line = `${pad}${k}${req.includes(k) ? ' (required)' : ''}: ${type}${extra ? ` (${extra})` : ''}${d.description ? ` — ${d.description}` : ''}`;
-				return d.properties && depth < 2 ? `${line}\n${schemaText(d, depth + 1)}` : line;
-			})
-			.join('\n');
-	}
-	return s.type ?? '';
-}
 ---
 
 <h2 id="permissoes">Permissões (escopos)</h2>
 <table tabindex="0">
 	<thead><tr><th>Escopo</th><th>Permite</th></tr></thead>
-	<tbody>{Object.entries(scopes).map(([k, v]) => <tr><td><code>{k}</code></td><td>{v}</td></tr>)}</tbody>
+	<tbody>{Object.entries(managementScopes).map(([k, v]) => <tr><td><code>{k}</code></td><td>{v}</td></tr>)}</tbody>
 </table>
 
 <h2 id="operacoes">Operações</h2>
 <table tabindex="0">
 	<thead><tr><th>Método</th><th>Caminho</th><th>Resumo</th></tr></thead>
 	<tbody>
-		{ops.map((o) => (
+		{managementOps.map((o) => (
 			<tr>
 				<td><code>{o.method.toUpperCase()}</code></td>
 				<td><a href={`#${o.id}`}><code>{o.path}</code></a></td>
@@ -76,10 +35,10 @@ function schemaText(s: Any | undefined, depth = 0): string {
 </table>
 
 {
-	tags.map((tag) => (
+	managementTags.map((tag) => (
 		<>
-			<h2 id={`tag-${tag.toLowerCase()}`}>{tagLabel[tag] ?? tag}</h2>
-			{ops
+			<h2 id={`tag-${tag.toLowerCase()}`}>{managementTagLabels[tag] ?? tag}</h2>
+			{managementOps
 				.filter((o) => o.op.tags?.includes(tag))
 				.map((o) => {
 					const body = o.op.requestBody?.content?.['application/json']?.schema;

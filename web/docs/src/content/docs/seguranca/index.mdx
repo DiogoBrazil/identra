@@ -47,9 +47,10 @@ serve sem a chave privada.
 
 Regras aplicadas pelo Identra:
 
-- Prova com `typ: dpop+jwt`, `alg: ES256` e a chave pública em `jwk` (apenas `kty`, `crv`, `x`,
-  `y`, e opcionalmente `kid`, `use: "sig"`, `alg`, `key_ops`; cabeçalhos `jku`, `x5u`, `x5c`, `crit`
-  e `kid` são recusados).
+- Prova com `typ: dpop+jwt`, `alg: ES256` e a chave pública em `jwk` (o servidor aceita `kty`,
+  `crv`, `x`, `y` e opcionalmente `kid`, `use: "sig"`, `alg`, `key_ops: ["verify"]`; na prática,
+  envie apenas `kty`, `crv`, `x`, `y` para evitar campos extras como `ext` do WebCrypto; cabeçalhos
+  JWS externos `jku`, `x5u`, `x5c`, `crit`, `b64` e `kid` são recusados).
 - Corpo apenas com `jti`, `htm`, `htu`, `iat`, `nonce`, `ath`.
 - Validade de 60 s com 5 s de tolerância; `jti` de até 256 caracteres e uso único.
 - `/token` sempre exige um nonce emitido pelo servidor (`use_dpop_nonce`).
@@ -109,9 +110,10 @@ repetida (o `nonce` da assinatura é de uso único).
 
 ## Proteções do servidor
 
-- CORS: discovery e JWKS são abertos; os demais endpoints só respondem a origens cadastradas em
+- CORS: discovery e JWKS são abertos; os demais endpoints OIDC só respondem a origens cadastradas em
   **Origens permitidas (CORS)** de alguma aplicação do domínio, sem credenciais. Os cabeçalhos
-  `DPoP-Nonce` e `WWW-Authenticate` são expostos ao navegador.
+  `DPoP-Nonce` e `WWW-Authenticate` são expostos ao navegador. A API de gerenciamento (`/api/v1`)
+  não emite cabeçalhos CORS.
 - Isolamento e cache: todas as respostas trazem `Cross-Origin-Opener-Policy: same-origin` (faça o
   login por redirecionamento completo, não em popup dependente de `window.opener`) e
   `Cross-Origin-Resource-Policy: same-origin` (chamadas CORS de SPAs continuam funcionando

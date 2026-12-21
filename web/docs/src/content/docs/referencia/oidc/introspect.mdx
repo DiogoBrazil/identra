@@ -47,7 +47,8 @@ Resposta real, consultada pela aplicação `acme-api`, que está no `aud` do tok
 ```
 
 `cnf.jkt` permite à API validar a prova DPoP de quem apresentou o token. `auth_time` é o instante
-do login da sessão que originou o token, mantido na renovação; serve para exigir um login recente. Exemplo de cliente:
+do login da sessão que originou o token, mantido na renovação; serve para exigir um login recente.
+A resposta ativa não inclui `iss`, `nbf`, `acr` nem `amr`. Exemplo de cliente:
 [`go-service-account`](https://github.com/DiogoBrazil/identra/tree/main/examples/go-service-account),
 comando `introspect`.
 

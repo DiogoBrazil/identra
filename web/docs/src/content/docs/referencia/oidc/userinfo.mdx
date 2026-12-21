@@ -9,7 +9,12 @@ Authorization: DPoP <token de acesso>
 DPoP: <prova com htm=GET, htu={emissor}/userinfo e ath>
 ```
 
-Não exige nonce. A chave da prova precisa ser a do `cnf.jkt` do token.
+Aceita `GET` e `POST`, mas sempre com `Authorization: DPoP` (parâmetro `?access_token=` na query
+string é recusado com `401 invalid_request`). Não exige nonce. A chave da prova precisa ser a do
+`cnf.jkt` do token. Aceita apenas tokens de acesso de **usuário** (tokens de conta de serviço são
+recusados).
+
+Ao consumir a resposta, valide que o `sub` retornado coincide com o `sub` do ID token da sessão.
 
 Resposta real (escopos `openid profile email`, declarações padrão mapeadas para `name` e `email`):
 

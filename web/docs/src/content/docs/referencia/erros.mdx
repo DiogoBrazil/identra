@@ -33,6 +33,20 @@ WWW-Authenticate: DPoP error="invalid_token", algs="ES256"
 A API de gerenciamento usa `realm="identra-management"` no desafio e `error="insufficient_scope",
 scope="<permissão>"` no `403`.
 
+### Matriz compartilhada de comportamento (frontend e backend)
+
+Para evitar loops de renovação ou reautenticação, clientes e APIs devem seguir este contrato:
+
+| Resposta / desafio | Comportamento esperado |
+|---|---|
+| `401` com `error="invalid_token"` | Avaliar renovação única (se houver `refresh_token`) ou iniciar novo login |
+| `401` com `error="invalid_dpop_proof"` | **Não renovar token**; diagnosticar e corrigir a geração/validação da prova DPoP |
+| `401` com `error="insufficient_user_authentication"` *(padrão RFC 9470 emitido por APIs consumidoras com base em `auth_time`)* | **Não tentar refresh** (o refresh mantém `auth_time`); redirecionar ao `/authorize` com `max_age` ou `prompt=login` (o Identra não suporta `acr_values`) |
+| `403` com `error="insufficient_scope"` | Não repetir; informar ausência do escopo exigido |
+| `403` por autorização local (roles/policies) | Não renovar nem encerrar sessão; informar acesso negado |
+| `429` com `Retry-After` | Aguardar ao menos o intervalo de `Retry-After` (segundos) antes de tentar novamente |
+| `503` (`temporarily_unavailable`) | Tratar indisponibilidade temporária com backoff limitado, sem descartar a sessão local |
+
 ## API de gerenciamento (RFC 9457)
 
 ```json

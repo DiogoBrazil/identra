@@ -20,9 +20,16 @@ export async function sha256(text: string): Promise<ArrayBuffer> {
 	return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
 }
 
+/** Decodes a JWT header WITHOUT verifying it. */
+export function decodeJwtHeader<T = Record<string, unknown>>(jwt: string): T {
+	const parts = jwt.split('.');
+	if (parts.length !== 3 || !parts[0]) throw new Error('malformed JWT');
+	return JSON.parse(new TextDecoder().decode(base64urlDecode(parts[0]))) as T;
+}
+
 /** Decodes a JWT payload WITHOUT verifying it. Use only after verification, or for display. */
 export function decodeJwtPayload<T = Record<string, unknown>>(jwt: string): T {
-	const part = jwt.split('.')[1];
-	if (!part) throw new Error('malformed JWT');
-	return JSON.parse(new TextDecoder().decode(base64urlDecode(part))) as T;
+	const parts = jwt.split('.');
+	if (parts.length !== 3 || !parts[1]) throw new Error('malformed JWT');
+	return JSON.parse(new TextDecoder().decode(base64urlDecode(parts[1]))) as T;
 }

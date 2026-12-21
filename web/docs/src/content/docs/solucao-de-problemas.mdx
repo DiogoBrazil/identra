@@ -5,8 +5,9 @@ description: "Sintomas comuns na integração com o Identra, suas causas e como 
 
 ## "This client's redirect_uri is http and is not allowed"
 
-- **Causa:** URI de redirecionamento HTTP. O Identra só redireciona para HTTPS, também em
-  `localhost`, embora o console aceite cadastrar `http://`.
+- **Causa:** URI de redirecionamento HTTP em aplicação pública (SPA/móvel). Embora o console
+  aceite cadastrar `http://localhost`, o `/authorize` recusa URIs HTTP para aplicações públicas
+  (apenas aplicações confidenciais aceitam `http://localhost`).
 - **Resolução:** sirva a aplicação em HTTPS (certificado local, por exemplo com
   `@vitejs/plugin-basic-ssl` ou mkcert) e cadastre a URI `https://`.
 
@@ -55,12 +56,40 @@ description: "Sintomas comuns na integração com o Identra, suas causas e como 
 | `kid` desconhecido | Recarregue o JWKS (rotação de chaves) |
 | Esquema `Bearer` | Use `Authorization: DPoP` |
 
-## `htu` não confere atrás de proxy
+## `htu` não confere atrás de proxy (reverso, API Gateway ou dev server)
 
-- **Causa:** a API monta a URL esperada com o endereço interno (`http://10.0.0.5:8080`) e o
-  cliente assinou a URL pública.
-- **Resolução:** configure a origem pública da API e compare o `htu` com ela; não confie em
-  `Host` ou `X-Forwarded-*` sem validação.
+- **Causa:** a API monta a URL esperada (`expectedHTU`) com o endereço interno do container
+  (`http://api:8080/orders`), sem o prefixo de caminho removido pelo proxy/gateway (ex.: `/api`), ou
+  com uma origem diferente da usada pelo frontend atrás de um proxy de desenvolvimento (ex.: Vite em
+  `https://localhost:5173` encaminhando `/api` para `http://localhost:38081`).
+- **Resolução:** garanta correspondência exata entre o `htu` assinado pelo frontend (`scheme://host[:port]/path`,
+  sem query nem fragmento) e o `expectedHTU` validado na API: configure estaticamente
+  `API_PUBLIC_ORIGIN` (e `API_PUBLIC_BASE_PATH` quando o proxy remover prefixo) sem confiar
+  indiscriminadamente em `Host` ou `X-Forwarded-*`. Em proxy de desenvolvimento, alinhe
+  `API_PUBLIC_ORIGIN` com a origem do dev server (padrão RFC 9449) ou configure explicitamente a
+  mesma origem pública de `htu` no frontend (`VITE_API_PUBLIC_ORIGIN`).
+
+## Logout em SPA volta autenticado ou entra em loop de login
+
+- **Causa:** ao limpar a sessão local antes de concluir o redirecionamento ao `end_session_endpoint`,
+  um route guard (`<RequireAuth>`, `beforeEach`, `CanActivate`) ou interceptor HTTP detecta
+  `session = null` / `401` e dispara `login()` em corrida com o logout; ou `post_logout_redirect_uri`
+  aponta para uma rota protegida por guard; ou um `refresh()` em voo responde depois da limpeza e
+  recria a sessão.
+- **Resolução:** adote um estado intermediário explícito `logging_out` (bloqueando `login()`,
+  interceptadores e route guards durante o encerramento), um contador `sessionEpoch` para descartar
+  respostas tardias de `refresh()`, `AbortController` para cancelar chamadas pendentes e uma rota
+  **pública** em `post_logout_redirect_uri`.
+
+## `401` no `/userinfo` ao usar `oidc-client-ts`
+
+- **Causa:** nas versões verificadas do `oidc-client-ts` (até `v3.5.0`), `loadUserInfo: true` faz o
+  `UserInfoService` enviar `Authorization: Bearer <token>` sem prova DPoP (issue `#2182`), o que o
+  Identra recusa com `401`.
+- **Resolução:** mantenha `loadUserInfo: false` e consulte `/userinfo` manualmente com
+  `Authorization: DPoP` + prova contendo `ath` (normalizando `htu` sem query/fragmento e `htm` em
+  maiúsculas antes de chamar `userManager.dpopProof()`), ou habilite **Incluir declarações padrão no
+  ID token** no console se não precisar chamar `/userinfo`.
 
 ## Erro de CORS no navegador
 

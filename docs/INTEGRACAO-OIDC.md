@@ -55,8 +55,13 @@ distintas: o Identra recusa o mesmo material em duas finalidades.
 6. A resposta traz `token_type=DPoP`. Valide o ID token: assinatura ES256 pelo JWKS, `iss`,
    `aud = client_id`, `nonce`, `exp`.
 
-Para browsers, `oidc-client-ts` 3.x com `dpop: { bind_authorization_code: true, store: new
-IndexedDbDPoPStore() }` implementa os passos 1–6 (ver `api-to-test/web/src/auth/oidcConfig.ts`).
+Para browsers, `oidc-client-ts` (verificada da `v3.1.0` à `v3.5.0`) com
+`dpop: { bind_authorization_code: true, store: new IndexedDbDPoPStore() }` tem **compatibilidade
+parcial**: cobre os passos 1–5 (PKCE, `dpop_jkt`, `DPoP-Nonce` e refresh), mas até a `v3.5.0`
+exige `loadUserInfo: false` (o `UserInfoService` envia `Bearer`, issue `#2182`), normalização manual
+de `htu`/`htm` antes de `userManager.dpopProof()` e validação complementar de assinatura `ES256` do
+ID token via JWKS quando exigida. Para uma referência completa sem lacunas, veja
+`examples/spa-typescript/` ou `oauth4webapi` + `jose`.
 A origem da SPA precisa estar em **Origens permitidas (CORS)** do client. O Identra expõe
 `DPoP-Nonce` e `WWW-Authenticate` ao JavaScript.
 

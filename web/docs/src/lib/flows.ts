@@ -1,21 +1,24 @@
-// Integration flows offered as a single Markdown file for agents ("Copiar para LLM"). Each flow
-// lists, in reading order, the portal pages it bundles: its own guide pages first (these show the
-// copy button), then the shared reference an agent needs to finish the integration.
+// Integration flows offered as a single, self-contained Markdown playbook for code agents
+// ("Copiar para LLM", /docs/llm/<id>.md). Each flow defines the portal pages where the copy
+// button is shown and its metadata for /docs/llms.txt.
+export type FlowId = 'frontend-spa' | 'servidor-de-recursos' | 'conta-de-servico';
+
 export interface Flow {
-	id: string; // file name: /docs/llm/<id>.md
+	id: FlowId; // file name: /docs/llm/<id>.md
 	title: string;
+	shortTitle: string;
 	summary: string;
 	example: string; // folder under examples/
-	guide: string[]; // page ids that belong to this flow and show the button
-	reference: string[]; // shared pages appended after the guide
+	guide: string[]; // portal page ids that belong to this flow and show the copy button
 }
 
 export const flows: Flow[] = [
 	{
 		id: 'frontend-spa',
 		title: 'Frontend (SPA)',
+		shortTitle: 'Frontend (SPA)',
 		summary:
-			'Login de usuários em uma SPA: Authorization Code com PKCE e DPoP, ID token, /userinfo, renovação, chamada à API e logout.',
+			'Playbook completo para integrar login em SPA ao Identra: Authorization Code + PKCE S256 + DPoP com nonce, ID token, /userinfo, sessão, renovação, cliente HTTP, logout, múltiplas abas e migração.',
 		example: 'spa-typescript',
 		guide: [
 			'integracao/frontend',
@@ -24,62 +27,24 @@ export const flows: Flow[] = [
 			'integracao/frontend/chamando-apis',
 			'integracao/frontend/logout',
 		],
-		reference: [
-			'conceitos',
-			'comecando/inicio-rapido',
-			'configuracao',
-			'seguranca',
-			'referencia/oidc',
-			'referencia/oidc/discovery',
-			'referencia/oidc/authorize',
-			'referencia/oidc/token',
-			'referencia/oidc/userinfo',
-			'referencia/oidc/revoke',
-			'referencia/oidc/logout',
-			'referencia/erros',
-			'solucao-de-problemas',
-		],
 	},
 	{
 		id: 'servidor-de-recursos',
-		title: 'Proteger uma API (servidor de recursos)',
+		title: 'Backend / Servidor de recursos (API)',
+		shortTitle: 'Backend (API)',
 		summary:
-			'API que valida tokens de acesso DPoP emitidos pelo Identra: JWKS, audiência, cnf.jkt, prova DPoP e escopos.',
+			'Playbook completo para proteger uma API com o Identra: JWKS, validação local de access token JWT (at+jwt, ES256), prova DPoP e anti-replay, autorização local, vínculo (iss, sub), introspecção opcional, proxy reverso e migração.',
 		example: 'go-resource-server',
 		guide: ['integracao/backend/servidor-de-recursos'],
-		reference: [
-			'conceitos',
-			'integracao/frontend/chamando-apis',
-			'configuracao',
-			'seguranca',
-			'referencia/oidc',
-			'referencia/oidc/discovery',
-			'referencia/oidc/jwks',
-			'referencia/oidc/introspect',
-			'referencia/erros',
-			'solucao-de-problemas',
-		],
 	},
 	{
 		id: 'conta-de-servico',
 		title: 'Conta de serviço (API de gerenciamento)',
+		shortTitle: 'Conta de serviço',
 		summary:
-			'Backend que usa a API de gerenciamento: client_credentials com private_key_jwt e DPoP, assinatura HTTP (RFC 9421), idempotência e introspecção.',
+			'Playbook completo para integrar serviço M2M à API de gerenciamento ({emissor}/api/v1): 3 chaves P-256, client_credentials com private_key_jwt e DPoP, HTTP Message Signatures (RFC 9421), Content-Digest, idempotência e operações OpenAPI.',
 		example: 'go-service-account',
 		guide: ['integracao/backend/credenciais', 'integracao/backend/conta-de-servico'],
-		reference: [
-			'conceitos',
-			'configuracao',
-			'seguranca',
-			'referencia/oidc',
-			'referencia/oidc/discovery',
-			'referencia/oidc/token',
-			'referencia/oidc/introspect',
-			'referencia/oidc/revoke',
-			'referencia/gerenciamento',
-			'referencia/erros',
-			'solucao-de-problemas',
-		],
 	},
 ];
 

@@ -45,9 +45,10 @@ chave DPoP. As privadas nunca saem do seu ambiente.
 
    <Shot name="client-create-service-account" alt="Cadastro da aplicação acme-sync como confidencial, com conta de serviço e as permissões Ler usuários e Gerenciar usuários marcadas." />
 
-3. **Registre as chaves públicas** em **Gerenciar credenciais**, uma com a finalidade
-   **Autenticação da aplicação (client_auth)** e outra com **Assinatura HTTP (http_signature)**,
-   usando os `kid` impressos pelo `keygen`.
+3. **Registre as chaves públicas** em **Gerenciar credenciais** (**Cadastrar nova chave pública
+   P-256**), uma com a finalidade **Autenticação da aplicação (`client_auth · private_key_jwt`)** e
+   outra com **Assinatura HTTP (`http_signature · RFC 9421`)**, usando os `kid` impressos pelo
+   `keygen` nos campos **Identificador da chave (kid)** e **Chave pública JWK (JSON EC P-256)**.
 
    <Shot name="client-keys-register" alt="Diálogo Credenciais e chaves públicas com a finalidade client_auth, o identificador da chave e a JWK colada." />
 
@@ -92,7 +93,10 @@ Toda chamada à API de gerenciamento, inclusive `GET`, leva:
 Os componentes cobertos são sempre `@method`, `@scheme`, `@authority`, `@path`, `@query`,
 `authorization` e `dpop`, mais `idempotency-key` e `if-match` quando enviados e
 `content-type` e `content-digest` quando há corpo. `expires` vale no máximo 60 s depois de
-`created`; `nonce` é de uso único.
+`created`; `nonce` é de uso único. Rotas sem corpo (`GET`, `DELETE`, `POST .../disable`,
+`POST .../send-invite`, `POST .../sessions/revoke`) proíbem corpo, `Transfer-Encoding` e
+`Content-Digest`. A API de gerenciamento é exclusivamente server-to-server e não emite cabeçalhos
+CORS.
 
 <Snippet file="go-service-account/identra/httpsig.go" region="httpsig" />
 
