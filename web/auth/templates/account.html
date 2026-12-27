@@ -3,7 +3,17 @@
   <aside class="portal-sidebar" aria-label="{{.Msg.AccountTitle}}">
     <div class="portal-identity-card">
       <div class="portal-identity-main">
-        <div class="portal-avatar" aria-hidden="true">{{.AvatarInitials}}</div>
+        <div class="portal-avatar{{if .AvatarURL}} has-photo{{end}}" data-sidebar-avatar aria-hidden="true">
+          <img
+            data-avatar-img
+            {{if .AvatarURL}}src="{{.AvatarURL}}"{{else}}hidden{{end}}
+            alt=""
+            width="76"
+            height="76"
+            decoding="async"
+          >
+          <span class="portal-avatar-initials" data-avatar-fallback {{if .AvatarURL}}hidden{{end}}>{{.AvatarInitials}}</span>
+        </div>
         <div class="portal-identity-meta">
           <p class="portal-user-name">{{.DisplayName}}</p>
           {{if .PrimaryIdentifier}}
@@ -152,11 +162,106 @@
 
       {{if eq .ActiveTab "profile"}}
         <div class="portal-stack">
+          {{if .AccountAvatar}}
+          <section class="portal-card {{if .AccountAvatar.Editable}}portal-card-section{{else}}portal-card-subtle{{end}}" aria-labelledby="account-avatar-heading">
+            <div class="portal-card-header portal-card-header-split">
+              <div>
+                <div class="portal-section-heading">
+                  <span class="portal-step-badge {{if not .AccountAvatar.Editable}}portal-step-badge-muted{{end}}" aria-hidden="true">{{.AvatarStepNum}}</span>
+                  <h2 id="account-avatar-heading">{{.AccountAvatar.Label}}</h2>
+                </div>
+                {{if .AccountAvatar.Description}}
+                <p class="portal-card-desc">{{.AccountAvatar.Description}}</p>
+                {{else if not .AccountAvatar.Editable}}
+                <p class="portal-card-desc">{{.Msg.ManagedProfileNote}}</p>
+                {{end}}
+              </div>
+              {{if .AccountAvatar.Editable}}
+              <span class="status-pill status-pill-neutral status-pill-xs">{{.Msg.AvatarOptionalBadge}}</span>
+              {{else}}
+              <span class="lock-pill">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4" y="11" width="16" height="10" rx="2"/>
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+                </svg>
+                <span>{{.Msg.ProtectedFieldHint}}</span>
+              </span>
+              {{end}}
+            </div>
+
+            {{if .AccountAvatar.Editable}}
+            <div
+              class="avatar-account-wrap"
+              data-avatar-picker="account"
+              data-initial-src="{{.AccountAvatar.PhotoURL}}"
+              data-err-type="{{.Msg.AvatarUnsupportedFormatError}}"
+              data-err-size="{{.Msg.AvatarTooLargeError}}"
+              data-err-dims="{{.Msg.AvatarDimensionsError}}"
+              data-err-ratio="{{.Msg.AvatarRatioError}}"
+              data-err-invalid="{{.Msg.AvatarInvalidError}}"
+              data-status-selected="{{.Msg.AvatarSelectedStatus}}"
+            >
+              <div class="avatar-inline-bar">
+                <form
+                  method="post"
+                  action="/realms/{{.RealmSlug}}/account/avatar"
+                  enctype="multipart/form-data"
+                  class="avatar-upload-form"
+                  aria-labelledby="account-avatar-heading"
+                >
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <input type="hidden" name="version" value="{{.UserVersion}}">
+
+                  <div class="avatar-picker-controls">
+                    <input
+                      id="account_avatar"
+                      name="avatar"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      class="avatar-file-input"
+                      aria-labelledby="account-avatar-heading"
+                      aria-describedby="hint_account_avatar err_account_avatar"
+                      data-avatar-input
+                    >
+                    <label for="account_avatar" class="btn btn-secondary btn-sm avatar-btn avatar-file-label">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                        <polyline points="17 8 12 3 7 8"/>
+                        <line x1="12" y1="3" x2="12" y2="15"/>
+                      </svg>
+                      <span data-avatar-choose-text data-label-choose="{{if .AccountAvatar.HasPhoto}}{{.Msg.AvatarChangeButton}}{{else}}{{.Msg.AvatarChooseButton}}{{end}}" data-label-change="{{.Msg.AvatarChangeButton}}">
+                        {{if .AccountAvatar.HasPhoto}}{{.Msg.AvatarChangeButton}}{{else}}{{.Msg.AvatarChooseButton}}{{end}}
+                      </span>
+                    </label>
+                    <button type="submit" class="btn btn-sm avatar-btn" data-avatar-submit data-loading-text="{{.Msg.AvatarLoadingSave}}">{{.Msg.AvatarSaveButton}}</button>
+                    <button type="button" class="btn btn-secondary btn-sm avatar-btn avatar-clear-btn" data-avatar-clear hidden>{{.Msg.AvatarClearSelectionButton}}</button>
+                  </div>
+                </form>
+
+                {{if .AccountAvatar.HasPhoto}}
+                <form method="post" action="/realms/{{.RealmSlug}}/account/avatar/remove" class="avatar-remove-form">
+                  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+                  <input type="hidden" name="version" value="{{.UserVersion}}">
+                  <button class="btn btn-outline-danger btn-sm avatar-btn" type="submit" data-loading-text="{{.Msg.AvatarLoadingRemove}}">{{.Msg.AvatarRemoveButton}}</button>
+                </form>
+                {{end}}
+              </div>
+
+              <p class="hint avatar-status" data-avatar-status aria-live="polite" hidden></p>
+              <p class="avatar-error" id="err_account_avatar" data-avatar-error role="alert" hidden></p>
+              <p class="hint avatar-hint" id="hint_account_avatar">{{.Msg.AvatarFormatHint}}</p>
+            </div>
+            {{else}}
+            <p class="portal-inline-note portal-note-flush">{{if .AccountAvatar.HasPhoto}}{{.Msg.ManagedProfileNote}}{{else}}{{.Msg.EmptyFieldValue}}{{end}}</p>
+            {{end}}
+          </section>
+          {{end}}
+
           {{if .EditableFields}}
           <section class="portal-card portal-card-section" aria-labelledby="account-profile">
             <div class="portal-card-header">
               <div class="portal-section-heading">
-                <span class="portal-step-badge" aria-hidden="true">1</span>
+                <span class="portal-step-badge" aria-hidden="true">{{.EditableStepNum}}</span>
                 <h2 id="account-profile">{{.Msg.EditableProfileHeading}}</h2>
               </div>
             </div>
@@ -227,7 +332,7 @@
               </div>
             </form>
           </section>
-          {{else if and .ReadOnlyFields (not .AccountEmail)}}
+          {{else if and .ReadOnlyFields (not .AccountEmail) (not .AccountAvatar)}}
           <p class="portal-inline-note">{{.Msg.NoEditableFieldsNote}}</p>
           {{end}}
 
@@ -236,7 +341,7 @@
             <div class="portal-card-header portal-card-header-split">
               <div>
                 <div class="portal-section-heading">
-                  <span class="portal-step-badge" aria-hidden="true">{{if .EditableFields}}2{{else}}1{{end}}</span>
+                  <span class="portal-step-badge" aria-hidden="true">{{.EmailStepNum}}</span>
                   <h2 id="account-email-heading">{{.Msg.AccountEmailHeading}}</h2>
                 </div>
                 <p class="portal-card-desc">{{if .AccountEmail.IsLogin}}{{.Msg.AccountEmailSubtitle}}{{else}}{{.Msg.AccountEmailSubtitleNotLogin}}{{end}}</p>
@@ -396,7 +501,7 @@
             <div class="portal-card-header portal-card-header-split">
               <div>
                 <div class="portal-section-heading">
-                  <span class="portal-step-badge portal-step-badge-muted" aria-hidden="true">{{if and .EditableFields .AccountEmail}}3{{else if or .EditableFields .AccountEmail}}2{{else}}1{{end}}</span>
+                  <span class="portal-step-badge portal-step-badge-muted" aria-hidden="true">{{.ReadOnlyStepNum}}</span>
                   <h2 id="account-managed">{{.Msg.ManagedProfileHeading}}</h2>
                 </div>
                 <p class="portal-card-desc">{{.Msg.ManagedProfileNote}}</p>
@@ -436,7 +541,7 @@
           </section>
           {{end}}
 
-          {{if and (not .EditableFields) (not .ReadOnlyFields) (not .AccountEmail)}}
+          {{if and (not .AccountAvatar) (not .EditableFields) (not .ReadOnlyFields) (not .AccountEmail)}}
           <section class="portal-card">
             <p class="panel-note portal-note-flush">{{.Msg.NoProfileFieldsNote}}</p>
           </section>

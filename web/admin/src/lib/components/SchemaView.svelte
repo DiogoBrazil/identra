@@ -718,7 +718,9 @@
   <Alert
     tone="warning"
     title="Atributo já publicado"
-    message="Ao publicar a próxima versão sem este campo, a validação falhará caso algum usuário existente ainda possua valor salvo para este atributo."
+    message={removingAttr?.def.type === 'avatar'
+      ? 'Ao publicar sem este campo, o upload e a exibição de foto de perfil serão desabilitados nas telas de cadastro e Minha Conta.'
+      : 'Ao publicar a próxima versão sem este campo, a validação falhará caso algum usuário existente ainda possua valor salvo para este atributo.'}
   />
 
   {#snippet footer()}

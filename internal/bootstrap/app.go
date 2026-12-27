@@ -160,6 +160,8 @@ func RunServe() error {
 		auditUC,
 		identityusecase.SchemaReferenceGuard(realmUC, clientUC),
 		realmRepo,
+		identityusecase.WithAvatarSanitizer(imaging.NewAvatarSanitizer()),
+		identityusecase.WithAvatarRepository(identityRepo),
 	)
 
 	// OIDC PostgreSQL repository (also serves as AuthFlowStore and LogoutNotifier)
@@ -253,6 +255,7 @@ func RunServe() error {
 		Admin:          adminUC,
 		Realm:          realmUC,
 		Identity:       identityUC,
+		UserAvatars:    identityUC,
 		Client:         clientUC,
 		Audit:          auditUC,
 		Key:            keyUC,
@@ -272,6 +275,7 @@ func RunServe() error {
 	authHandler, err := authhttp.NewHandler(authhttp.Deps{
 		Auth:           authUC,
 		Identity:       identityUC,
+		UserAvatars:    identityUC,
 		Realms:         realmUC,
 		Logos:          realmUC,
 		FlowStore:      oidcRepo,

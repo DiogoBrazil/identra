@@ -1,18 +1,24 @@
 <script lang="ts">
   import {
+    ApiError,
     createUser,
     deleteUser,
     getPublishedSchema,
     getServerInfo,
     listUserSessions,
     listUsers,
+    removeUserAvatar,
     revokeUserSessions,
     sendUserVerification,
     setUserEmailVerified,
-    updateUser
+    updateUser,
+    uploadUserAvatar,
+    userAvatarURL
   } from '../api';
-  import { extractUserEmail, extractUserFullName, extractUserPrimaryLabel, formatDateTime } from '../format';
+  import { avatarErrorMessage } from '../avatar';
+  import { actorInitials, extractUserEmail, extractUserFullName, extractUserPrimaryLabel, formatDateTime } from '../format';
   import type { AttributeDefinition, User, UserSession } from '../types';
+  import AvatarUploader, { type AvatarChange } from './AvatarUploader.svelte';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
@@ -75,6 +81,7 @@
   let password = $state('');
   let showPassword = $state(false);
   let createEmailVerified = $state(false);
+  let createAvatarChange = $state<AvatarChange>({ kind: 'keep' });
   /** Whether this instance can deliver e-mail (SMTP configured); null until known. */
   let emailDelivery = $state<boolean | null>(null);
 
@@ -86,10 +93,27 @@
   let editEmailVerified = $state(false);
   let editInitialEmailVerified = $state(false);
   let editAttrsSaved = $state(false);
+  let editAvatarChange = $state<AvatarChange>({ kind: 'keep' });
   let editMaskedSensitive = $state<Set<string>>(new Set());
   let deleting: User | null = $state(null);
 
-  const sensitiveSet = $derived(new Set(schemaAttrs.filter((a) => a.sensitive).map((a) => a.name)));
+  const avatarAttr = $derived(schemaAttrs.find((a) => a.type === 'avatar') ?? null);
+  const formSchemaAttrs = $derived(schemaAttrs.filter((a) => a.type !== 'avatar'));
+  const sensitiveSet = $derived(new Set(formSchemaAttrs.filter((a) => a.sensitive).map((a) => a.name)));
+
+  function userInitials(u: User): string {
+    const fullName = extractUserFullName(u, schemaAttrs);
+    if (fullName && fullName !== '—') {
+      const parts = fullName.trim().split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) {
+        return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+      }
+      return fullName.slice(0, 2).toUpperCase();
+    }
+    const email = extractUserEmail(u, schemaAttrs);
+    if (email && email !== '—') return actorInitials(email);
+    return 'U';
+  }
 
   const filteredUsers = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -174,7 +198,7 @@
 
   function defaultsFromSchema(): Record<string, unknown> {
     const out: Record<string, unknown> = {};
-    for (const a of schemaAttrs) {
+    for (const a of formSchemaAttrs) {
       if (a.default_value !== undefined) {
         out[a.name] = a.default_value;
       } else if (a.type === 'boolean') {
@@ -229,7 +253,7 @@
     const original = opts?.originalAttrs;
     const masked = opts?.maskedSensitive;
 
-    for (const a of schemaAttrs) {
+    for (const a of formSchemaAttrs) {
       const raw = vals[a.name];
       const fieldLabel = a.label || a.name;
       const isMasked = masked?.has(a.name) ?? false;
@@ -291,7 +315,7 @@
 
   function attributesToForm(attrs: Record<string, unknown>, maskedSensitive?: Set<string>): Record<string, unknown> {
     const out: Record<string, unknown> = { ...attrs };
-    for (const a of schemaAttrs) {
+    for (const a of formSchemaAttrs) {
       if (maskedSensitive?.has(a.name)) {
         out[a.name] = '';
         continue;
@@ -316,11 +340,12 @@
     modalError = '';
     const defs = defaultsFromSchema();
     createFormVals = attributesToForm(defs);
-    attrJSON = JSON.stringify(schemaAttrs.length ? defs : { email: '' }, null, 2);
-    createMode = schemaAttrs.length > 0 ? 'form' : 'json';
+    attrJSON = JSON.stringify(formSchemaAttrs.length ? defs : { email: '' }, null, 2);
+    createMode = formSchemaAttrs.length > 0 ? 'form' : 'json';
     password = '';
     showPassword = false;
     createEmailVerified = false;
+    createAvatarChange = { kind: 'keep' };
     createModal?.open();
   }
 
@@ -365,7 +390,8 @@
     editEmailVerified = isEmailVerified(u);
     editInitialEmailVerified = editEmailVerified;
     editAttrsSaved = false;
-    editMode = schemaAttrs.length > 0 ? 'form' : 'json';
+    editAvatarChange = { kind: 'keep' };
+    editMode = formSchemaAttrs.length > 0 ? 'form' : 'json';
     editModal?.open();
   }
 
@@ -457,16 +483,31 @@
     modalError = '';
     try {
       const attrs =
-        createMode === 'form' && schemaAttrs.length > 0
+        createMode === 'form' && formSchemaAttrs.length > 0
           ? formToAttributes(createFormVals)
           : (JSON.parse(attrJSON) as Record<string, unknown>);
       const created = await createUser(realmID, attrs, password || undefined, createEmailVerified);
+      let avatarFailed = '';
+      if (createAvatarChange.kind === 'replace') {
+        try {
+          await uploadUserAvatar(realmID, created.id, created.version, createAvatarChange.file);
+        } catch (err) {
+          avatarFailed =
+            err instanceof ApiError
+              ? avatarErrorMessage(err.problem?.type, err.message)
+              : err instanceof Error
+                ? err.message
+                : 'Falha ao enviar a foto.';
+        }
+      }
+      createAvatarChange = { kind: 'keep' };
       createModal?.close();
-      feedback = created.email_verified_at
+      const baseMsg = created.email_verified_at
         ? 'Usuário criado com o e-mail já verificado.'
         : created.verification_email_sent
           ? 'Usuário criado. Enviamos um link para ele confirmar o e-mail' + (password ? '.' : ' e definir a senha.')
           : 'Usuário criado, mas o e-mail de confirmação não foi enviado (e-mail não configurado ou atributo de e-mail ausente). Ele só poderá entrar depois de verificado.';
+      feedback = avatarFailed ? `${baseMsg} Aviso: não foi possível enviar a foto (${avatarFailed}).` : baseMsg;
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível criar o usuário.';
@@ -484,7 +525,7 @@
       let updated = editing;
       if (!editAttrsSaved) {
         const attrs =
-          editMode === 'form' && schemaAttrs.length > 0
+          editMode === 'form' && formSchemaAttrs.length > 0
             ? formToAttributes(editFormVals, { originalAttrs: editing.attributes, maskedSensitive: editMaskedSensitive })
             : (JSON.parse(editAttrJSON) as Record<string, unknown>);
         updated = await updateUser(realmID, editing.id, editing.version, attrs);
@@ -496,9 +537,43 @@
         try {
           updated = await setUserEmailVerified(realmID, updated.id, updated.version, editEmailVerified);
           editing = updated;
+          editInitialEmailVerified = isEmailVerified(updated);
         } catch (err) {
           const detail = err instanceof Error ? err.message : 'Não foi possível atualizar a verificação de e-mail.';
           modalError = `Os atributos foram salvos (revisão ${updated.version}), mas não foi possível atualizar o estado de verificação do e-mail: ${detail}. Clique em "Salvar alterações" para tentar novamente.`;
+          void refresh();
+          return;
+        }
+      }
+      if (editAvatarChange.kind === 'replace') {
+        try {
+          updated = await uploadUserAvatar(realmID, updated.id, updated.version, editAvatarChange.file);
+          editing = updated;
+          editAvatarChange = { kind: 'keep' };
+        } catch (err) {
+          const detail =
+            err instanceof ApiError
+              ? avatarErrorMessage(err.problem?.type, err.message)
+              : err instanceof Error
+                ? err.message
+                : 'Não foi possível atualizar a foto de perfil.';
+          modalError = `Os dados foram salvos (revisão ${updated.version}), mas a foto falhou: ${detail}`;
+          void refresh();
+          return;
+        }
+      } else if (editAvatarChange.kind === 'remove') {
+        try {
+          updated = await removeUserAvatar(realmID, updated.id, updated.version);
+          editing = updated;
+          editAvatarChange = { kind: 'keep' };
+        } catch (err) {
+          const detail =
+            err instanceof ApiError
+              ? avatarErrorMessage(err.problem?.type, err.message)
+              : err instanceof Error
+                ? err.message
+                : 'Não foi possível remover a foto de perfil.';
+          modalError = `Os dados foram salvos (revisão ${updated.version}), mas a remoção da foto falhou: ${detail}`;
           void refresh();
           return;
         }
@@ -508,7 +583,7 @@
       const emailChanged = editEmailVerified && editInitialEmailVerified && !isEmailVerified(updated);
       feedback = emailChanged
         ? 'Atributos atualizados. O novo e-mail precisa ser confirmado: enviamos um link ao usuário.'
-        : 'Atributos do usuário atualizados.';
+        : 'Dados do usuário atualizados.';
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o usuário.';
@@ -722,7 +797,18 @@
             {@const email = extractUserEmail(u, schemaAttrs)}
             <tr>
               <th scope="row" class="font-semibold text-[#141619]">
-                <span class="block cell-truncate max-w-xs mx-auto" title={fullName}>{fullName}</span>
+                <div class="flex items-center justify-center gap-2.5">
+                  {#if avatarAttr || u.avatar}
+                    <span class="flex size-8 items-center justify-center rounded-full overflow-hidden border border-[#d6d4cb] bg-[#ebf5f5] text-[#0d5c63] text-xs font-bold shrink-0" aria-hidden="true">
+                      {#if u.avatar}
+                        <img src={userAvatarURL(realmID, u.id, u.avatar.sha256)} alt="" class="size-full object-cover" />
+                      {:else}
+                        {userInitials(u)}
+                      {/if}
+                    </span>
+                  {/if}
+                  <span class="block cell-truncate max-w-xs" title={fullName}>{fullName}</span>
+                </div>
               </th>
               <td data-label="E-mail" class="text-sm text-[#4a4f57]">
                 <span class="block cell-truncate max-w-xs mx-auto" title={email}>{email}</span>
@@ -807,7 +893,17 @@
   {#if viewing}
     {@const attrEntries = Object.entries(viewing.attributes ?? {})}
     <div class="space-y-5">
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap items-center gap-3">
+        {#if avatarAttr || viewing.avatar}
+          <span class="flex size-14 items-center justify-center rounded-full overflow-hidden border border-[#d6d4cb] bg-[#ebf5f5] text-[#0d5c63] text-base font-bold shrink-0" aria-hidden="true">
+            {#if viewing.avatar}
+              <img src={userAvatarURL(realmID, viewing.id, viewing.avatar.sha256)} alt="" class="size-full object-cover" />
+            {:else}
+              {userInitials(viewing)}
+            {/if}
+          </span>
+        {/if}
+        <div class="flex flex-wrap items-center gap-2">
         <Badge
           tone={viewing.enabled ? 'success' : 'neutral'}
           dot
@@ -822,6 +918,7 @@
           <Badge tone="warning" icon="mail" label="E-mail não confirmado" />
         {/if}
         <Badge tone="neutral" mono label={`Atributos v${viewing.schema_version} · rev. ${viewing.version}`} />
+        </div>
       </div>
 
       <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-4 text-xs">
@@ -930,7 +1027,7 @@
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
 
-  {#if schemaAttrs.length > 0}
+  {#if formSchemaAttrs.length > 0}
     <div class="flex items-center gap-1.5 mb-4" role="group" aria-label="Modo de edição">
       <button type="button" disabled={busy} aria-pressed={createMode === 'form'} onclick={() => switchCreateMode('form')} class={`btn btn-sm ${createMode === 'form' ? 'btn-primary' : 'btn-secondary'}`}>
         Formulário guiado
@@ -943,9 +1040,20 @@
 
   <form id="create-user-form" onsubmit={submitCreate}>
     <fieldset disabled={busy} class="space-y-4">
-    {#if createMode === 'form' && schemaAttrs.length > 0}
+    {#if avatarAttr}
+      <div class="pb-3 border-b border-[#e3e2db]">
+        <AvatarUploader
+          currentURL={null}
+          label={avatarAttr.label || 'Foto de perfil'}
+          inputId="create-user-avatar"
+          bind:change={createAvatarChange}
+          disabled={busy}
+        />
+      </div>
+    {/if}
+    {#if createMode === 'form' && formSchemaAttrs.length > 0}
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        {#each schemaAttrs as attr (attr.name)}
+        {#each formSchemaAttrs as attr (attr.name)}
           <div class={attr.type === 'boolean' || attr.type === 'array' ? 'sm:col-span-2' : ''}>
             {#if attr.type === 'boolean'}
               <label class="check-option">
@@ -1093,7 +1201,7 @@
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
 
-  {#if schemaAttrs.length > 0}
+  {#if formSchemaAttrs.length > 0}
     <div class="flex items-center gap-1.5 mb-4" role="group" aria-label="Modo de edição">
       <button type="button" disabled={busy} aria-pressed={editMode === 'form'} onclick={() => switchEditMode('form')} class={`btn btn-sm ${editMode === 'form' ? 'btn-primary' : 'btn-secondary'}`}>
         Formulário guiado
@@ -1106,9 +1214,21 @@
 
   <form id="edit-user-form" onsubmit={submitEdit}>
     <fieldset disabled={busy} class="space-y-4">
-    {#if editMode === 'form' && schemaAttrs.length > 0}
+    {#if editing && (avatarAttr || editing.avatar)}
+      <div class="pb-3 border-b border-[#e3e2db]">
+        <AvatarUploader
+          currentURL={editing.avatar ? userAvatarURL(realmID, editing.id, editing.avatar.sha256) : null}
+          initials={userInitials(editing)}
+          label={avatarAttr?.label || 'Foto de perfil'}
+          inputId="edit-user-avatar"
+          bind:change={editAvatarChange}
+          disabled={busy}
+        />
+      </div>
+    {/if}
+    {#if editMode === 'form' && formSchemaAttrs.length > 0}
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        {#each schemaAttrs as attr (attr.name)}
+        {#each formSchemaAttrs as attr (attr.name)}
           {@const isMasked = editMaskedSensitive.has(attr.name)}
           <div class={attr.type === 'boolean' || attr.type === 'array' ? 'sm:col-span-2' : ''}>
             {#if attr.type === 'boolean'}

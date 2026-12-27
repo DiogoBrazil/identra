@@ -485,6 +485,38 @@ export async function deleteUser(
   });
 }
 
+/** URL of a user's profile photo for the admin console; the digest busts the browser cache. */
+export function userAvatarURL(realmID: string, userID: string, sha256: string): string {
+  return `${BASE}/realms/${realmID}/users/${userID}/avatar?v=${encodeURIComponent(sha256)}`;
+}
+
+/** Uploads or replaces a user's profile photo. The server detects the format from the bytes. */
+export async function uploadUserAvatar(
+  realmID: string,
+  userID: string,
+  expectedVersion: number,
+  file: Blob
+): Promise<User> {
+  return request<User>(`/realms/${realmID}/users/${userID}/avatar`, {
+    method: 'PUT',
+    expectedVersion,
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file
+  });
+}
+
+/** Removes a user's profile photo; the portal falls back to user initials. */
+export async function removeUserAvatar(
+  realmID: string,
+  userID: string,
+  expectedVersion: number
+): Promise<User> {
+  return request<User>(`/realms/${realmID}/users/${userID}/avatar`, {
+    method: 'DELETE',
+    expectedVersion
+  });
+}
+
 export async function listRealmKeys(realmID: string): Promise<RealmKeyMetadata[]> {
   const res = await request<{ items: RealmKeyMetadata[] }>(`/realms/${realmID}/keys`);
   return res.items ?? [];

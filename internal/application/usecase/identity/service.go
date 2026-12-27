@@ -20,7 +20,10 @@ import (
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
-var _ inbound.IdentityUseCase = (*Service)(nil)
+var (
+	_ inbound.IdentityUseCase   = (*Service)(nil)
+	_ inbound.UserAvatarUseCase = (*Service)(nil)
+)
 
 // PublishGuard validates that a candidate schema does not break realm claims, recovery settings,
 // or client claim mappings before publication.
@@ -46,9 +49,26 @@ type Service struct {
 	publishGuard PublishGuard
 	// realms enforces the realm password policy on created users; nil skips that check.
 	realms RealmLookup
+	// avatarSanitizer validates and normalizes uploaded profile photos; nil disables uploads.
+	avatarSanitizer outbound.AvatarSanitizer
+	// avatarRepo persists user profile photos in user_avatars.
+	avatarRepo outbound.UserAvatarRepository
 
 	mu    sync.RWMutex
 	cache map[schemaCacheKey]*identityentity.CompiledSchema
+}
+
+// Option configures optional Service dependencies.
+type Option func(*Service)
+
+// WithAvatarSanitizer enables profile photo sanitization through sanitizer.
+func WithAvatarSanitizer(sanitizer outbound.AvatarSanitizer) Option {
+	return func(s *Service) { s.avatarSanitizer = sanitizer }
+}
+
+// WithAvatarRepository configures persistence for user profile photos.
+func WithAvatarRepository(repo outbound.UserAvatarRepository) Option {
+	return func(s *Service) { s.avatarRepo = repo }
 }
 
 // NewService constructs an identity Service with explicit dependencies (no raw masterKey, no setters).
@@ -60,8 +80,9 @@ func NewService(
 	audit inbound.AuditUseCase,
 	publishGuard PublishGuard,
 	realms RealmLookup,
+	opts ...Option,
 ) *Service {
-	return &Service{
+	s := &Service{
 		repo:         repo,
 		hasher:       hasher,
 		indexHasher:  indexHasher,
@@ -71,6 +92,13 @@ func NewService(
 		realms:       realms,
 		cache:        make(map[schemaCacheKey]*identityentity.CompiledSchema),
 	}
+	if ar, ok := repo.(outbound.UserAvatarRepository); ok {
+		s.avatarRepo = ar
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *Service) CreateSchemaDraft(ctx context.Context, realmID uuid.UUID, actorID *uuid.UUID, def identityentity.SchemaDefinition) (identityentity.SchemaVersion, error) {
@@ -212,6 +240,22 @@ func (s *Service) CreateUserWithOptions(ctx context.Context, realmID uuid.UUID, 
 		return identityentity.User{}, err
 	}
 
+	var sanitizedAvatar *identityentity.Avatar
+	if len(opts.RawAvatar) > 0 {
+		avatarAttr, hasAvatar := compiled.Definition.AvatarAttribute()
+		if !hasAvatar || (actorType == "self_registration" && !avatarAttr.OnRegistration()) {
+			return identityentity.User{}, identityentity.ErrAvatarNotEnabled
+		}
+		if s.avatarSanitizer == nil || s.avatarRepo == nil {
+			return identityentity.User{}, identityentity.ErrAvatarNotEnabled
+		}
+		sanitized, err := s.avatarSanitizer.Sanitize(opts.RawAvatar)
+		if err != nil {
+			return identityentity.User{}, err
+		}
+		sanitizedAvatar = &sanitized
+	}
+
 	if _, err := compiled.ValidateAttributes(attrs); err != nil {
 		return identityentity.User{}, err
 	}
@@ -255,9 +299,17 @@ func (s *Service) CreateUserWithOptions(ctx context.Context, realmID uuid.UUID, 
 	var created identityentity.User
 	run := func(txCtx context.Context) error {
 		var err error
-		created, err = s.repo.CreateUser(txCtx, realmID, u, uniqueEntries, passwordHash)
+		if sanitizedAvatar != nil {
+			created, err = s.avatarRepo.CreateUserWithAvatar(txCtx, realmID, u, uniqueEntries, passwordHash, *sanitizedAvatar)
+		} else {
+			created, err = s.repo.CreateUser(txCtx, realmID, u, uniqueEntries, passwordHash)
+		}
 		if err != nil {
 			return err
+		}
+		var meta map[string]any
+		if sanitizedAvatar != nil {
+			meta = map[string]any{"has_avatar": true}
 		}
 		return txaudit.Record(txCtx, s.audit, auditentity.Event{
 			RealmID:      &realmID,
@@ -267,6 +319,7 @@ func (s *Service) CreateUserWithOptions(ctx context.Context, realmID uuid.UUID, 
 			ResourceType: "user",
 			ResourceID:   created.ID.String(),
 			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     meta,
 		})
 	}
 	err = txaudit.InRealm(ctx, s.tx, realmID, run)
@@ -400,6 +453,9 @@ func mergeAttributes(compiled *identityentity.CompiledSchema, current, patch map
 		if !exists {
 			return nil, fmt.Errorf("%w: unknown attribute %q", identityentity.ErrInvalidUserAttributes, k)
 		}
+		if attr.Type == identityentity.TypeAvatar {
+			return nil, fmt.Errorf("%w: avatar attribute %q must be updated through the avatar endpoint", identityentity.ErrInvalidUserAttributes, k)
+		}
 		if selfEdit && !attr.EditableByUser {
 			return nil, fmt.Errorf("%w: %s", identityentity.ErrAttributeNotEditable, k)
 		}
@@ -485,6 +541,99 @@ func (s *Service) DeleteUser(ctx context.Context, realmID uuid.UUID, actorType s
 		})
 	}
 	return txaudit.InRealm(ctx, s.tx, realmID, run)
+}
+
+func (s *Service) GetUserAvatar(ctx context.Context, realmID, userID uuid.UUID) (identityentity.Avatar, error) {
+	if s.avatarRepo == nil {
+		return identityentity.Avatar{}, identityentity.ErrAvatarNotFound
+	}
+	return s.avatarRepo.GetAvatar(ctx, realmID, userID)
+}
+
+func (s *Service) SetUserAvatar(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, raw []byte, selfEdit bool) (identityentity.User, error) {
+	if s.avatarSanitizer == nil || s.avatarRepo == nil {
+		return identityentity.User{}, identityentity.ErrAvatarNotEnabled
+	}
+	_, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
+	if err != nil {
+		return identityentity.User{}, err
+	}
+	attr, ok := compiled.Definition.AvatarAttribute()
+	if !ok {
+		return identityentity.User{}, identityentity.ErrAvatarNotEnabled
+	}
+	if selfEdit && (!attr.VisibleToUser || !attr.EditableByUser) {
+		return identityentity.User{}, identityentity.ErrAvatarNotEditable
+	}
+	avatar, err := s.avatarSanitizer.Sanitize(raw)
+	if err != nil {
+		return identityentity.User{}, err
+	}
+	var updated identityentity.User
+	run := func(txCtx context.Context) error {
+		var err error
+		updated, err = s.avatarRepo.SetAvatar(txCtx, realmID, userID, expectedVersion, avatar)
+		if err != nil {
+			return err
+		}
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "user.avatar.updated",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "user",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata: map[string]any{
+				"sha256": avatar.SHA256,
+				"width":  avatar.Width,
+				"height": avatar.Height,
+				"bytes":  len(avatar.Data),
+			},
+		})
+	}
+	err = txaudit.InRealm(ctx, s.tx, realmID, run)
+	return updated, err
+}
+
+func (s *Service) RemoveUserAvatar(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, selfEdit bool) (identityentity.User, error) {
+	if s.avatarRepo == nil {
+		return identityentity.User{}, identityentity.ErrAvatarNotFound
+	}
+	if selfEdit {
+		_, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
+		if err != nil {
+			return identityentity.User{}, err
+		}
+		attr, ok := compiled.Definition.AvatarAttribute()
+		if !ok {
+			return identityentity.User{}, identityentity.ErrAvatarNotEnabled
+		}
+		if !attr.VisibleToUser || !attr.EditableByUser {
+			return identityentity.User{}, identityentity.ErrAvatarNotEditable
+		}
+	}
+	var updated identityentity.User
+	run := func(txCtx context.Context) error {
+		var previous string
+		var err error
+		updated, previous, err = s.avatarRepo.RemoveAvatar(txCtx, realmID, userID, expectedVersion)
+		if err != nil {
+			return err
+		}
+		return txaudit.Record(txCtx, s.audit, auditentity.Event{
+			RealmID:      &realmID,
+			EventType:    "user.avatar.removed",
+			ActorType:    actorType,
+			ActorID:      actorID,
+			ResourceType: "user",
+			ResourceID:   userID.String(),
+			Outcome:      auditentity.OutcomeSuccess,
+			Metadata:     map[string]any{"sha256": previous},
+		})
+	}
+	err := txaudit.InRealm(ctx, s.tx, realmID, run)
+	return updated, err
 }
 
 func (s *Service) LookupByLoginIdentifier(ctx context.Context, realmID uuid.UUID, rawIdentifier string) (identityentity.User, error) {

@@ -168,3 +168,96 @@ func TestSchemaRequiresLoginIdentifierBlocksRenameAndRegistrationVisibility(t *t
 		t.Fatalf("email must be a valid email claim source: %v", err)
 	}
 }
+
+func TestAvatarAttributeRules(t *testing.T) {
+	baseEmail := AttributeDefinition{
+		Name:            "email",
+		Label:           "E-mail",
+		Type:            TypeEmail,
+		Required:        true,
+		Unique:          true,
+		LoginIdentifier: true,
+		VisibleToUser:   true,
+	}
+
+	valid := SchemaDefinition{
+		Attributes: []AttributeDefinition{
+			baseEmail,
+			{
+				Name:           "avatar",
+				Label:          "Foto de perfil",
+				Type:           TypeAvatar,
+				Required:       false,
+				VisibleToUser:  true,
+				EditableByUser: true,
+			},
+		},
+	}
+	compiled, err := PrepareAndCompile(valid)
+	if err != nil {
+		t.Fatalf("PrepareAndCompile valid avatar schema: %v", err)
+	}
+	if err := CheckIdentityRules(compiled.Definition); err != nil {
+		t.Fatalf("CheckIdentityRules valid avatar schema: %v", err)
+	}
+	attr, ok := compiled.Definition.AvatarAttribute()
+	if !ok || attr.Name != "avatar" {
+		t.Fatalf("AvatarAttribute() = (%+v, %v), want avatar", attr, ok)
+	}
+
+	// Users without avatar data validate cleanly (optional).
+	if _, err := compiled.ValidateAttributes(map[string]any{"email": "ana@example.com"}); err != nil {
+		t.Fatalf("ValidateAttributes without avatar failed: %v", err)
+	}
+	// Arbitrary JSON payloads under the avatar attribute name are rejected (bytes stay out of JSONB).
+	if _, err := compiled.ValidateAttributes(map[string]any{"email": "ana@example.com", "avatar": "data:image/png;base64,..."}); !errors.Is(err, ErrInvalidUserAttributes) {
+		t.Fatalf("expected avatar JSONB value to be rejected, got %v", err)
+	}
+	// Avatar can never be a standard or custom OIDC claim source.
+	if _, err := compiled.Definition.ClaimSource("avatar", nil); !errors.Is(err, ErrInvalidClaimSource) {
+		t.Fatalf("expected ErrInvalidClaimSource for avatar, got %v", err)
+	}
+	if _, err := compiled.Definition.CustomClaimSource("avatar", "email"); !errors.Is(err, ErrInvalidClaimSource) {
+		t.Fatalf("expected ErrInvalidClaimSource for custom avatar claim, got %v", err)
+	}
+
+	// Required, unique, searchable, verification_required, login_identifier are all forbidden on avatar.
+	for name, mut := range map[string]func(*AttributeDefinition){
+		"required":              func(a *AttributeDefinition) { a.Required = true },
+		"unique":                func(a *AttributeDefinition) { a.Unique = true },
+		"searchable":            func(a *AttributeDefinition) { a.Searchable = true },
+		"verification_required": func(a *AttributeDefinition) { a.VerificationRequired = true },
+		"login_identifier":      func(a *AttributeDefinition) { a.LoginIdentifier = true; a.Unique = true },
+	} {
+		t.Run("forbids_"+name, func(t *testing.T) {
+			a := AttributeDefinition{Name: "avatar", Label: "Foto", Type: TypeAvatar, VisibleToUser: true}
+			mut(&a)
+			if _, err := PrepareAndCompile(SchemaDefinition{Attributes: []AttributeDefinition{baseEmail, a}}); !errors.Is(err, ErrInvalidSchemaDefinition) {
+				t.Fatalf("expected ErrInvalidSchemaDefinition for %s, got %v", name, err)
+			}
+		})
+	}
+
+	// At most one avatar attribute per realm.
+	dup := SchemaDefinition{
+		Attributes: []AttributeDefinition{
+			baseEmail,
+			{Name: "avatar", Label: "Foto 1", Type: TypeAvatar, VisibleToUser: true},
+			{Name: "photo", Label: "Foto 2", Type: TypeAvatar, VisibleToUser: true},
+		},
+	}
+	if err := CheckIdentityRules(dup); !errors.Is(err, ErrInvalidSchemaDefinition) {
+		t.Fatalf("expected ErrInvalidSchemaDefinition for duplicate avatar attributes, got %v", err)
+	}
+
+	// Internal column name avatar_sha256 is reserved for new attributes.
+	reserved := SchemaDefinition{
+		Attributes: []AttributeDefinition{
+			baseEmail,
+			{Name: "avatar_sha256", Label: "Digest", Type: TypeString},
+		},
+	}
+	if err := CheckNewAttributeNames(nil, reserved); !errors.Is(err, ErrReservedAttributeName) {
+		t.Fatalf("expected ErrReservedAttributeName for avatar_sha256, got %v", err)
+	}
+}

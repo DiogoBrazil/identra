@@ -31,6 +31,7 @@ const (
 	TypeCNPJ     AttributeType = "cnpj"
 	TypeEnum     AttributeType = "enum"
 	TypeArray    AttributeType = "array"
+	TypeAvatar   AttributeType = "avatar"
 )
 
 const (
@@ -61,7 +62,7 @@ var (
 	// refusing one of these names there would lock every user of that realm out.
 	reservedNewAttributeNames = []string{
 		"totp_pending_secret", "mfa_enabled", "email_verified", "email_verified_at",
-		"phone_number_verified", "pending_email",
+		"phone_number_verified", "pending_email", "avatar_sha256",
 		"is_admin", "permissions", "privileges", "authorities", "scopes",
 	}
 
@@ -199,6 +200,16 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 		if attr.Label == "" || len(attr.Label) > 100 {
 			return nil, fmt.Errorf("%w: attribute %q label must be 1..100 characters", ErrInvalidSchemaDefinition, attr.Name)
 		}
+		if attr.Type == TypeAvatar {
+			if attr.Required || attr.Unique || attr.LoginIdentifier || attr.Searchable || attr.VerificationRequired {
+				return nil, fmt.Errorf("%w: avatar attribute %q must be optional and cannot be unique, searchable, verified or a login_identifier", ErrInvalidSchemaDefinition, attr.Name)
+			}
+			// Avatar bytes live in user_avatars (never inside users.attributes JSONB), so the JSON
+			// Schema omits this property and rejects arbitrary JSON payloads under its name.
+			byName[attr.Name] = *attr
+			continue
+		}
+
 		if attr.LoginIdentifier {
 			hasLoginIdentifier = true
 			if !attr.Unique {
@@ -598,7 +609,18 @@ func NormalizeIdentityAttributes(def SchemaDefinition) SchemaDefinition {
 func CheckIdentityRules(def SchemaDefinition) error {
 	byType := make(map[AttributeType]string, len(identityTypes))
 	login := ""
+	avatarAttr := ""
 	for _, a := range def.Attributes {
+		if a.Type == TypeAvatar {
+			if avatarAttr != "" {
+				return fmt.Errorf("%w: only one attribute of type %s is allowed, found %q and %q", ErrInvalidSchemaDefinition, TypeAvatar, avatarAttr, a.Name)
+			}
+			avatarAttr = a.Name
+			if a.Required || a.Unique || a.LoginIdentifier || a.Searchable || a.VerificationRequired {
+				return fmt.Errorf("%w: avatar attribute %q must be optional and cannot be unique, searchable, verified or a login_identifier", ErrInvalidSchemaDefinition, a.Name)
+			}
+			continue
+		}
 		if slices.Contains(identityTypes, a.Type) {
 			if first, dup := byType[a.Type]; dup {
 				return fmt.Errorf("%w: only one attribute of type %s is allowed, found %q and %q", ErrInvalidSchemaDefinition, a.Type, first, a.Name)
@@ -622,6 +644,16 @@ func CheckIdentityRules(def SchemaDefinition) error {
 		}
 	}
 	return nil
+}
+
+// AvatarAttribute returns the realm's profile photo attribute definition when enabled.
+func (d SchemaDefinition) AvatarAttribute() (AttributeDefinition, bool) {
+	for _, a := range d.Attributes {
+		if a.Type == TypeAvatar {
+			return a, true
+		}
+	}
+	return AttributeDefinition{}, false
 }
 
 // SignsInWithEmail reports whether an e-mail attribute is a login identifier.
@@ -657,6 +689,9 @@ func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (A
 	for _, a := range d.Attributes {
 		if a.Name != attrName {
 			continue
+		}
+		if a.Type == TypeAvatar {
+			return AttributeDefinition{}, fmt.Errorf("%w: attribute %q of type %s cannot be released as a claim", ErrInvalidClaimSource, attrName, a.Type)
 		}
 		if a.Sensitive {
 			return AttributeDefinition{}, fmt.Errorf("%w: attribute %q is sensitive and cannot be released as a claim", ErrInvalidClaimSource, attrName)

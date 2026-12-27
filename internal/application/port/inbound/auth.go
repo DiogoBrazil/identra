@@ -37,6 +37,12 @@ type AuthUseCase interface {
 	DeleteOwnAccount(ctx context.Context, rl realmentity.Realm, sess authentity.Session, currentPassword, mfaCode string) error
 }
 
+// SelfRegistrationWithAvatar is optionally implemented by AuthUseCase providers that support
+// uploading an optional profile photo atomically during self-registration.
+type SelfRegistrationWithAvatar interface {
+	RegisterSelfWithAvatar(ctx context.Context, rl realmentity.Realm, attrs map[string]any, rawAvatar []byte, clientIP, authRequestID string) (identityentity.User, error)
+}
+
 // MFAUseCase manages TOTP enrollment, confirmation, verification, recovery codes, and disabling.
 type MFAUseCase interface {
 	EnrollTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName string) (authentity.TOTPEnrollment, error)

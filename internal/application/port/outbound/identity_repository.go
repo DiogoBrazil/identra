@@ -34,3 +34,11 @@ type IdentityRepository interface {
 	FindByLoginIdentifier(ctx context.Context, realmID uuid.UUID, version int, candidates []LoginCandidate) (identityentity.User, error)
 	SetEmailVerified(ctx context.Context, realmID, userID uuid.UUID, verified bool) (identityentity.User, error)
 }
+
+// UserAvatarRepository defines realm-isolated persistence for sanitized user profile photos.
+type UserAvatarRepository interface {
+	CreateUserWithAvatar(ctx context.Context, realmID uuid.UUID, user identityentity.User, uniqueEntries []identityentity.UniqueAttributeEntry, passwordHash string, avatar identityentity.Avatar) (identityentity.User, error)
+	GetAvatar(ctx context.Context, realmID, userID uuid.UUID) (identityentity.Avatar, error)
+	SetAvatar(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, avatar identityentity.Avatar) (identityentity.User, error)
+	RemoveAvatar(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int) (identityentity.User, string, error)
+}

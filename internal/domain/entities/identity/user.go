@@ -32,6 +32,8 @@ type User struct {
 	// EmailVerifiedAt is set once the user proved access to the realm e-mail attribute
 	// (verification link, password reset) or an administrator marked it verified.
 	EmailVerifiedAt *time.Time `json:"email_verified_at"`
+	// Avatar identifies the user's custom profile photo; nil means initials fallback.
+	Avatar *AvatarRef `json:"avatar"`
 }
 
 // EmailVerified reports whether the user's e-mail has been verified.

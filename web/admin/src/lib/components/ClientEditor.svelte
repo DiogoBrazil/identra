@@ -61,7 +61,7 @@
   const lines = (s: string) => s.split('\n').map((v) => v.trim()).filter(Boolean);
   const words = (s: string) => s.split(/\s+/).map((v) => v.trim()).filter(Boolean);
 
-  const claimSources = $derived(attributes.filter((a) => !a.sensitive));
+  const claimSources = $derived(attributes.filter((a) => !a.sensitive && a.type !== 'avatar'));
   const scopeList = $derived(words(allowedScopes));
   const confidential = $derived(editing?.client_type === 'confidential');
   const serviceAccountOn = $derived(confidential && serviceAccountEnabled);

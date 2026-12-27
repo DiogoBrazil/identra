@@ -25,7 +25,10 @@ import (
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
 
-var _ inbound.AuthUseCase = (*Service)(nil)
+var (
+	_ inbound.AuthUseCase                = (*Service)(nil)
+	_ inbound.SelfRegistrationWithAvatar = (*Service)(nil)
+)
 
 // ServiceDeps groups explicit dependencies for constructing an auth Service without setters.
 type ServiceDeps struct {
@@ -194,6 +197,10 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm
 }
 
 func (s *Service) RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs map[string]any, clientIP, authRequestID string) (identityentity.User, error) {
+	return s.RegisterSelfWithAvatar(ctx, rl, attrs, nil, clientIP, authRequestID)
+}
+
+func (s *Service) RegisterSelfWithAvatar(ctx context.Context, rl realmentity.Realm, attrs map[string]any, rawAvatar []byte, clientIP, authRequestID string) (identityentity.User, error) {
 	if !rl.Settings.SelfRegistrationEnabled || s.verify == nil || !s.verify.CanSend(rl) {
 		return identityentity.User{}, authentity.ErrRegistrationDisabled
 	}
@@ -211,7 +218,7 @@ func (s *Service) RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs 
 		return identityentity.User{}, authentity.ErrNoEmailAddress
 	}
 
-	user, err := s.identity.CreateUser(ctx, rl.ID, "self_registration", nil, attrs, "")
+	user, err := s.identity.CreateUserWithOptions(ctx, rl.ID, "self_registration", nil, attrs, "", inbound.CreateUserOptions{RawAvatar: rawAvatar})
 	if err != nil {
 		return identityentity.User{}, err
 	}

@@ -727,6 +727,11 @@ func (f *fakeIdentityUseCase) PublishSchema(_ context.Context, realmID uuid.UUID
 	list := f.schemas[realmID]
 	for i := range list {
 		if list[i].VersionNumber == versionNumber {
+			for j := range list {
+				if list[j].Status == identityentity.SchemaStatusPublished {
+					list[j].Status = identityentity.SchemaStatusArchived
+				}
+			}
 			now := time.Now().UTC()
 			list[i].Status = identityentity.SchemaStatusPublished
 			list[i].PublishedAt = &now

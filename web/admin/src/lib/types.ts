@@ -103,7 +103,7 @@ export interface AttributeDefinition {
   name: string;
   label: string;
   description?: string;
-  type: 'string' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime' | 'email' | 'phone' | 'cpf' | 'cnpj' | 'enum' | 'array';
+  type: 'string' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime' | 'email' | 'phone' | 'cpf' | 'cnpj' | 'enum' | 'array' | 'avatar';
   required: boolean;
   unique: boolean;
   searchable: boolean;
@@ -143,6 +143,11 @@ export interface SchemaImpactReport {
   affected_users_count: number;
 }
 
+/** Identifies a user's stored profile photo; the bytes are served by the avatar endpoint. */
+export interface UserAvatar {
+  sha256: string;
+}
+
 export interface User {
   id: string;
   realm_id: string;
@@ -155,6 +160,8 @@ export interface User {
   updated_at: string;
   /** Set once the user confirmed the realm e-mail attribute; null while unverified. */
   email_verified_at?: string | null;
+  /** null = no profile photo (initials fallback). */
+  avatar?: UserAvatar | null;
 }
 
 export interface CreatedUser extends User {

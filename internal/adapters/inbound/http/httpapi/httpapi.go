@@ -167,6 +167,18 @@ func WriteIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 		WriteProblem(w, r, http.StatusPreconditionFailed, "version_conflict", "User was modified concurrently")
 	case errors.Is(err, identityentity.ErrSchemaNotPublished):
 		WriteProblem(w, r, http.StatusPreconditionFailed, "schema_not_published", "Realm has no published user schema")
+	case errors.Is(err, identityentity.ErrAvatarNotFound):
+		WriteProblem(w, r, http.StatusNotFound, "avatar_not_found", "User has no profile photo")
+	case errors.Is(err, identityentity.ErrAvatarTooLarge):
+		WriteProblem(w, r, http.StatusRequestEntityTooLarge, "avatar_too_large", oneLine(err))
+	case errors.Is(err, identityentity.ErrUnsupportedAvatarFormat):
+		WriteProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_avatar_format", oneLine(err))
+	case errors.Is(err, identityentity.ErrInvalidAvatar):
+		WriteProblem(w, r, http.StatusBadRequest, "invalid_avatar", oneLine(err))
+	case errors.Is(err, identityentity.ErrAvatarNotEnabled):
+		WriteProblem(w, r, http.StatusConflict, "avatar_not_enabled", "Profile photo attribute is not enabled in the realm schema")
+	case errors.Is(err, identityentity.ErrAvatarNotEditable):
+		WriteProblem(w, r, http.StatusForbidden, "avatar_not_editable", "Profile photo cannot be edited by the user")
 	case errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrProfileTooLarge), errors.Is(err, identityentity.ErrAttributeNotEditable), errors.Is(err, identityentity.ErrEmailChangeRequiresVerification):
 		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 	default:

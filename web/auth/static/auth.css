@@ -1083,6 +1083,30 @@ body:has(.portal-shell) {
   font-size: 1.125rem;
   letter-spacing: -0.02em;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.portal-avatar.has-photo {
+  background: var(--surface-subtle);
+}
+
+.portal-avatar img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+}
+
+.portal-avatar img[hidden],
+.portal-avatar-initials[hidden] {
+  display: none;
+}
+
+.portal-avatar-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .portal-identity-meta {
@@ -2911,7 +2935,181 @@ form.is-submitting select {
 @media (forced-colors: active) {
   .portal-email-summary,
   .portal-pending-email,
-  .email-change-preview {
+  .email-change-preview,
+  .avatar-preview {
     border: 1px solid CanvasText;
+  }
+}
+
+/* Profile photo (avatar) picker — registration & account portal */
+.field-label-text {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* Always visually hidden (even on :focus/:active), unlike .visually-hidden which reveals skip links. */
+.avatar-file-input {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.avatar-account-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.avatar-inline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.avatar-upload-form,
+.avatar-remove-form {
+  margin: 0;
+}
+
+.avatar-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 0.875rem;
+}
+
+.avatar-picker-compact {
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.avatar-preview {
+  position: relative;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  aspect-ratio: 1;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.avatar-preview-sm {
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  font-size: 0.9rem;
+}
+
+.avatar-preview.has-photo {
+  background: var(--surface-subtle);
+  border-color: var(--account-accent-border, var(--border));
+}
+
+.avatar-preview-img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+}
+
+.avatar-preview-img[hidden],
+.avatar-preview-fallback[hidden] {
+  display: none;
+}
+
+.avatar-preview-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.avatar-picker-body {
+  flex: 1 1 11rem;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.avatar-picker-controls {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.avatar-btn {
+  width: auto;
+  inline-size: auto;
+  min-inline-size: 0;
+  min-block-size: 2.375rem;
+  padding: 0.45rem 0.875rem;
+  font-size: 0.8375rem;
+  font-weight: 500;
+}
+
+.avatar-file-label {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  margin: 0;
+}
+
+.avatar-file-input:focus-visible + .avatar-file-label {
+  outline: 3px solid var(--account-accent, var(--primary));
+  outline-offset: 2px;
+}
+
+.avatar-clear-btn[hidden],
+[data-avatar-submit][hidden] {
+  display: none;
+}
+
+.avatar-status {
+  margin: 0;
+  color: var(--text-secondary);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.avatar-hint {
+  margin: 0;
+}
+
+.avatar-error {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--danger-text);
+  line-height: 1.4;
+}
+
+.avatar-error[hidden],
+.avatar-status[hidden] {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .avatar-btn {
+    min-block-size: 2.75rem;
   }
 }

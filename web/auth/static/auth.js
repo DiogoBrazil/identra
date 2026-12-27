@@ -403,8 +403,202 @@
     });
   }
 
+  function initAvatarPickers() {
+    const MAX_BYTES = 2 * 1024 * 1024;
+    const MIN_SIDE = 64;
+    const MAX_SIDE = 4096;
+    const MAX_RATIO = 3;
+    const ACCEPTED = new Set(['image/png', 'image/jpeg', 'image/webp']);
+    const activeBlobURLs = new Set();
+
+    document.querySelectorAll('[data-avatar-picker]').forEach((root) => {
+      if (!(root instanceof HTMLElement)) return;
+      const mode = root.dataset.avatarPicker || 'register';
+      const input = root.querySelector('[data-avatar-input]');
+      const previewBox =
+        root.querySelector('[data-avatar-preview]') ||
+        (mode === 'account' ? document.querySelector('[data-sidebar-avatar]') : null);
+      const previewImg = previewBox ? previewBox.querySelector('[data-avatar-img]') : null;
+      const fallback = previewBox ? previewBox.querySelector('[data-avatar-fallback]') : null;
+      const chooseText = root.querySelector('[data-avatar-choose-text]');
+      const clearBtn = root.querySelector('[data-avatar-clear]');
+      const submitBtn = root.querySelector('[data-avatar-submit]');
+      const statusElLocal = root.querySelector('[data-avatar-status]');
+      const errorEl = root.querySelector('[data-avatar-error]');
+
+      if (!(input instanceof HTMLInputElement)) return;
+
+      const initialSrc = root.dataset.initialSrc || '';
+      let currentBlobURL = '';
+
+      if (mode === 'account' && submitBtn instanceof HTMLButtonElement) {
+        submitBtn.disabled = true;
+        submitBtn.hidden = true;
+      }
+
+      const revokeCurrent = () => {
+        if (currentBlobURL) {
+          URL.revokeObjectURL(currentBlobURL);
+          activeBlobURLs.delete(currentBlobURL);
+          currentBlobURL = '';
+        }
+      };
+
+      const setError = (msg) => {
+        if (errorEl instanceof HTMLElement) {
+          errorEl.textContent = msg;
+          errorEl.hidden = !msg;
+        }
+        if (msg) {
+          input.setAttribute('aria-invalid', 'true');
+        } else {
+          input.removeAttribute('aria-invalid');
+        }
+      };
+
+      const setStatus = (msg) => {
+        if (statusElLocal instanceof HTMLElement) {
+          statusElLocal.textContent = msg;
+          statusElLocal.hidden = !msg;
+        }
+      };
+
+      const restoreInitial = () => {
+        revokeCurrent();
+        if (previewImg instanceof HTMLImageElement) {
+          if (initialSrc) {
+            previewImg.src = initialSrc;
+            previewImg.hidden = false;
+            if (previewBox) previewBox.classList.add('has-photo');
+            if (fallback instanceof HTMLElement) fallback.hidden = true;
+          } else {
+            previewImg.removeAttribute('src');
+            previewImg.hidden = true;
+            if (previewBox) previewBox.classList.remove('has-photo');
+            if (fallback instanceof HTMLElement) fallback.hidden = false;
+          }
+        }
+        if (chooseText instanceof HTMLElement && chooseText.dataset.labelChoose) {
+          chooseText.textContent = chooseText.dataset.labelChoose;
+        }
+        if (clearBtn instanceof HTMLButtonElement) {
+          clearBtn.hidden = true;
+        }
+        if (mode === 'account' && submitBtn instanceof HTMLButtonElement) {
+          submitBtn.disabled = true;
+          submitBtn.hidden = true;
+        }
+        setStatus('');
+      };
+
+      const showErrorAndReset = (msg) => {
+        input.value = '';
+        restoreInitial();
+        setError(msg);
+      };
+
+      const readDimensions = (file) => {
+        if (typeof window.createImageBitmap === 'function') {
+          return window.createImageBitmap(file).then((bmp) => {
+            const dims = { width: bmp.width, height: bmp.height };
+            bmp.close();
+            return dims;
+          });
+        }
+        return new Promise((resolve, reject) => {
+          const url = URL.createObjectURL(file);
+          const img = new Image();
+          img.onload = () => {
+            URL.revokeObjectURL(url);
+            resolve({ width: img.naturalWidth, height: img.naturalHeight });
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error('invalid image'));
+          };
+          img.src = url;
+        });
+      };
+
+      input.addEventListener('change', async () => {
+        const file = input.files && input.files[0];
+        setError('');
+        if (!file) {
+          restoreInitial();
+          return;
+        }
+        if (file.type && !ACCEPTED.has(file.type)) {
+          showErrorAndReset(root.dataset.errType || 'Invalid image format.');
+          return;
+        }
+        if (file.size <= 0) {
+          showErrorAndReset(root.dataset.errInvalid || 'Invalid image.');
+          return;
+        }
+        if (file.size > MAX_BYTES) {
+          showErrorAndReset(root.dataset.errSize || 'Image exceeds 2 MiB.');
+          return;
+        }
+
+        let dims;
+        try {
+          dims = await readDimensions(file);
+        } catch {
+          showErrorAndReset(root.dataset.errInvalid || 'Invalid image.');
+          return;
+        }
+
+        const { width, height } = dims;
+        if (width < MIN_SIDE || height < MIN_SIDE || width > MAX_SIDE || height > MAX_SIDE) {
+          showErrorAndReset(root.dataset.errDims || 'Invalid image dimensions.');
+          return;
+        }
+        if (width > height * MAX_RATIO || height > width * MAX_RATIO) {
+          showErrorAndReset(root.dataset.errRatio || 'Image aspect ratio exceeds 3:1.');
+          return;
+        }
+
+        revokeCurrent();
+        currentBlobURL = URL.createObjectURL(file);
+        activeBlobURLs.add(currentBlobURL);
+        if (previewImg instanceof HTMLImageElement) {
+          previewImg.src = currentBlobURL;
+          previewImg.hidden = false;
+        }
+        if (previewBox) previewBox.classList.add('has-photo');
+        if (fallback instanceof HTMLElement) fallback.hidden = true;
+        if (chooseText instanceof HTMLElement && chooseText.dataset.labelChange) {
+          chooseText.textContent = chooseText.dataset.labelChange;
+        }
+        if (clearBtn instanceof HTMLButtonElement) {
+          clearBtn.hidden = false;
+        }
+        if (mode === 'account' && submitBtn instanceof HTMLButtonElement) {
+          submitBtn.disabled = false;
+          submitBtn.hidden = false;
+        }
+        const prefix = root.dataset.statusSelected || 'Selected';
+        setStatus(`${prefix}: ${file.name} (${width}×${height} px)`);
+      });
+
+      if (clearBtn instanceof HTMLButtonElement) {
+        clearBtn.addEventListener('click', () => {
+          input.value = '';
+          setError('');
+          restoreInitial();
+        });
+      }
+    });
+
+    window.addEventListener('pagehide', () => {
+      activeBlobURLs.forEach((u) => URL.revokeObjectURL(u));
+      activeBlobURLs.clear();
+    });
+  }
+
   initSuccessToasts();
   initDismissibleAlerts();
+  initAvatarPickers();
 
   window.addEventListener('pageshow', resetAll);
 })();

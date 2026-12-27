@@ -279,6 +279,27 @@ type Messages struct {
 	ResendVerifyUnavailable       string
 	NotificationsLabel            string
 	DismissAlertLabel             string
+	AvatarSectionHeading          string
+	AvatarOptionalBadge           string
+	AvatarFormatHint              string
+	AvatarChooseButton            string
+	AvatarChangeButton            string
+	AvatarSaveButton              string
+	AvatarRemoveButton            string
+	AvatarClearSelectionButton    string
+	AvatarLoadingSave             string
+	AvatarLoadingRemove           string
+	AvatarUpdatedSuccess          string
+	AvatarRemovedSuccess          string
+	AvatarTooLargeError           string
+	AvatarUnsupportedFormatError  string
+	AvatarInvalidError            string
+	AvatarRatioError              string
+	AvatarDimensionsError         string
+	AvatarMissingFileError        string
+	AvatarNotEditableError        string
+	AvatarNotEnabledError         string
+	AvatarSelectedStatus          string
 }
 
 var translations = map[string]Messages{
@@ -555,6 +576,27 @@ var translations = map[string]Messages{
 		ResendVerifyUnavailable:       "O reenvio de verificação de e-mail não está disponível neste domínio.",
 		NotificationsLabel:            "Notificações",
 		DismissAlertLabel:             "Fechar aviso",
+		AvatarSectionHeading:          "Foto de perfil",
+		AvatarOptionalBadge:           "Opcional",
+		AvatarFormatHint:              "PNG, JPEG ou WebP até 2 MiB · 64 a 4096 px (proporção até 3:1).",
+		AvatarChooseButton:            "Escolher foto",
+		AvatarChangeButton:            "Alterar foto",
+		AvatarSaveButton:              "Salvar foto",
+		AvatarRemoveButton:            "Remover foto",
+		AvatarClearSelectionButton:    "Desfazer seleção",
+		AvatarLoadingSave:             "Salvando foto…",
+		AvatarLoadingRemove:           "Removendo foto…",
+		AvatarUpdatedSuccess:          "Foto de perfil atualizada com sucesso.",
+		AvatarRemovedSuccess:          "Foto de perfil removida.",
+		AvatarTooLargeError:           "A foto excede o limite de 2 MiB. Escolha uma imagem menor.",
+		AvatarUnsupportedFormatError:  "Formato de imagem não aceito. Envie um arquivo PNG, JPEG ou WebP.",
+		AvatarInvalidError:            "Imagem inválida ou corrompida. Use PNG, JPEG ou WebP com lados entre 64 e 4096 px e proporção de até 3:1.",
+		AvatarRatioError:              "A proporção da imagem excede 3:1. Escolha uma foto mais próxima do formato quadrado.",
+		AvatarDimensionsError:         "Cada lado da imagem deve ter entre 64 e 4096 pixels.",
+		AvatarMissingFileError:        "Selecione uma foto antes de salvar.",
+		AvatarNotEditableError:        "A foto de perfil é gerenciada pelo administrador e não pode ser alterada aqui.",
+		AvatarNotEnabledError:         "O envio de foto de perfil não está habilitado neste domínio.",
+		AvatarSelectedStatus:          "Foto selecionada",
 	},
 	"en": {
 		AuthRequestFailed:             "We couldn't complete your sign-in request. Please try again.",
@@ -829,6 +871,27 @@ var translations = map[string]Messages{
 		ResendVerifyUnavailable:       "Verification e-mail resending is not available for this realm.",
 		NotificationsLabel:            "Notifications",
 		DismissAlertLabel:             "Dismiss notification",
+		AvatarSectionHeading:          "Profile photo",
+		AvatarOptionalBadge:           "Optional",
+		AvatarFormatHint:              "PNG, JPEG, or WebP up to 2 MiB · 64 to 4096 px (aspect ratio up to 3:1).",
+		AvatarChooseButton:            "Choose photo",
+		AvatarChangeButton:            "Change photo",
+		AvatarSaveButton:              "Save photo",
+		AvatarRemoveButton:            "Remove photo",
+		AvatarClearSelectionButton:    "Clear selection",
+		AvatarLoadingSave:             "Saving photo…",
+		AvatarLoadingRemove:           "Removing photo…",
+		AvatarUpdatedSuccess:          "Profile photo updated successfully.",
+		AvatarRemovedSuccess:          "Profile photo removed.",
+		AvatarTooLargeError:           "The photo exceeds the 2 MiB limit. Choose a smaller image.",
+		AvatarUnsupportedFormatError:  "Unsupported image format. Upload a PNG, JPEG, or WebP file.",
+		AvatarInvalidError:            "Invalid or damaged image. Use PNG, JPEG, or WebP between 64 and 4096 px per side with an aspect ratio up to 3:1.",
+		AvatarRatioError:              "Image aspect ratio exceeds 3:1. Choose a photo closer to a square.",
+		AvatarDimensionsError:         "Each side of the image must be between 64 and 4096 pixels.",
+		AvatarMissingFileError:        "Select a photo before saving.",
+		AvatarNotEditableError:        "Your profile photo is managed by the administrator and cannot be changed here.",
+		AvatarNotEnabledError:         "Profile photo uploads are not enabled for this realm.",
+		AvatarSelectedStatus:          "Selected photo",
 	},
 }
 

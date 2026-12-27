@@ -50,6 +50,7 @@
   const hasErrors = $derived(errors.all.length > 0);
   const currentLogin = $derived(others.find((a) => a.def.login_identifier));
   const isIdentityType = $derived(IDENTITY_TYPES.includes(draft.def.type));
+  const isAvatarType = $derived(draft.def.type === 'avatar');
   const existingNames = $derived(new Set(existingAttrs.map((a) => a.def.name)));
 
   export function openCreate(newKey: number, nextOrder: number) {
@@ -75,6 +76,15 @@
 
   function setType(t: AttrType) {
     draft.def.type = t;
+    if (t === 'avatar') {
+      draft.def.required = false;
+      draft.def.unique = false;
+      draft.def.login_identifier = false;
+      draft.def.searchable = false;
+      draft.def.sensitive = false;
+      draft.def.verification_required = false;
+      return;
+    }
     if (!LOGIN_TYPES.includes(t)) draft.def.login_identifier = false;
     if (IDENTITY_TYPES.includes(t)) draft.def.unique = true;
     else if (!UNIQUE_TYPES.includes(t)) draft.def.unique = false;
@@ -291,15 +301,15 @@
             Regras de negócio e segurança
           </legend>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.required} disabled={draft.def.login_identifier} />
-            <span>Obrigatório</span>
+            <input type="checkbox" bind:checked={draft.def.required} disabled={draft.def.login_identifier || isAvatarType} />
+            <span>Obrigatório{isAvatarType ? ' (foto de perfil é sempre opcional)' : ''}</span>
           </label>
           <label class="check-option">
             <input
               type="checkbox"
               checked={draft.def.unique || isIdentityType}
               onchange={(e) => { draft.def.unique = (e.currentTarget as HTMLInputElement).checked; }}
-              disabled={draft.def.login_identifier || isIdentityType || !UNIQUE_TYPES.includes(draft.def.type)}
+              disabled={draft.def.login_identifier || isIdentityType || isAvatarType || !UNIQUE_TYPES.includes(draft.def.type)}
             />
             <span>Valor único no domínio de identidade{isIdentityType ? ' (sempre, neste tipo)' : ''}</span>
           </label>
@@ -307,18 +317,18 @@
             <input
               type="checkbox"
               checked={draft.def.login_identifier}
-              disabled={!LOGIN_TYPES.includes(draft.def.type)}
+              disabled={!LOGIN_TYPES.includes(draft.def.type) || isAvatarType}
               onchange={(e) => setLoginIdentifier((e.currentTarget as HTMLInputElement).checked)}
             />
             <span>Identificador de login</span>
           </label>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.searchable} />
+            <input type="checkbox" bind:checked={draft.def.searchable} disabled={isAvatarType} />
             <span>Pesquisável na administração</span>
           </label>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.sensitive} />
-            <span>Sensível (nunca exportado em tokens)</span>
+            <input type="checkbox" bind:checked={draft.def.sensitive} disabled={isAvatarType} />
+            <span>Sensível (nunca exportado em tokens){isAvatarType ? ' — fotos nunca são exportadas em tokens' : ''}</span>
           </label>
           {#if draft.def.type === 'email' || draft.def.type === 'phone'}
             <label class="check-option">
@@ -478,6 +488,12 @@
               />
             </div>
           </div>
+        {:else if draft.def.type === 'avatar'}
+          <Alert
+            tone="info"
+            title="Validação e enquadramento automáticos"
+            message="Aceita PNG, JPEG ou WebP de até 2 MiB (detectado pela assinatura do arquivo), com lados entre 64 e 4096 px e proporção máxima de 3:1. O servidor corrige a orientação EXIF, faz recorte quadrado centralizado, redimensiona para até 256×256 px e regrava como PNG limpo."
+          />
         {:else}
           <Alert
             tone="info"

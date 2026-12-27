@@ -34,6 +34,7 @@ type Deps struct {
 	Admin        inbound.AdminUseCase
 	Realm        inbound.RealmUseCase
 	Identity     inbound.IdentityUseCase
+	UserAvatars  inbound.UserAvatarUseCase
 	Client       inbound.ClientUseCase
 	Audit        inbound.AuditUseCase
 	Key          inbound.KeyUseCase
@@ -52,6 +53,7 @@ type Handler struct {
 	adminSvc       inbound.AdminUseCase
 	realmSvc       inbound.RealmUseCase
 	identitySvc    inbound.IdentityUseCase
+	userAvatarSvc  inbound.UserAvatarUseCase
 	clientSvc      inbound.ClientUseCase
 	auditSvc       inbound.AuditUseCase
 	keySvc         inbound.KeyUseCase
@@ -66,10 +68,17 @@ type Handler struct {
 
 // NewHandler constructs the admin API HTTP handler with explicit dependencies.
 func NewHandler(deps Deps) *Handler {
+	userAvatars := deps.UserAvatars
+	if userAvatars == nil {
+		if ua, ok := deps.Identity.(inbound.UserAvatarUseCase); ok {
+			userAvatars = ua
+		}
+	}
 	return &Handler{
 		adminSvc:       deps.Admin,
 		realmSvc:       deps.Realm,
 		identitySvc:    deps.Identity,
+		userAvatarSvc:  userAvatars,
 		clientSvc:      deps.Client,
 		auditSvc:       deps.Audit,
 		keySvc:         deps.Key,

@@ -13,9 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
+	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -46,9 +48,10 @@ var (
 
 // Deps groups explicit dependencies for the SSR auth HTTP Handler.
 type Deps struct {
-	Auth     inbound.AuthUseCase
-	Identity inbound.IdentityUseCase
-	Realms   inbound.RealmReader
+	Auth        inbound.AuthUseCase
+	Identity    inbound.IdentityUseCase
+	UserAvatars inbound.UserAvatarUseCase
+	Realms      inbound.RealmReader
 	// Logos serves custom realm logos; nil serves none (pages show the default mark).
 	Logos     inbound.RealmLogoReader
 	FlowStore outbound.AuthFlowStore
@@ -76,6 +79,7 @@ type Handler struct {
 	logoMark       []byte
 	authSvc        inbound.AuthUseCase
 	identitySvc    inbound.IdentityUseCase
+	userAvatars    inbound.UserAvatarUseCase
 	realms         inbound.RealmReader
 	logos          inbound.RealmLogoReader
 	flowStore      outbound.AuthFlowStore
@@ -105,6 +109,12 @@ func NewHandler(deps Deps) (*Handler, error) {
 	authCSS, _ := fs.ReadFile(authweb.StaticFS(), "auth.css")
 	authJS, _ := fs.ReadFile(authweb.StaticFS(), "auth.js")
 	logoMark, _ := fs.ReadFile(authweb.StaticFS(), "logo-mark.png")
+	userAvatars := deps.UserAvatars
+	if userAvatars == nil {
+		if ua, ok := deps.Identity.(inbound.UserAvatarUseCase); ok {
+			userAvatars = ua
+		}
+	}
 	return &Handler{
 		authCSS:        authCSS,
 		authJS:         authJS,
@@ -113,6 +123,7 @@ func NewHandler(deps Deps) (*Handler, error) {
 		logoMark:       logoMark,
 		authSvc:        deps.Auth,
 		identitySvc:    deps.Identity,
+		userAvatars:    userAvatars,
 		realms:         deps.Realms,
 		logos:          deps.Logos,
 		flowStore:      deps.FlowStore,
@@ -165,6 +176,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /realms/{slug}/register", h.handleRegisterSubmit)
 	mux.HandleFunc("GET /realms/{slug}/account", h.handleAccountPage)
 	mux.HandleFunc("POST /realms/{slug}/account/profile", h.handleAccountProfile)
+	mux.HandleFunc("GET /realms/{slug}/account/avatar", h.handleAccountAvatarGet)
+	mux.HandleFunc("POST /realms/{slug}/account/avatar", h.handleAccountAvatarUpload)
+	mux.HandleFunc("POST /realms/{slug}/account/avatar/remove", h.handleAccountAvatarRemove)
 	mux.HandleFunc("POST /realms/{slug}/account/email/change", h.handleAccountEmailChangeRequest)
 	mux.HandleFunc("POST /realms/{slug}/account/email/resend", h.handleAccountEmailChangeResend)
 	mux.HandleFunc("POST /realms/{slug}/account/email/verify", h.handleAccountEmailVerify)
@@ -510,6 +524,7 @@ func (h *Handler) handleRegisterPage(w http.ResponseWriter, r *http.Request) {
 
 	data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 	data.Fields = buildSchemaFields(sv.Definition, nil, true)
+	data.AvatarField = buildRegisterAvatarField(sv.Definition, msg)
 	data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 	data.AuthRequestID = queryAuthRequestID(r)
 	h.render(w, r, http.StatusOK, "register.html", data)
@@ -525,12 +540,38 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.RegistrationDisabled)
 		return
 	}
-	if !h.verifyFormCSRF(r, nil) {
+	if !isSameOriginPost(r) {
 		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
+	isMultipart := isMultipartForm(r)
+	if isMultipart {
+		r.Body = http.MaxBytesReader(w, r.Body, identityentity.MaxAvatarUploadBytes+(512<<10))
+		if err := r.ParseMultipartForm(identityentity.MaxAvatarUploadBytes); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				sv, _ := h.identitySvc.GetPublishedSchema(r.Context(), rl.ID)
+				csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
+				data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
+				data.Fields = buildSchemaFields(sv.Definition, nil, true)
+				data.AvatarField = buildRegisterAvatarField(sv.Definition, msg)
+				data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
+				data.Error = msg.AvatarTooLargeError
+				h.render(w, r, http.StatusRequestEntityTooLarge, "register.html", data)
+				return
+			}
+			h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidForm)
+			return
+		}
+		if r.MultipartForm != nil {
+			defer func() { _ = r.MultipartForm.RemoveAll() }()
+		}
+	} else if err := r.ParseForm(); err != nil {
 		h.renderError(w, r, rl, msg, http.StatusBadRequest, msg.InvalidForm)
+		return
+	}
+	if !h.verifyFormCSRF(r, nil) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
 		return
 	}
 
@@ -546,6 +587,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
+		data.AvatarField = buildRegisterAvatarField(sv.Definition, msg)
 		data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 		data.AuthRequestID = authReqID
 		data.Error = msg.RegistrationGeneric
@@ -553,7 +595,33 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := h.authSvc.RegisterSelf(r.Context(), rl, attrs, h.clientIP(r), authReqID)
+	var rawAvatar []byte
+	if isMultipart {
+		var fileErr error
+		rawAvatar, fileErr = readOptionalAvatarFile(r, "avatar")
+		if fileErr != nil {
+			csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
+			data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
+			data.Fields = buildSchemaFields(sv.Definition, attrs, true)
+			data.AvatarField = buildRegisterAvatarField(sv.Definition, msg)
+			data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
+			data.AuthRequestID = authReqID
+			data.Error = avatarErrorMessage(msg, fileErr)
+			h.render(w, r, avatarErrorStatus(fileErr), "register.html", data)
+			return
+		}
+	}
+
+	var created identityentity.User
+	if len(rawAvatar) > 0 {
+		if regAvatar, ok := h.authSvc.(inbound.SelfRegistrationWithAvatar); ok {
+			created, err = regAvatar.RegisterSelfWithAvatar(r.Context(), rl, attrs, rawAvatar, h.clientIP(r), authReqID)
+		} else {
+			err = identityentity.ErrAvatarNotEnabled
+		}
+	} else {
+		created, err = h.authSvc.RegisterSelf(r.Context(), rl, attrs, h.clientIP(r), authReqID)
+	}
 	if err != nil && created.ID != uuid.Nil() {
 		// The account exists but the e-mail could not be queued; "forgot password" or a later
 		// sign-in attempt can still deliver a link, so the user gets the same confirmation page.
@@ -564,6 +632,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		csrfToken := h.ensureCSRFCookie(w, r, rl.Slug)
 		data := h.basePageData(rl, msg, msg.RegisterTitle, false, csrfToken)
 		data.Fields = buildSchemaFields(sv.Definition, attrs, true)
+		data.AvatarField = buildRegisterAvatarField(sv.Definition, msg)
 		data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 		data.AuthRequestID = authReqID
 
@@ -576,6 +645,9 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, authentity.ErrRateLimitUnavailable):
 			status = http.StatusServiceUnavailable
 			data.Error = msg.FormUnavailable
+		case isAvatarValidationError(err):
+			status = avatarErrorStatus(err)
+			data.Error = avatarErrorMessage(msg, err)
 		default:
 			// Anti-enumeration: ErrDuplicateAttribute and schema validation return the same generic error.
 			data.Error = msg.RegistrationGeneric
@@ -640,6 +712,10 @@ func accountNoticeMessage(notice string, msg authweb.Messages) string {
 		return msg.EmailChangeCancelledSuccess
 	case "email_changed":
 		return msg.EmailChangeConfirmedSuccess
+	case "avatar_updated":
+		return msg.AvatarUpdatedSuccess
+	case "avatar_removed":
+		return msg.AvatarRemovedSuccess
 	default:
 		return ""
 	}
@@ -706,6 +782,150 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.renderAccountWithTab(w, r, rl, sess, res.User, "profile", "", msg.SuccessSaved, nil)
+}
+
+func (h *Handler) handleAccountAvatarGet(w http.ResponseWriter, r *http.Request) {
+	rl, sess, user, ok := h.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	if !h.checkRawRateLimit(w, r, rl.ID, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
+	if user.Avatar == nil || h.userAvatars == nil {
+		http.NotFound(w, r)
+		return
+	}
+	sv, err := h.identitySvc.GetPublishedSchema(r.Context(), rl.ID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if attr, has := sv.Definition.AvatarAttribute(); !has || !attr.VisibleToUser {
+		http.NotFound(w, r)
+		return
+	}
+	etag := `"` + user.Avatar.SHA256 + `"`
+	hdr := w.Header()
+	hdr.Set("ETag", etag)
+	if r.URL.Query().Get("v") == user.Avatar.SHA256 {
+		hdr.Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else {
+		hdr.Set("Cache-Control", "private, no-cache")
+	}
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Content-Disposition", `inline; filename="avatar.png"`)
+	hdr.Set("Cross-Origin-Resource-Policy", "same-origin")
+	if match := r.Header.Get("If-None-Match"); match != "" && (match == etag || match == "*") {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	avatar, err := h.userAvatars.GetUserAvatar(r.Context(), rl.ID, user.ID)
+	if err != nil {
+		hdr.Del("ETag")
+		hdr.Del("Cache-Control")
+		http.NotFound(w, r)
+		return
+	}
+	hdr.Set("Content-Type", avatar.ContentType)
+	hdr.Set("Content-Length", strconv.Itoa(len(avatar.Data)))
+	_, _ = w.Write(avatar.Data)
+}
+
+func (h *Handler) handleAccountAvatarUpload(w http.ResponseWriter, r *http.Request) {
+	rl, sess, user, ok := h.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
+	if !isSameOriginPost(r) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, identityentity.MaxAvatarUploadBytes+(512<<10))
+	if err := r.ParseMultipartForm(identityentity.MaxAvatarUploadBytes); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", msg.AvatarTooLargeError, "", nil, "", http.StatusRequestEntityTooLarge)
+			return
+		}
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", msg.InvalidForm, "", nil, "", http.StatusBadRequest)
+		return
+	}
+	if r.MultipartForm != nil {
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
+	}
+	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if h.userAvatars == nil {
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", msg.AvatarNotEnabledError, "", nil, "", http.StatusForbidden)
+		return
+	}
+	raw, err := readOptionalAvatarFile(r, "avatar")
+	if err != nil {
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", avatarErrorMessage(msg, err), "", nil, "", avatarErrorStatus(err))
+		return
+	}
+	if len(raw) == 0 {
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", msg.AvatarMissingFileError, "", nil, "", http.StatusBadRequest)
+		return
+	}
+	ver, _ := strconv.Atoi(r.FormValue("version"))
+	if ver <= 0 {
+		ver = user.Version
+	}
+	if _, err := h.userAvatars.SetUserAvatar(r.Context(), rl.ID, auditentity.ActorUser, &user.ID, user.ID, ver, raw, true); err != nil {
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", avatarErrorMessage(msg, err), "", nil, "", avatarErrorStatus(err))
+		return
+	}
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=profile&notice=avatar_updated", http.StatusSeeOther)
+}
+
+func (h *Handler) handleAccountAvatarRemove(w http.ResponseWriter, r *http.Request) {
+	rl, sess, user, ok := h.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	msg := authweb.ResolveMessages(r, rl.Theme.DefaultLocale)
+	if !h.checkPageRateLimit(w, r, rl, msg, outbound.PolicyAuthAccountOps,
+		outbound.RateLimitSubject{Dimension: outbound.DimSession, Key: sess.ID.String()},
+		outbound.RateLimitSubject{Dimension: outbound.DimIPPrefix, Key: h.clientIP(r)},
+	) {
+		return
+	}
+	if !h.verifyFormCSRF(r, sess.CSRFTokenHash) {
+		h.renderError(w, r, rl, msg, http.StatusForbidden, msg.InvalidCSRF)
+		return
+	}
+	if h.userAvatars == nil {
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", msg.AvatarNotEnabledError, "", nil, "", http.StatusForbidden)
+		return
+	}
+	ver, _ := strconv.Atoi(r.FormValue("version"))
+	if ver <= 0 {
+		ver = user.Version
+	}
+	if _, err := h.userAvatars.RemoveUserAvatar(r.Context(), rl.ID, auditentity.ActorUser, &user.ID, user.ID, ver, true); err != nil {
+		if errors.Is(err, identityentity.ErrAvatarNotFound) {
+			http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=profile", http.StatusSeeOther)
+			return
+		}
+		h.renderAccountWithTabStatus(w, r, rl, sess, user, "profile", avatarErrorMessage(msg, err), "", nil, "", avatarErrorStatus(err))
+		return
+	}
+	http.Redirect(w, r, "/realms/"+url.PathEscape(rl.Slug)+"/account?tab=profile&notice=avatar_removed", http.StatusSeeOther)
 }
 
 func (h *Handler) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
@@ -1083,6 +1303,40 @@ func (h *Handler) renderAccountPage(w http.ResponseWriter, r *http.Request, rl r
 	}
 	data.Fields = allFields
 	data.DisplayName, data.PrimaryIdentifier, data.AvatarInitials = deriveAccountIdentity(sv.Definition, user)
+	if avatarAttr, hasAvatar := sv.Definition.AvatarAttribute(); hasAvatar && avatarAttr.VisibleToUser && h.userAvatars != nil {
+		label := avatarAttr.Label
+		if label == "" {
+			label = msg.AvatarSectionHeading
+		}
+		photoURL := ""
+		if user.Avatar != nil {
+			photoURL = "/realms/" + url.PathEscape(rl.Slug) + "/account/avatar?v=" + url.QueryEscape(user.Avatar.SHA256)
+		}
+		data.AvatarURL = photoURL
+		data.AccountAvatar = &accountAvatarView{
+			Label:       label,
+			Description: avatarAttr.Description,
+			HasPhoto:    photoURL != "",
+			PhotoURL:    photoURL,
+			Editable:    avatarAttr.EditableByUser,
+		}
+	}
+	step := 1
+	if data.AccountAvatar != nil {
+		data.AvatarStepNum = step
+		step++
+	}
+	if len(data.EditableFields) > 0 {
+		data.EditableStepNum = step
+		step++
+	}
+	if data.AccountEmail != nil {
+		data.EmailStepNum = step
+		step++
+	}
+	if len(data.ReadOnlyFields) > 0 {
+		data.ReadOnlyStepNum = step
+	}
 	data.MFAPolicyRequired = rl.Settings.MFARequired()
 	data.FreshRecoveryCodes = opts.FreshCodes
 	data.Error = opts.ErrMsg
@@ -1252,6 +1506,13 @@ type pageData struct {
 	DisplayName                 string
 	PrimaryIdentifier           string
 	AvatarInitials              string
+	AvatarURL                   string
+	AvatarField                 *avatarFieldView
+	AccountAvatar               *accountAvatarView
+	AvatarStepNum               int
+	EditableStepNum             int
+	EmailStepNum                int
+	ReadOnlyStepNum             int
 	EmailVerified               bool
 	MemberSince                 string
 	CurrentSessionAMR           string
@@ -1367,6 +1628,20 @@ type emailChangePreviewView struct {
 	NewEmail string
 }
 
+type avatarFieldView struct {
+	Name        string
+	Label       string
+	Description string
+}
+
+type accountAvatarView struct {
+	Label       string
+	Description string
+	HasPhoto    bool
+	PhotoURL    string
+	Editable    bool
+}
+
 func (h *Handler) basePageData(rl realmentity.Realm, msg authweb.Messages, title string, wide bool, csrfToken string) pageData {
 	hasTheme := safeHexCSS(rl.Theme.PrimaryColor) != "" || safeHexCSS(rl.Theme.BackgroundColor) != ""
 	var logoVersion string
@@ -1425,7 +1700,8 @@ func (h *Handler) renderWithFormAction(w http.ResponseWriter, status int, name s
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; img-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action "+formAction)
+	// img-src allows blob: so registration and account pages can show a local circular photo preview before upload.
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; img-src 'self' blob:; style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action "+formAction)
 	w.WriteHeader(status)
 	_ = tmpl.ExecuteTemplate(w, "layout.html", data)
 }
@@ -1450,7 +1726,7 @@ func buildSchemaFields(def identityentity.SchemaDefinition, values map[string]an
 		if forRegistration && !attr.OnRegistration() {
 			continue
 		}
-		if attr.Type == identityentity.TypeArray {
+		if attr.Type == identityentity.TypeArray || attr.Type == identityentity.TypeAvatar {
 			continue
 		}
 		fv := fieldView{
@@ -1533,7 +1809,7 @@ func parseSchemaFormAttributes(def identityentity.SchemaDefinition, r *http.Requ
 		if !onlyEditable && !attr.OnRegistration() {
 			continue
 		}
-		if attr.Type == identityentity.TypeArray {
+		if attr.Type == identityentity.TypeArray || attr.Type == identityentity.TypeAvatar {
 			continue
 		}
 		key := "attr_" + attr.Name
@@ -1616,4 +1892,105 @@ func generateCSRFToken() string {
 	buf := make([]byte, 32)
 	rand.Read(buf)
 	return base64.RawURLEncoding.EncodeToString(buf)
+}
+
+func isSameOriginPost(r *http.Request) bool {
+	if secFetch := r.Header.Get("Sec-Fetch-Site"); secFetch != "" && secFetch != "same-origin" && secFetch != "none" {
+		return false
+	}
+	return true
+}
+
+func isMultipartForm(r *http.Request) bool {
+	ct := r.Header.Get("Content-Type")
+	if ct == "" {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	return err == nil && mt == "multipart/form-data"
+}
+
+func buildRegisterAvatarField(def identityentity.SchemaDefinition, msg authweb.Messages) *avatarFieldView {
+	attr, ok := def.AvatarAttribute()
+	if !ok || !attr.OnRegistration() {
+		return nil
+	}
+	label := attr.Label
+	if label == "" {
+		label = msg.AvatarSectionHeading
+	}
+	return &avatarFieldView{
+		Name:        attr.Name,
+		Label:       label,
+		Description: attr.Description,
+	}
+}
+
+func readOptionalAvatarFile(r *http.Request, fieldName string) ([]byte, error) {
+	if r.MultipartForm == nil {
+		return nil, nil
+	}
+	f, hdr, err := r.FormFile(fieldName)
+	if err != nil {
+		if errors.Is(err, http.ErrMissingFile) {
+			return nil, nil
+		}
+		return nil, identityentity.ErrInvalidAvatar
+	}
+	defer func() { _ = f.Close() }()
+	// Browsers send an empty file part (filename == "", size == 0) when an optional file input is left blank.
+	if hdr != nil && hdr.Filename == "" && hdr.Size == 0 {
+		return nil, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, identityentity.MaxAvatarUploadBytes+1))
+	if err != nil {
+		return nil, identityentity.ErrInvalidAvatar
+	}
+	if len(raw) == 0 {
+		return nil, identityentity.ErrInvalidAvatar
+	}
+	if len(raw) > identityentity.MaxAvatarUploadBytes {
+		return nil, identityentity.ErrAvatarTooLarge
+	}
+	return raw, nil
+}
+
+func isAvatarValidationError(err error) bool {
+	return errors.Is(err, identityentity.ErrAvatarTooLarge) ||
+		errors.Is(err, identityentity.ErrUnsupportedAvatarFormat) ||
+		errors.Is(err, identityentity.ErrInvalidAvatar) ||
+		errors.Is(err, identityentity.ErrAvatarNotEnabled) ||
+		errors.Is(err, identityentity.ErrAvatarNotEditable)
+}
+
+func avatarErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, identityentity.ErrAvatarTooLarge):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, identityentity.ErrUnsupportedAvatarFormat):
+		return http.StatusUnsupportedMediaType
+	case errors.Is(err, identityentity.ErrAvatarNotEditable), errors.Is(err, identityentity.ErrAvatarNotEnabled):
+		return http.StatusForbidden
+	case errors.Is(err, identityentity.ErrUserConflict):
+		return http.StatusConflict
+	default:
+		return http.StatusBadRequest
+	}
+}
+
+func avatarErrorMessage(msg authweb.Messages, err error) string {
+	switch {
+	case errors.Is(err, identityentity.ErrAvatarTooLarge):
+		return msg.AvatarTooLargeError
+	case errors.Is(err, identityentity.ErrUnsupportedAvatarFormat):
+		return msg.AvatarUnsupportedFormatError
+	case errors.Is(err, identityentity.ErrAvatarNotEditable):
+		return msg.AvatarNotEditableError
+	case errors.Is(err, identityentity.ErrAvatarNotEnabled):
+		return msg.AvatarNotEnabledError
+	case errors.Is(err, identityentity.ErrUserConflict):
+		return msg.ProfileConflictError
+	default:
+		return msg.AvatarInvalidError
+	}
 }

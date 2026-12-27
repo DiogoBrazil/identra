@@ -106,11 +106,12 @@ func (r *AuthRepository) GetSessionByTokenHash(ctx context.Context, realmID uuid
 	var u identityentity.User
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var rawAttrs []byte
+		var avatarSHA *string
 		err := tx.QueryRow(ctx, `
 			SELECT s.id, s.realm_id, s.user_id, s.session_token_hash, s.csrf_token_hash,
 			       s.auth_time, s.amr, s.acr, s.user_agent_hash, s.expires_at, s.idle_expires_at,
 			       s.revoked_at, s.created_at,
-			       u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at, u.email_verified_at
+			       u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at, u.email_verified_at, u.avatar_sha256
 			FROM user_sessions s
 			JOIN users u ON u.realm_id = s.realm_id AND u.id = s.user_id
 			WHERE s.realm_id = $1 AND s.session_token_hash = $2
@@ -118,7 +119,7 @@ func (r *AuthRepository) GetSessionByTokenHash(ctx context.Context, realmID uuid
 			&s.ID, &s.RealmID, &s.UserID, &s.SessionTokenHash, &s.CSRFTokenHash,
 			&s.AuthTime, &s.AMR, &s.ACR, &s.UserAgentHash, &s.ExpiresAt, &s.IdleExpiresAt,
 			&s.RevokedAt, &s.CreatedAt,
-			&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt,
+			&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt, &avatarSHA,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -126,6 +127,7 @@ func (r *AuthRepository) GetSessionByTokenHash(ctx context.Context, realmID uuid
 			}
 			return fmt.Errorf("get user session: %w", err)
 		}
+		u.Avatar = avatarRef(avatarSHA)
 		return json.Unmarshal(rawAttrs, &u.Attributes)
 	})
 	return s, u, err

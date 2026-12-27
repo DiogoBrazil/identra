@@ -2,6 +2,7 @@ package adminhttp
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -29,6 +30,9 @@ func (h *Handler) registerIdentityRoutes(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/v1/admin/realms/{id}/users/{user_id}", h.requireAuth(true, h.handleUpdateUser))
 	mux.Handle("DELETE /api/v1/admin/realms/{id}/users/{user_id}", h.requireAuth(true, h.handleDeleteUser))
 	mux.Handle("POST /api/v1/admin/realms/{id}/users/{user_id}/send-verification", h.requireAuth(true, h.handleSendVerification))
+	mux.Handle("GET /api/v1/admin/realms/{id}/users/{user_id}/avatar", h.requireAuth(false, h.handleGetUserAvatar))
+	mux.Handle("PUT /api/v1/admin/realms/{id}/users/{user_id}/avatar", h.requireAuth(true, h.handlePutUserAvatar))
+	mux.Handle("DELETE /api/v1/admin/realms/{id}/users/{user_id}/avatar", h.requireAuth(true, h.handleDeleteUserAvatar))
 }
 
 func (h *Handler) authorizeRealmAccess(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor, action string) (uuid.UUID, bool) {
@@ -326,4 +330,105 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleGetUserAvatar(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeRealmAccess(w, r, actor, "get_user_avatar")
+	if !ok {
+		return
+	}
+	if h.userAvatarSvc == nil {
+		httpapi.WriteProblem(w, r, http.StatusNotFound, "avatar_not_found", "User has no profile photo")
+		return
+	}
+	userID, err := uuid.Parse(r.PathValue("user_id"))
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid user UUID")
+		return
+	}
+	avatar, err := h.userAvatarSvc.GetUserAvatar(r.Context(), realmID, userID)
+	if err != nil {
+		httpapi.WriteIdentityError(w, r, err)
+		return
+	}
+	etag := `"` + avatar.SHA256 + `"`
+	hdr := w.Header()
+	hdr.Set("ETag", etag)
+	hdr.Set("Cache-Control", "private, no-cache")
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Content-Disposition", `inline; filename="avatar.png"`)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	hdr.Set("Content-Type", avatar.ContentType)
+	hdr.Set("Content-Length", strconv.Itoa(len(avatar.Data)))
+	_, _ = w.Write(avatar.Data)
+}
+
+func (h *Handler) handlePutUserAvatar(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeRealmAccess(w, r, actor, "update_user_avatar")
+	if !ok {
+		return
+	}
+	if h.userAvatarSvc == nil {
+		httpapi.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "User avatar service not configured")
+		return
+	}
+	userID, err := uuid.Parse(r.PathValue("user_id"))
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid user UUID")
+		return
+	}
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
+	if !ok {
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required for optimistic concurrency")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, identityentity.MaxAvatarUploadBytes+1))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) || len(raw) > identityentity.MaxAvatarUploadBytes {
+		httpapi.WriteIdentityError(w, r, identityentity.ErrAvatarTooLarge)
+		return
+	}
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "Unable to read the uploaded image")
+		return
+	}
+	updated, err := h.userAvatarSvc.SetUserAvatar(r.Context(), realmID, auditentity.ActorAdministrator, &actor.AdminID, userID, expectedVersion, raw, false)
+	if err != nil {
+		httpapi.WriteIdentityError(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) handleDeleteUserAvatar(w http.ResponseWriter, r *http.Request, actor adminentity.SessionActor) {
+	realmID, ok := h.authorizeRealmAccess(w, r, actor, "delete_user_avatar")
+	if !ok {
+		return
+	}
+	if h.userAvatarSvc == nil {
+		httpapi.WriteProblem(w, r, http.StatusServiceUnavailable, "service_unavailable", "User avatar service not configured")
+		return
+	}
+	userID, err := uuid.Parse(r.PathValue("user_id"))
+	if err != nil {
+		httpapi.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid user UUID")
+		return
+	}
+	expectedVersion, ok := httpapi.ExpectedVersion(r.Header.Get("If-Match"), nil)
+	if !ok {
+		httpapi.WriteProblem(w, r, http.StatusPreconditionRequired, "version_required", "If-Match header is required for optimistic concurrency")
+		return
+	}
+	updated, err := h.userAvatarSvc.RemoveUserAvatar(r.Context(), realmID, auditentity.ActorAdministrator, &actor.AdminID, userID, expectedVersion, false)
+	if err != nil {
+		httpapi.WriteIdentityError(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
+	httpapi.WriteJSON(w, http.StatusOK, updated)
 }

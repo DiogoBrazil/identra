@@ -125,7 +125,26 @@
             {#each registerFields as f (f.name || f.display_order)}
               {@const previewID = `preview-register-${f.name || f.display_order}`}
               <div>
-                {#if f.type === 'boolean'}
+                {#if f.type === 'avatar'}
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="field-label mb-0">{f.label || f.name || 'Foto de perfil'}</span>
+                      <Badge tone="neutral" label="Opcional" />
+                    </div>
+                    {#if f.description}
+                      <span class="field-hint">{f.description}</span>
+                    {/if}
+                    <div class="flex items-center gap-3 rounded-lg border border-[#e3e2db] bg-white p-3">
+                      <span class="flex size-12 items-center justify-center rounded-full bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
+                        <Icon name="users" size={18} />
+                      </span>
+                      <div class="space-y-1">
+                        <span class="btn btn-secondary btn-sm pointer-events-none">Escolher foto</span>
+                        <span class="block text-[11px] text-[#656b75]">PNG, JPEG ou WebP até 2 MiB (64–4096 px, até 3:1)</span>
+                      </div>
+                    </div>
+                  </div>
+                {:else if f.type === 'boolean'}
                   <label class="check-option">
                     <input type="checkbox" />
                     <span>{f.label || f.name}</span>
@@ -180,8 +199,20 @@
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {#each editableAccountFields as f (f.name || f.display_order)}
                     {@const previewID = `preview-account-${f.name || f.display_order}`}
-                    <div class={f.type === 'boolean' ? 'sm:col-span-2' : ''}>
-                      {#if f.type === 'boolean'}
+                    <div class={f.type === 'boolean' || f.type === 'avatar' ? 'sm:col-span-2' : ''}>
+                      {#if f.type === 'avatar'}
+                        <div class="rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-3 flex flex-wrap items-center gap-3">
+                          <span class="flex size-14 items-center justify-center rounded-full bg-[#0d5c63] text-white text-sm font-bold shrink-0">US</span>
+                          <div class="space-y-1 min-w-0 flex-1">
+                            <p class="text-xs font-semibold text-[#141619]">{f.label || f.name || 'Foto de perfil'} <span class="font-normal text-[#656b75]">(opcional)</span></p>
+                            {#if f.description}<p class="text-[11px] text-[#656b75]">{f.description}</p>{/if}
+                            <div class="flex flex-wrap gap-1.5 pt-0.5">
+                              <span class="btn btn-secondary btn-sm pointer-events-none">Escolher foto</span>
+                              <span class="btn btn-primary btn-sm pointer-events-none">Salvar foto</span>
+                            </div>
+                          </div>
+                        </div>
+                      {:else if f.type === 'boolean'}
                         <div class="rounded-md border border-[#e3e2db] bg-[#f1f0eb] px-3 py-1.5">
                           <label class="check-option">
                             <input type="checkbox" />
@@ -237,7 +268,7 @@
                         {/if}
                       </dt>
                       <dd class="text-xs text-[#141619] font-mono">
-                        {f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'cnpj' ? '00.000.000/0000-00' : f.type === 'phone' ? '+5511999998888' : f.type === 'boolean' ? 'Sim' : 'Valor do atributo'}
+                        {f.type === 'avatar' ? 'Foto gerenciada pelo administrador' : f.type === 'email' ? 'nome@organizacao.com' : f.type === 'cpf' ? '000.000.000-00' : f.type === 'cnpj' ? '00.000.000/0000-00' : f.type === 'phone' ? '+5511999998888' : f.type === 'boolean' ? 'Sim' : 'Valor do atributo'}
                       </dd>
                     </div>
                   {/each}

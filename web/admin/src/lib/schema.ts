@@ -23,7 +23,7 @@ export const RESERVED = new Set([
   'iss', 'sub', 'aud', 'exp', 'iat', 'nbf', 'nonce', 'azp', 'auth_time', 'acr', 'amr', 'sid', 'jti', 'at_hash', 'c_hash',
   'id', 'realm_id', 'enabled', 'locked_until', 'schema_version', 'version', 'created_at', 'updated_at',
   'password', 'password_hash', 'totp_secret', 'totp_pending_secret', 'mfa_enabled',
-  'email_verified', 'email_verified_at', 'phone_number_verified', 'pending_email',
+  'email_verified', 'email_verified_at', 'phone_number_verified', 'pending_email', 'avatar_sha256',
   'is_global_admin', 'is_admin', 'role', 'roles', 'permissions', 'privileges', 'authorities', 'scopes'
 ]);
 
@@ -49,7 +49,8 @@ export const TYPE_OPTIONS: { value: AttrType; label: string }[] = [
   { value: 'date', label: 'Data' },
   { value: 'datetime', label: 'Data e hora' },
   { value: 'enum', label: 'Lista de opções' },
-  { value: 'array', label: 'Lista de valores' }
+  { value: 'array', label: 'Lista de valores' },
+  { value: 'avatar', label: 'Foto de perfil' }
 ];
 
 export const PRESETS: {
@@ -143,12 +144,28 @@ export const PRESETS: {
       searchable: true,
       editable_by_user: false
     }
+  },
+  {
+    id: 'avatar',
+    buttonLabel: '+ Foto de perfil',
+    def: {
+      name: 'avatar',
+      label: 'Foto de perfil',
+      type: 'avatar',
+      required: false,
+      unique: false,
+      searchable: false,
+      login_identifier: false,
+      visible_to_user: true,
+      editable_by_user: true,
+      description: 'Foto exibida na página de perfil do usuário.'
+    }
   }
 ];
 
-/** The attribute that already takes an identity type, if any. */
+/** The attribute that already takes a singleton type (identity types or avatar), if any. */
 export function identityTypeOwner(t: AttrType, others: EditableAttribute[]): EditableAttribute | undefined {
-  return IDENTITY_TYPES.includes(t) ? others.find((o) => o.def.type === t) : undefined;
+  return IDENTITY_TYPES.includes(t) || t === 'avatar' ? others.find((o) => o.def.type === t) : undefined;
 }
 
 export function typeLabel(t: AttrType): string {
@@ -248,16 +265,21 @@ export function normalizeSingleAttribute(a: EditableAttribute, displayOrder: num
     if (v.max_items != null) validation.max_items = v.max_items;
   }
 
+  const isAvatar = d.type === 'avatar';
   const out: AttributeDefinition = {
     ...d,
     name: d.name.trim(),
     label: d.label.trim(),
     description: d.description?.trim() || undefined,
-    unique: IDENTITY_TYPES.includes(d.type) || (UNIQUE_TYPES.includes(d.type) && (d.unique || d.login_identifier)),
+    required: isAvatar ? false : d.required,
+    unique: isAvatar ? false : IDENTITY_TYPES.includes(d.type) || (UNIQUE_TYPES.includes(d.type) && (d.unique || d.login_identifier)),
+    searchable: isAvatar ? false : d.searchable,
+    login_identifier: isAvatar ? false : d.login_identifier,
+    sensitive: isAvatar ? false : d.sensitive,
     editable_by_user: d.visible_to_user && d.editable_by_user,
-    verification_required: d.verification_required && (d.type === 'email' || d.type === 'phone'),
+    verification_required: !isAvatar && d.verification_required && (d.type === 'email' || d.type === 'phone'),
     display_order: displayOrder,
-    validation: Object.keys(validation).length ? validation : undefined
+    validation: !isAvatar && Object.keys(validation).length ? validation : undefined
   };
   if (out.required || out.show_on_registration !== false) {
     delete out.show_on_registration;
@@ -304,6 +326,14 @@ export function attributeErrorDetails(a: EditableAttribute, all: EditableAttribu
     identity.push(`Só pode haver um atributo do tipo ${typeLabel(d.type)}, e "${owner.def.name || owner.def.label}" já é desse tipo.`);
   }
 
+  if (d.type === 'avatar') {
+    if (d.required) {
+      rules.push('A foto de perfil é sempre opcional e não pode ser obrigatória.');
+    }
+    if (d.unique || d.login_identifier || d.searchable || d.verification_required) {
+      rules.push('A foto de perfil não pode ser única, pesquisável, verificável ou identificador de login.');
+    }
+  }
   if (d.login_identifier && !LOGIN_TYPES.includes(d.type)) {
     rules.push('Somente texto, e-mail, telefone, CPF ou CNPJ podem ser identificador de login.');
   }
@@ -391,7 +421,11 @@ export function computePendingImpact(published: SchemaVersion | null, attrs: Edi
   const current = new Set(attrs.map((a) => a.def.id).filter(Boolean));
   for (const old of published.definition.attributes) {
     if (!current.has(old.id)) {
-      notes.push(`"${old.name}" será removido: a publicação falha se algum usuário tiver valor nesse campo.`);
+      if (old.type === 'avatar') {
+        notes.push(`"${old.name}" (Foto de perfil) será desabilitada nas telas de cadastro e Minha Conta.`);
+      } else {
+        notes.push(`"${old.name}" será removido: a publicação falha se algum usuário tiver valor nesse campo.`);
+      }
     }
   }
   for (const a of attrs) {
