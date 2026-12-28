@@ -107,6 +107,7 @@ repetida (o `nonce` da assinatura é de uso único).
 | Token específico | `/revoke` (RFC 7009) |
 | Chaves de aplicação | Registrar nova, trocar o `kid`, revogar a antiga (efeito imediato) |
 | Chaves do Identra | Rotacionadas pelo administrador; APIs recarregam o JWKS ao ver `kid` novo |
+| URL externa de foto de perfil | Token opaco de 256 bits (`public_token`, sem `user_id`) rotacionado a cada upload; remover a foto ou desativar `public_url` invalida a URL anterior imediatamente (`404`) |
 
 ## Proteções do servidor
 
@@ -116,8 +117,14 @@ repetida (o `nonce` da assinatura é de uso único).
   não emite cabeçalhos CORS.
 - Isolamento e cache: todas as respostas trazem `Cross-Origin-Opener-Policy: same-origin` (faça o
   login por redirecionamento completo, não em popup dependente de `window.opener`) e
-  `Cross-Origin-Resource-Policy: same-origin` (chamadas CORS de SPAs continuam funcionando
-  normalmente). Respostas JSON de APIs incluem `Cache-Control: no-store`. Na confirmação de logout
+  `Cross-Origin-Resource-Policy: same-origin` por padrão (chamadas CORS de SPAs continuam
+  funcionando normalmente). Apenas os dois endpoints públicos de imagem sanitizada
+  (`/realms/{slug}/static/logo` e `/realms/{slug}/static/avatars/{token}`) enviam
+  `Cross-Origin-Resource-Policy: cross-origin` junto com
+  `Content-Security-Policy: default-src 'none'; sandbox` e `X-Content-Type-Options: nosniff`,
+  permitindo `<img src>` a partir de aplicações em outros domínios; o endpoint autenticado da
+  sessão (`/realms/{slug}/account/avatar`) permanece `same-origin` e `Cache-Control: private`.
+  Respostas JSON de APIs incluem `Cache-Control: no-store`. Na confirmação de logout
   (`/logout/confirm`), a diretiva `form-action` da CSP só permite `post_logout_redirect_uri`
   registrada para a aplicação.
 - Limite de taxa em todos os endpoints (OIDC, páginas de login/conta/MFA, API de gerenciamento com

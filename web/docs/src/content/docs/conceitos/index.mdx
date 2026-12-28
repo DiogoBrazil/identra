@@ -24,8 +24,12 @@ gerenciamento fica em `{emissor}/api/v1`.
 
 O perfil do usuário é definido pelos **atributos do usuário** do domínio, configurados e
 publicados em versões no console. Exatamente um atributo é o identificador de login, como o e-mail
-ou o CPF. Cada domínio tem no máximo um atributo dos tipos e-mail, telefone, CPF e CNPJ, sempre
-únicos no domínio. Os demais podem ser obrigatórios, únicos ou sensíveis. Atributos sensíveis nunca são enviados em tokens.
+ou o CPF. Cada domínio tem no máximo um atributo dos tipos e-mail, telefone, CPF, CNPJ (sempre
+únicos no domínio) e foto de perfil (`avatar`, sempre opcional, com sanitização automática para PNG
+quadrado de até 256×256 px). Os demais podem ser obrigatórios, únicos ou sensíveis. Atributos
+sensíveis nunca são enviados em tokens; na foto de perfil, o domínio pode optar por disponibilizar
+uma URL externa revogável (`public_url`) para `avatar.url` na API de gerenciamento e para a
+declaração OIDC `picture`.
 
 O identificador estável de um usuário é o `sub`: um UUID gerado pelo Identra. Use-o como chave
 nos seus sistemas. O e-mail pode mudar; o `sub`, não.
@@ -87,9 +91,9 @@ mesma ou em outra aplicação do domínio, não pede senha de novo. Encerrar a s
 revoga os tokens de atualização e os tokens de acesso emitidos nela. Um token de acesso JWT
 validado localmente pela API continua aceito até expirar; por isso a validade dele é curta.
 
-O usuário gerencia perfil, senha, MFA, sessões ativas e, quando ativada no domínio, a autoexclusão
-da conta em `{emissor}/account`. Alterações sensíveis exigem reautenticação reforçada (senha atual
-e código TOTP, se ativo).
+O usuário gerencia perfil (incluindo foto de perfil, quando habilitada no domínio), senha, MFA,
+sessões ativas e, quando ativada no domínio, a autoexclusão da conta em `{emissor}/account`.
+Alterações sensíveis exigem reautenticação reforçada (senha atual e código TOTP, se ativo).
 
 ## Autenticação multifator (MFA)
 

@@ -54,6 +54,7 @@ type Deps struct {
 	Idempotency  outbound.IdempotencyStore
 	Clients      inbound.ClientUseCase
 	Identity     inbound.IdentityUseCase
+	UserAvatars  inbound.UserAvatarUseCase
 	Realms       inbound.RealmUseCase
 	Verification inbound.VerificationUseCase
 	Recovery     inbound.PasswordResetIssuer
@@ -83,6 +84,11 @@ type Principal struct {
 func NewHandler(deps Deps) *Handler {
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
+	}
+	if deps.UserAvatars == nil {
+		if ua, ok := deps.Identity.(inbound.UserAvatarUseCase); ok {
+			deps.UserAvatars = ua
+		}
 	}
 	h := &Handler{deps: deps, mux: http.NewServeMux()}
 	h.registerUserRoutes()

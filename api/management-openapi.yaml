@@ -215,6 +215,33 @@ paths:
         "428": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
+  /users/{user_id}/avatar:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    get:
+      tags: [Users]
+      summary: Download a user's profile photo
+      description: >
+        Requires identra:users:read. Returns the user's sanitized square PNG profile photo with an
+        ETag matching avatar.sha256 (supporting If-None-Match / 304 Not Modified) and
+        Cache-Control: private, no-cache. Available regardless of whether the realm enables
+        public_url on its avatar attribute.
+      responses:
+        "200":
+          description: Sanitized user profile photo (PNG, at most 256x256 px).
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "304": { description: Not Modified (ETag matched If-None-Match). }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/TemporarilyUnavailable" }
   /users/{user_id}/send-invite:
     parameters:
       - $ref: "#/components/parameters/UserID"
@@ -403,7 +430,7 @@ paths:
       summary: Get the realm
       description: Requires identra:realm:read.
       responses:
-        "200": { description: "The realm, in the Admin API format. login_without_email (read-only) tells that users sign in with an attribute other than the e-mail, so an unverified e-mail does not block access." }
+        "200": { description: "The realm, in the Admin API format, plus logo.url (when a custom logo exists, pointing to {issuer}/static/logo?v={sha256} with Cross-Origin-Resource-Policy: cross-origin). login_without_email (read-only) tells that users sign in with an attribute other than the e-mail, so an unverified e-mail does not block access." }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -517,6 +544,20 @@ components:
       description: The resource version.
       schema: { type: string }
   schemas:
+    UserAvatar:
+      type: object
+      required: [sha256]
+      properties:
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        url:
+          type: string
+          format: uri
+          description: >
+            Opaque, revocable public URL ({issuer}/static/avatars/{token}) suitable for cross-origin
+            <img src>. Present only when the realm opts into public_url on its avatar attribute;
+            rotates on every photo upload and returns 404 immediately on removal or opt-out.
     User:
       type: object
       properties:
@@ -527,6 +568,10 @@ components:
         schema_version: { type: integer }
         version: { type: integer }
         email_verified_at: { type: [string, "null"], format: date-time }
+        avatar:
+          oneOf:
+            - $ref: "#/components/schemas/UserAvatar"
+            - type: "null"
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     Problem:

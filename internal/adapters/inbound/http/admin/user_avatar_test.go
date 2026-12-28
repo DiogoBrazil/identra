@@ -43,6 +43,17 @@ func (f *fakeAvatarIdentity) GetUserAvatar(_ context.Context, realmID, userID uu
 	return av, nil
 }
 
+func (f *fakeAvatarIdentity) GetUserAvatarByPublicToken(_ context.Context, realmID uuid.UUID, publicToken string) (identityentity.Avatar, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for uid := range f.users[realmID] {
+		if av, ok := f.avatars[uid]; ok && av.PublicToken == publicToken {
+			return av, nil
+		}
+	}
+	return identityentity.Avatar{}, identityentity.ErrAvatarNotFound
+}
+
 func (f *fakeAvatarIdentity) SetUserAvatar(ctx context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, userID uuid.UUID, expectedVersion int, raw []byte, selfEdit bool) (identityentity.User, error) {
 	sv, err := f.GetPublishedSchema(ctx, realmID)
 	if err != nil {

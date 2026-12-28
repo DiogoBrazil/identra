@@ -319,8 +319,46 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 	case "logo":
 		h.serveRealmLogo(w, r)
 	default:
+		if token, ok := strings.CutPrefix(file, "avatars/"); ok && !strings.Contains(token, "/") {
+			h.servePublicUserAvatar(w, r, token)
+			return
+		}
 		http.NotFound(w, r)
 	}
+}
+
+// servePublicUserAvatar serves a user's sanitized profile photo by opaque 256-bit token when
+// the realm is active and opts into public_url on its avatar attribute. Every upload rotates
+// the token, so responses are safely immutable and old URLs immediately return 404.
+func (h *Handler) servePublicUserAvatar(w http.ResponseWriter, r *http.Request, token string) {
+	rl, ok := h.resolveActiveRealm(w, r)
+	if !ok {
+		return
+	}
+	if h.userAvatars == nil || !identityentity.ValidAvatarPublicToken(token) {
+		http.NotFound(w, r)
+		return
+	}
+	avatar, err := h.userAvatars.GetUserAvatarByPublicToken(r.Context(), rl.ID, token)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	etag := `"` + avatar.SHA256 + `"`
+	hdr := w.Header()
+	hdr.Set("ETag", etag)
+	hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Content-Disposition", `inline; filename="avatar.png"`)
+	hdr.Set("Cross-Origin-Resource-Policy", "cross-origin")
+	if match := r.Header.Get("If-None-Match"); match != "" && (match == etag || match == "*") {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	hdr.Set("Content-Type", avatar.ContentType)
+	hdr.Set("Content-Length", strconv.Itoa(len(avatar.Data)))
+	_, _ = w.Write(avatar.Data)
 }
 
 // serveRealmLogo serves the realm's sanitized logo. The image is public, like the sign-in page;
@@ -364,7 +402,7 @@ func (h *Handler) setLogoHeaders(w http.ResponseWriter, r *http.Request, sha, et
 	hdr.Set("X-Content-Type-Options", "nosniff")
 	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	hdr.Set("Content-Disposition", `inline; filename="logo.png"`)
-	hdr.Set("Cross-Origin-Resource-Policy", "same-origin")
+	hdr.Set("Cross-Origin-Resource-Policy", "cross-origin")
 }
 
 func (h *Handler) resolveActiveRealm(w http.ResponseWriter, r *http.Request) (realmentity.Realm, bool) {

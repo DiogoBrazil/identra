@@ -34,6 +34,17 @@ var (
 // new image, so it also versions the public logo URL.
 type LogoRef struct {
 	SHA256 string `json:"sha256"`
+	URL    string `json:"url,omitempty"`
+}
+
+// LogoPublicURL returns the versioned public URL for a realm logo under issuer,
+// or an empty string when issuer or sha256 is empty.
+func LogoPublicURL(issuer, sha256 string) string {
+	issuer = strings.TrimRight(issuer, "/")
+	if issuer == "" || sha256 == "" {
+		return ""
+	}
+	return issuer + "/static/logo?v=" + sha256
 }
 
 // Logo is a sanitized realm logo: decoded, size-checked and re-encoded, so its bytes are a

@@ -23,7 +23,7 @@ export const RESERVED = new Set([
   'iss', 'sub', 'aud', 'exp', 'iat', 'nbf', 'nonce', 'azp', 'auth_time', 'acr', 'amr', 'sid', 'jti', 'at_hash', 'c_hash',
   'id', 'realm_id', 'enabled', 'locked_until', 'schema_version', 'version', 'created_at', 'updated_at',
   'password', 'password_hash', 'totp_secret', 'totp_pending_secret', 'mfa_enabled',
-  'email_verified', 'email_verified_at', 'phone_number_verified', 'pending_email', 'avatar_sha256',
+  'email_verified', 'email_verified_at', 'phone_number_verified', 'pending_email', 'avatar_sha256', 'avatar_public_token',
   'is_global_admin', 'is_admin', 'role', 'roles', 'permissions', 'privileges', 'authorities', 'scopes'
 ]);
 
@@ -284,6 +284,11 @@ export function normalizeSingleAttribute(a: EditableAttribute, displayOrder: num
   if (out.required || out.show_on_registration !== false) {
     delete out.show_on_registration;
   }
+  if (isAvatar && d.public_url) {
+    out.public_url = true;
+  } else {
+    delete out.public_url;
+  }
   return out;
 }
 
@@ -444,6 +449,13 @@ export function computePendingImpact(published: SchemaVersion | null, attrs: Edi
     }
     if (!old.sensitive && a.def.sensitive) {
       notes.push(`"${a.def.name}" passa a ser sensível: deixa de poder ser enviado em tokens.`);
+    }
+    if (a.def.type === 'avatar') {
+      if (!old.public_url && a.def.public_url) {
+        notes.push(`"${a.def.name}" passará a disponibilizar URL externa revogável (avatar.url e claim OIDC picture) para aplicações.`);
+      } else if (old.public_url && !a.def.public_url) {
+        notes.push(`"${a.def.name}" deixará de disponibilizar URL externa: links públicos anteriores retornam 404 imediatamente.`);
+      }
     }
   }
   return notes;

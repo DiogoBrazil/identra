@@ -144,10 +144,34 @@ Para quem mantém o cadastro dos próprios usuários e usa o Identra só para id
   e-mail (`422`), e aplica o mesmo limite por usuário dos reenvios feitos pela tela de login.
 - Depois de `sessions/revoke`, um JWT de acesso já emitido vale até expirar.
 
+## Foto de perfil do usuário e logotipo do domínio
+
+Para exibir o logotipo do domínio e a foto de perfil do usuário nos frontends das aplicações (ou
+salvar as URLs nas tabelas locais do seu serviço):
+
+| Recurso | Endpoint / campo | Acesso |
+|---|---|---|
+| Logotipo do domínio | `logo.url` em `GET /realm` (`{emissor}/static/logo?v={sha256}`) | Público (`Cross-Origin-Resource-Policy: cross-origin`, cache `immutable` para `v` atual) |
+| Foto do usuário (download autenticado) | `GET /users/{user_id}/avatar` | Conta de serviço com `identra:users:read` (`image/png`, `ETag`/`304`, `Cache-Control: private, no-cache`); disponível mesmo com `public_url` desativada |
+| Foto do usuário (URL externa, opt-in) | `avatar.url` em `GET /users` e `GET /users/{user_id}` (`{emissor}/static/avatars/{token}`) | Público somente quando o atributo `avatar` do domínio habilita **Disponibilizar URL externa para aplicações** (`public_url: true`); `Cross-Origin-Resource-Policy: cross-origin` e cache `immutable` |
+
+- **Padrão seguro (`public_url: false`):** sem habilitar a opção no atributo `avatar` do domínio,
+  `avatar.url` é omitido (retornando apenas `avatar.sha256`), a claim OIDC `picture` não é emitida
+  e `/static/avatars/{token}` responde `404`.
+- **Rotação e revogação imediata:** o `{token}` é aleatório de 256 bits (não expõe `user_id`) e
+  muda a cada nova foto. Ao trocar ou remover a foto, ou desativar `public_url`, a URL anterior
+  passa a responder `404` imediatamente. Atualize a URL salva no banco local sempre que receber um
+  novo valor via `/userinfo` (claim `picture`) ou sincronização em `GET /users` (comparando
+  `avatar.sha256`).
+- **Somente leitura para contas de serviço:** o envio e a remoção de fotos de usuários acontecem
+  exclusivamente pelo próprio usuário (em `{emissor}/register` e `{emissor}/account`) ou por um
+  administrador no console.
+
 ## O que uma conta de serviço não pode fazer
 
-Gerenciar credenciais de aplicações, criar ou alterar contas de serviço, alterar a si mesma e
-trocar o logotipo do domínio são operações reservadas aos administradores no console. A cada
+Gerenciar credenciais de aplicações, criar ou alterar contas de serviço, alterar a si mesma,
+alterar ou remover fotos de perfil de usuários e trocar o logotipo do domínio são operações
+reservadas aos administradores no console (e ao próprio usuário, no caso da foto). A cada
 chamada o Identra confere de novo a aplicação, as chaves e as permissões: desativar a aplicação,
 revogar uma chave ou retirar uma permissão vale imediatamente.
 

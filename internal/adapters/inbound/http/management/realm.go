@@ -8,6 +8,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
@@ -26,7 +27,7 @@ func (h *Handler) getRealm(w http.ResponseWriter, r *http.Request, p Principal) 
 		return
 	}
 	w.Header().Set("ETag", httpapi.VersionETag(rl.Version))
-	httpapi.WriteJSON(w, http.StatusOK, rl)
+	httpapi.WriteJSON(w, http.StatusOK, decorateRealm(r, rl))
 }
 
 type updateRealmRequest struct {
@@ -61,5 +62,19 @@ func (h *Handler) updateRealm(w http.ResponseWriter, r *http.Request, p Principa
 		return
 	}
 	w.Header().Set("ETag", httpapi.VersionETag(updated.Version))
-	httpapi.WriteJSON(w, http.StatusOK, updated)
+	httpapi.WriteJSON(w, http.StatusOK, decorateRealm(r, updated))
+}
+
+func decorateRealm(r *http.Request, rl realmentity.Realm) realmentity.Realm {
+	if rl.Logo == nil {
+		return rl
+	}
+	rc, ok := oidcentity.RealmFromContext(r.Context())
+	if !ok || rc.Issuer == "" {
+		return rl
+	}
+	logo := *rl.Logo
+	logo.URL = realmentity.LogoPublicURL(rc.Issuer, logo.SHA256)
+	rl.Logo = &logo
+	return rl
 }

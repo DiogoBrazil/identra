@@ -53,6 +53,11 @@ func (e *avatarTestEnv) RegisterSelfWithAvatar(ctx context.Context, rl realmenti
 		if err != nil {
 			return identityentity.User{}, err
 		}
+		tok, err := identityentity.NewAvatarPublicToken()
+		if err != nil {
+			return identityentity.User{}, err
+		}
+		av.PublicToken = tok
 		sanitized = &av
 	}
 	u, err := e.CreateUserWithOptions(ctx, rl.ID, "self_registration", nil, attrs, "", inbound.CreateUserOptions{})
@@ -61,7 +66,7 @@ func (e *avatarTestEnv) RegisterSelfWithAvatar(ctx context.Context, rl realmenti
 	}
 	if sanitized != nil {
 		e.mu.Lock()
-		u.Avatar = &identityentity.AvatarRef{SHA256: sanitized.SHA256}
+		u.Avatar = &identityentity.AvatarRef{SHA256: sanitized.SHA256, PublicToken: sanitized.PublicToken}
 		e.users[u.ID] = u
 		e.avatars[u.ID] = *sanitized
 		e.mu.Unlock()
@@ -86,6 +91,21 @@ func (e *avatarTestEnv) GetUserAvatar(_ context.Context, realmID, userID uuid.UU
 	return av, nil
 }
 
+func (e *avatarTestEnv) GetUserAvatarByPublicToken(_ context.Context, realmID uuid.UUID, publicToken string) (identityentity.Avatar, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	attr, ok := e.schema.Definition.AvatarAttribute()
+	if !ok || !attr.PublicURL {
+		return identityentity.Avatar{}, identityentity.ErrAvatarNotFound
+	}
+	for uid, av := range e.avatars {
+		if u, ok := e.users[uid]; ok && u.RealmID == realmID && av.PublicToken == publicToken {
+			return av, nil
+		}
+	}
+	return identityentity.Avatar{}, identityentity.ErrAvatarNotFound
+}
+
 func (e *avatarTestEnv) SetUserAvatar(_ context.Context, realmID uuid.UUID, _ string, _ *uuid.UUID, userID uuid.UUID, expectedVersion int, raw []byte, selfEdit bool) (identityentity.User, error) {
 	e.mu.Lock()
 	sv := e.schema
@@ -101,6 +121,11 @@ func (e *avatarTestEnv) SetUserAvatar(_ context.Context, realmID uuid.UUID, _ st
 	if err != nil {
 		return identityentity.User{}, err
 	}
+	tok, err := identityentity.NewAvatarPublicToken()
+	if err != nil {
+		return identityentity.User{}, err
+	}
+	av.PublicToken = tok
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	u, ok := e.users[userID]
@@ -110,7 +135,7 @@ func (e *avatarTestEnv) SetUserAvatar(_ context.Context, realmID uuid.UUID, _ st
 	if u.Version != expectedVersion {
 		return identityentity.User{}, identityentity.ErrUserConflict
 	}
-	u.Avatar = &identityentity.AvatarRef{SHA256: av.SHA256}
+	u.Avatar = &identityentity.AvatarRef{SHA256: av.SHA256, PublicToken: av.PublicToken}
 	u.Version++
 	e.users[userID] = u
 	e.avatars[userID] = av
@@ -393,5 +418,118 @@ func TestRegistrationAndAccountProfileAvatarFlows(t *testing.T) {
 	mux.ServeHTTP(wRO, reqRO)
 	if wRO.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when avatar is read-only, got %d", wRO.Code)
+	}
+}
+
+func TestPublicUserAvatarEndpointLifecycleAndHeaders(t *testing.T) {
+	env := newAvatarTestEnv()
+	rl := env.realm
+	env.schema.Definition.Attributes = append(env.schema.Definition.Attributes, identityentity.AttributeDefinition{
+		ID:             uuid.NewV7(),
+		Name:           "avatar",
+		Label:          "Foto de perfil",
+		Type:           identityentity.TypeAvatar,
+		VisibleToUser:  true,
+		EditableByUser: true,
+		PublicURL:      false,
+	})
+
+	h, err := NewHandler(Deps{
+		Auth:         env,
+		Identity:     env,
+		UserAvatars:  env,
+		Realms:       mapRealmReader{rl.Slug: rl},
+		Verification: env,
+		CookieSecure: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	u, err := env.CreateUserWithOptions(context.Background(), rl.ID, "admin", nil, map[string]any{"email": "pub@example.com", "name": "Pub"}, "", inbound.CreateUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err = env.SetUserAvatar(context.Background(), rl.ID, "admin", nil, u.ID, u.Version, makeAvatarPNG(t, 128, 128, 0x33), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstToken := u.Avatar.PublicToken
+	if !identityentity.ValidAvatarPublicToken(firstToken) {
+		t.Fatalf("invalid generated token: %q", firstToken)
+	}
+
+	// 1. Default public_url=false: endpoint must return 404.
+	wDisabled := get(mux, "/realms/acme/static/avatars/"+firstToken)
+	if wDisabled.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when public_url=false, got %d", wDisabled.Code)
+	}
+
+	// 2. Enable public_url=true: returns 200 with cross-origin + immutable + sandbox CSP, and 304 on ETag.
+	env.mu.Lock()
+	for i := range env.schema.Definition.Attributes {
+		if env.schema.Definition.Attributes[i].Type == identityentity.TypeAvatar {
+			env.schema.Definition.Attributes[i].PublicURL = true
+		}
+	}
+	env.mu.Unlock()
+
+	wOK := get(mux, "/realms/acme/static/avatars/"+firstToken)
+	if wOK.Code != http.StatusOK || wOK.Body.Len() == 0 {
+		t.Fatalf("expected 200 PNG, got %d len=%d", wOK.Code, wOK.Body.Len())
+	}
+	for name, want := range map[string]string{
+		"Content-Type":                 "image/png",
+		"X-Content-Type-Options":       "nosniff",
+		"Content-Security-Policy":      "default-src 'none'; sandbox",
+		"Cross-Origin-Resource-Policy": "cross-origin",
+		"Cache-Control":                "public, max-age=31536000, immutable",
+		"ETag":                         `"` + u.Avatar.SHA256 + `"`,
+	} {
+		if got := wOK.Header().Get(name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
+
+	w304 := get(mux, "/realms/acme/static/avatars/"+firstToken, "If-None-Match", `"`+u.Avatar.SHA256+`"`)
+	if w304.Code != http.StatusNotModified || w304.Body.Len() != 0 {
+		t.Fatalf("expected 304 Not Modified, got %d len=%d", w304.Code, w304.Body.Len())
+	}
+
+	// 3. Invalid token syntax and nested paths return 404.
+	for _, bad := range []string{"short", "bad/nested", "invalid$token$12345678901234567890123456789"} {
+		if w := get(mux, "/realms/acme/static/avatars/"+bad); w.Code != http.StatusNotFound {
+			t.Fatalf("bad token %q: expected 404, got %d", bad, w.Code)
+		}
+	}
+
+	// 4. Replacing photo rotates token: old URL immediately returns 404, new URL returns 200.
+	u, err = env.SetUserAvatar(context.Background(), rl.ID, "admin", nil, u.ID, u.Version, makeAvatarPNG(t, 128, 128, 0x88), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondToken := u.Avatar.PublicToken
+	if secondToken == firstToken {
+		t.Fatal("expected public token to rotate on upload")
+	}
+	if wOld := get(mux, "/realms/acme/static/avatars/"+firstToken); wOld.Code != http.StatusNotFound {
+		t.Fatalf("old token after rotation: expected 404, got %d", wOld.Code)
+	}
+	if wNew := get(mux, "/realms/acme/static/avatars/"+secondToken); wNew.Code != http.StatusOK {
+		t.Fatalf("new token after rotation: expected 200, got %d", wNew.Code)
+	}
+
+	// 5. Turning public_url back off revokes the active URL immediately.
+	env.mu.Lock()
+	for i := range env.schema.Definition.Attributes {
+		if env.schema.Definition.Attributes[i].Type == identityentity.TypeAvatar {
+			env.schema.Definition.Attributes[i].PublicURL = false
+		}
+	}
+	env.mu.Unlock()
+	if wOff := get(mux, "/realms/acme/static/avatars/"+secondToken); wOff.Code != http.StatusNotFound {
+		t.Fatalf("after turning public_url off: expected 404, got %d", wOff.Code)
 	}
 }

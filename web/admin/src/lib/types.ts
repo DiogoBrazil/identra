@@ -66,6 +66,7 @@ export interface RealmTheme {
 /** Identifies the realm's custom logo; the bytes are served by the logo endpoints. */
 export interface RealmLogo {
   sha256: string;
+  url?: string;
 }
 
 export interface Realm {
@@ -112,6 +113,8 @@ export interface AttributeDefinition {
   visible_to_user: boolean;
   /** Absent means shown; required attributes are always shown on the registration page. */
   show_on_registration?: boolean;
+  /** Avatar attributes only: opt-in opaque revocable URL for applications and OIDC picture claim. */
+  public_url?: boolean;
   sensitive: boolean;
   verification_required: boolean;
   validation?: AttributeValidation;
@@ -146,6 +149,7 @@ export interface SchemaImpactReport {
 /** Identifies a user's stored profile photo; the bytes are served by the avatar endpoint. */
 export interface UserAvatar {
   sha256: string;
+  url?: string;
 }
 
 export interface User {

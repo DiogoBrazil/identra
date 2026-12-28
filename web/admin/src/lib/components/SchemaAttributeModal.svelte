@@ -89,6 +89,7 @@
     if (IDENTITY_TYPES.includes(t)) draft.def.unique = true;
     else if (!UNIQUE_TYPES.includes(t)) draft.def.unique = false;
     if (t !== 'email' && t !== 'phone') draft.def.verification_required = false;
+    delete draft.def.public_url;
   }
 
   function setLoginIdentifier(on: boolean) {
@@ -328,8 +329,21 @@
           </label>
           <label class="check-option">
             <input type="checkbox" bind:checked={draft.def.sensitive} disabled={isAvatarType} />
-            <span>Sensível (nunca exportado em tokens){isAvatarType ? ' — fotos nunca são exportadas em tokens' : ''}</span>
+            <span>Sensível (nunca exportado em tokens){isAvatarType ? ' — controlado pela opção de URL externa abaixo' : ''}</span>
           </label>
+          {#if isAvatarType}
+            <label class="check-option">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.def.public_url)}
+                onchange={(e) => { draft.def.public_url = (e.currentTarget as HTMLInputElement).checked; }}
+              />
+              <span>Disponibilizar URL externa para aplicações (<code class="code-pill">avatar.url</code> e claim OIDC <code class="code-pill">picture</code>)</span>
+            </label>
+            <p class="pt-1 text-xs text-[#656b75] leading-relaxed">
+              Gera uma URL com token aleatório de 256 bits (sem expor o ID do usuário) para uso em <code class="code-pill">&lt;img src&gt;</code>. A URL rotaciona a cada nova foto e é revogada imediatamente ao remover a foto ou desmarcar esta opção.
+            </p>
+          {/if}
           {#if draft.def.type === 'email' || draft.def.type === 'phone'}
             <label class="check-option">
               <input type="checkbox" bind:checked={draft.def.verification_required} />

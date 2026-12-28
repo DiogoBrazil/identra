@@ -42,3 +42,66 @@ func TestCustomClaimsFromEditableAttributes(t *testing.T) {
 		t.Fatal("an editable e-mail that is not verified must be withheld")
 	}
 }
+
+func TestPictureClaimFromAvatarPublicURL(t *testing.T) {
+	const avatarURL = "https://sso.example.com/realms/acme/static/avatars/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	makeSchema := func(publicURL bool, extra ...identityentity.AttributeDefinition) *identityentity.SchemaDefinition {
+		attrs := []identityentity.AttributeDefinition{
+			{Name: "email", Type: identityentity.TypeEmail, VisibleToUser: true},
+			{Name: "avatar", Type: identityentity.TypeAvatar, VisibleToUser: true, PublicURL: publicURL},
+		}
+		attrs = append(attrs, extra...)
+		return &identityentity.SchemaDefinition{Attributes: attrs}
+	}
+
+	var client cliententity.Client
+	client.Settings.StandardClaimsInIDToken = true
+
+	// 1. Released under profile scope when public_url=true and AvatarPublicURL is set.
+	sub := ClaimSubject{
+		Schema:          makeSchema(true),
+		Attributes:      map[string]any{"email": "ana@example.com"},
+		AvatarPublicURL: avatarURL,
+	}
+	if got := BuildClaims(sub, client, []string{"openid", "profile"}, cliententity.DestinationUserInfo); got["picture"] != avatarURL {
+		t.Fatalf("userinfo picture = %v, want %q", got["picture"], avatarURL)
+	}
+	if got := BuildClaims(sub, client, []string{"openid", "profile"}, cliententity.DestinationIDToken); got["picture"] != avatarURL {
+		t.Fatalf("id_token picture = %v, want %q", got["picture"], avatarURL)
+	}
+	// Access token standard claims disabled by default.
+	if got := BuildClaims(sub, client, []string{"openid", "profile"}, cliententity.DestinationAccessToken); got["picture"] != nil {
+		t.Fatalf("access_token must not carry picture when StandardClaimsInAccessToken is false: %v", got)
+	}
+
+	// 2. Requires profile scope.
+	if got := BuildClaims(sub, client, []string{"openid", "email"}, cliententity.DestinationUserInfo); got["picture"] != nil {
+		t.Fatalf("picture must not be released without profile scope: %v", got)
+	}
+
+	// 3. Withheld when public_url=false even if AvatarPublicURL is populated.
+	subDisabled := sub
+	subDisabled.Schema = makeSchema(false)
+	if got := BuildClaims(subDisabled, client, []string{"openid", "profile"}, cliententity.DestinationUserInfo); got["picture"] != nil {
+		t.Fatalf("picture must not be released when public_url=false: %v", got)
+	}
+
+	// 4. Withheld when StandardClaims is explicitly empty ({}).
+	subNoStd := sub
+	subNoStd.Realm = realmentity.Settings{StandardClaims: map[string]string{}}
+	if got := BuildClaims(subNoStd, client, []string{"openid", "profile"}, cliententity.DestinationUserInfo); got["picture"] != nil {
+		t.Fatalf("picture must not be released when StandardClaims is explicitly empty: %v", got)
+	}
+
+	// 5. Explicit string attribute mapped to picture takes precedence.
+	subOverride := ClaimSubject{
+		Schema:          makeSchema(true, identityentity.AttributeDefinition{Name: "custom_pic", Type: identityentity.TypeString}),
+		Attributes:      map[string]any{"email": "ana@example.com", "custom_pic": "https://cdn.example.com/u.png"},
+		Realm:           realmentity.Settings{StandardClaims: map[string]string{"picture": "custom_pic"}},
+		AvatarPublicURL: avatarURL,
+	}
+	if got := BuildClaims(subOverride, client, []string{"openid", "profile"}, cliententity.DestinationUserInfo); got["picture"] != "https://cdn.example.com/u.png" {
+		t.Fatalf("explicit picture mapping should take precedence, got %v", got["picture"])
+	}
+}

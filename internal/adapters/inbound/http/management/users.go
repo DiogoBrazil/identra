@@ -3,6 +3,7 @@ package management
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"uuid"
 
@@ -14,12 +15,14 @@ import (
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
 func (h *Handler) registerUserRoutes() {
 	h.mux.Handle("GET /api/v1/users", h.requirePermission(cliententity.PermissionUsersRead, h.listUsers))
 	h.mux.Handle("GET /api/v1/users/{user_id}", h.requirePermission(cliententity.PermissionUsersRead, h.getUser))
+	h.mux.Handle("GET /api/v1/users/{user_id}/avatar", h.requirePermission(cliententity.PermissionUsersRead, h.getUserAvatar))
 	h.mux.Handle("POST /api/v1/users", h.requirePermission(cliententity.PermissionUsersWrite, h.createUser))
 	h.mux.Handle("PATCH /api/v1/users/{user_id}", h.requirePermission(cliententity.PermissionUsersWrite, h.updateUser))
 	h.mux.Handle("DELETE /api/v1/users/{user_id}", h.requirePermission(cliententity.PermissionUsersWrite, h.deleteUser))
@@ -42,7 +45,47 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request, p Principal)
 		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to list users")
 		return
 	}
+	if hasAvatarToken(users) {
+		sv, err := h.deps.Identity.GetPublishedSchema(r.Context(), p.RealmID)
+		if err != nil {
+			httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to load user schema")
+			return
+		}
+		for i := range users {
+			users[i] = decorateUser(r, sv.Definition, users[i])
+		}
+	}
 	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"items": users})
+}
+
+func (h *Handler) getUserAvatar(w http.ResponseWriter, r *http.Request, p Principal) {
+	userID, ok := pathUUID(w, r, "user_id", "Invalid user UUID")
+	if !ok {
+		return
+	}
+	if h.deps.UserAvatars == nil {
+		httpapi.WriteProblem(w, r, http.StatusNotFound, "avatar_not_found", "User has no profile photo")
+		return
+	}
+	avatar, err := h.deps.UserAvatars.GetUserAvatar(r.Context(), p.RealmID, userID)
+	if err != nil {
+		httpapi.WriteIdentityError(w, r, err)
+		return
+	}
+	etag := `"` + avatar.SHA256 + `"`
+	hdr := w.Header()
+	hdr.Set("ETag", etag)
+	hdr.Set("Cache-Control", "private, no-cache")
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Content-Disposition", `inline; filename="avatar.png"`)
+	if match := r.Header.Get("If-None-Match"); match != "" && (match == etag || match == "*") {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	hdr.Set("Content-Type", avatar.ContentType)
+	hdr.Set("Content-Length", strconv.Itoa(len(avatar.Data)))
+	_, _ = w.Write(avatar.Data)
 }
 
 func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -186,7 +229,34 @@ func (h *Handler) masked(w http.ResponseWriter, r *http.Request, realmID uuid.UU
 		httpapi.WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Failed to load user schema")
 		return identityentity.User{}, false
 	}
-	return u.Masked(sv.Definition), true
+	return decorateUser(r, sv.Definition, u.Masked(sv.Definition)), true
+}
+
+func hasAvatarToken(users []identityentity.User) bool {
+	for _, u := range users {
+		if u.Avatar != nil && u.Avatar.PublicToken != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func decorateUser(r *http.Request, def identityentity.SchemaDefinition, u identityentity.User) identityentity.User {
+	if u.Avatar == nil || u.Avatar.PublicToken == "" {
+		return u
+	}
+	attr, ok := def.AvatarAttribute()
+	if !ok || !attr.PublicURL {
+		return u
+	}
+	rc, ok := oidcentity.RealmFromContext(r.Context())
+	if !ok || rc.Issuer == "" {
+		return u
+	}
+	av := *u.Avatar
+	av.URL = identityentity.AvatarPublicURL(rc.Issuer, av.PublicToken)
+	u.Avatar = &av
+	return u
 }
 
 // maxEmailLookupLen bounds the address accepted by the e-mail lookup (RFC 5321 path limit).
@@ -232,7 +302,7 @@ func (h *Handler) findUserByEmail(w http.ResponseWriter, r *http.Request, p Prin
 	default:
 		// Another login identifier may hold the same text; only the e-mail attribute counts.
 		if stored, _ := u.Attributes[attr].(string); strings.EqualFold(strings.TrimSpace(stored), email) {
-			items = append(items, u.Masked(sv.Definition))
+			items = append(items, decorateUser(r, sv.Definition, u.Masked(sv.Definition)))
 		}
 	}
 	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"items": items})

@@ -62,7 +62,7 @@ var (
 	// refusing one of these names there would lock every user of that realm out.
 	reservedNewAttributeNames = []string{
 		"totp_pending_secret", "mfa_enabled", "email_verified", "email_verified_at",
-		"phone_number_verified", "pending_email", "avatar_sha256",
+		"phone_number_verified", "pending_email", "avatar_sha256", "avatar_public_token",
 		"is_admin", "permissions", "privileges", "authorities", "scopes",
 	}
 
@@ -108,6 +108,10 @@ type AttributeDefinition struct {
 	// ShowOnRegistration controls whether an optional attribute appears in self-registration.
 	// nil keeps the legacy behaviour (shown). Required attributes are always shown.
 	ShowOnRegistration *bool `json:"show_on_registration,omitempty"`
+	// PublicURL (avatar attributes only) opts into serving user profile photos at an opaque,
+	// revocable URL (/realms/{slug}/static/avatars/{token}), exposing avatar.url in the
+	// Management API and releasing the OIDC picture claim under the profile scope.
+	PublicURL bool `json:"public_url,omitempty"`
 }
 
 // OnRegistration reports whether the attribute is collected by the self-registration form.
@@ -208,6 +212,9 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 			// Schema omits this property and rejects arbitrary JSON payloads under its name.
 			byName[attr.Name] = *attr
 			continue
+		}
+		if attr.PublicURL {
+			return nil, fmt.Errorf("%w: public_url is only supported on avatar attributes", ErrInvalidSchemaDefinition)
 		}
 
 		if attr.LoginIdentifier {

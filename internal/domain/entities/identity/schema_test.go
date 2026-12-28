@@ -250,14 +250,40 @@ func TestAvatarAttributeRules(t *testing.T) {
 		t.Fatalf("expected ErrInvalidSchemaDefinition for duplicate avatar attributes, got %v", err)
 	}
 
-	// Internal column name avatar_sha256 is reserved for new attributes.
-	reserved := SchemaDefinition{
+	// Internal column names avatar_sha256 and avatar_public_token are reserved for new attributes.
+	for _, reservedName := range []string{"avatar_sha256", "avatar_public_token"} {
+		reserved := SchemaDefinition{
+			Attributes: []AttributeDefinition{
+				baseEmail,
+				{Name: reservedName, Label: "Reserved", Type: TypeString},
+			},
+		}
+		if err := CheckNewAttributeNames(nil, reserved); !errors.Is(err, ErrReservedAttributeName) {
+			t.Fatalf("expected ErrReservedAttributeName for %s, got %v", reservedName, err)
+		}
+	}
+
+	// public_url is allowed on avatar attributes and rejected on every other type.
+	withPublic := SchemaDefinition{
 		Attributes: []AttributeDefinition{
 			baseEmail,
-			{Name: "avatar_sha256", Label: "Digest", Type: TypeString},
+			{Name: "avatar", Label: "Foto", Type: TypeAvatar, VisibleToUser: true, PublicURL: true},
 		},
 	}
-	if err := CheckNewAttributeNames(nil, reserved); !errors.Is(err, ErrReservedAttributeName) {
-		t.Fatalf("expected ErrReservedAttributeName for avatar_sha256, got %v", err)
+	compiledPub, err := PrepareAndCompile(withPublic)
+	if err != nil {
+		t.Fatalf("PrepareAndCompile avatar with public_url=true: %v", err)
+	}
+	if a, ok := compiledPub.Definition.AvatarAttribute(); !ok || !a.PublicURL {
+		t.Fatalf("expected AvatarAttribute().PublicURL == true, got (%+v, %v)", a, ok)
+	}
+	invalidPublic := SchemaDefinition{
+		Attributes: []AttributeDefinition{
+			baseEmail,
+			{Name: "bio", Label: "Bio", Type: TypeString, PublicURL: true},
+		},
+	}
+	if _, err := PrepareAndCompile(invalidPublic); !errors.Is(err, ErrInvalidSchemaDefinition) {
+		t.Fatalf("expected ErrInvalidSchemaDefinition for public_url on string attribute, got %v", err)
 	}
 }

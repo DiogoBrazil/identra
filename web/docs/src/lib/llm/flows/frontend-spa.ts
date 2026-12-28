@@ -270,7 +270,8 @@ ${fromExample('spa-typescript/src/oidc/client.ts', 'verify-id-token')}
 - **Limitação do DPoP diante de XSS:** o vínculo DPoP com chave não exportável impede que um atacante **exfiltre** o token e o utilize fora do navegador da vítima, mas **não impede** que um script XSS rodando dentro da própria página assine novas provas usando a API \`crypto.subtle\`. Por isso, aplique **Content-Security-Policy (CSP)** estrita, sanitize HTML e minimize scripts de terceiros.
 
 ### Etapa 20 — Consulta ao \`/userinfo\`
-- **Objetivo:** obter declarações padrão (\`name\`, \`email\`, \`email_verified\`, \`phone_number\`, etc.) e personalizadas mapeadas para \`userinfo\`.
+- **Objetivo:** obter declarações padrão (\`name\`, \`email\`, \`email_verified\`, \`phone_number\`, \`picture\`, etc.) e personalizadas mapeadas para \`userinfo\`.
+- **Foto de perfil (\`picture\`):** quando o domínio habilita o atributo \`avatar\` com \`public_url: true\` e o escopo \`profile\` é concedido, \`/userinfo\` retorna \`picture\` com a URL opaca revogável \`{emissor}/static/avatars/{token}\` (\`Cross-Origin-Resource-Policy: cross-origin\`, pronta para \`<img src>\`). A URL muda a cada troca de foto e retorna \`404\` imediatamente ao remover a foto ou desativar \`public_url\`.
 - **Requisitos do Identra e validações obrigatórias:** aceita \`GET\` ou \`POST\` com \`Authorization: DPoP <access_token>\` e prova DPoP nova com \`ath\` (não exige nonce; recusa \`?access_token=\` na query). Sempre inspecione \`WWW-Authenticate\` em \`401\` (nunca renove em \`invalid_dpop_proof\`), valide \`profile.sub === session.claims.sub\` (OIDC Core §5.3.4) e confira \`email_verified === true\` antes de confiar no e-mail em domínios cujo login não é o e-mail.
 
 ${fromExample('spa-typescript/src/oidc/client.ts', 'userinfo')}

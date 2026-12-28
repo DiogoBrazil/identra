@@ -557,7 +557,10 @@
                     {#if a.def.sensitive}
                       <Badge tone="warning" icon="lock" label="Sensível" />
                     {/if}
-                    {#if !errs.length && !a.def.login_identifier && !a.def.required && !a.def.unique && !a.def.sensitive}
+                    {#if a.def.type === 'avatar' && a.def.public_url}
+                      <Badge tone="brand" label="URL externa" />
+                    {/if}
+                    {#if !errs.length && !a.def.login_identifier && !a.def.required && !a.def.unique && !a.def.sensitive && !(a.def.type === 'avatar' && a.def.public_url)}
                       <span class="text-xs text-[#656b75]">Opcional</span>
                     {/if}
                   </div>

@@ -64,14 +64,23 @@ export function schemaText(s: Any | undefined, depth = 0): string {
 		const req: string[] = s.required ?? [];
 		return Object.entries<Any>(s.properties)
 			.map(([k, v]) => {
-				const d = deref(v)!;
-				const type = d.properties
+				const raw = deref(v)!;
+				let d = raw;
+				let nullable = false;
+				if (Array.isArray(raw.oneOf)) {
+					const variants = raw.oneOf.map((x: Any) => deref(x)!);
+					nullable = variants.some((x: Any) => x.type === 'null');
+					const nonNull = variants.find((x: Any) => x.type !== 'null');
+					if (nonNull) d = nonNull;
+				}
+				const baseType = d.properties
 					? 'object'
 					: d.type === 'array'
 						? 'array'
 						: Array.isArray(d.type)
 							? d.type.join(' | ')
 							: (d.type ?? 'object');
+				const type = nullable && !baseType.includes('null') ? `${baseType} | null` : baseType;
 				const extra = [
 					d.format,
 					d.enum && `enum: ${d.enum.join(' | ')}`,
@@ -170,7 +179,7 @@ const REALM_ENTITY_SCHEMA = `id (required): string (uuid)
 slug (required): string
 display_name (required): string
 subtitle (required): string (max 60)
-logo (required): { sha256: string } | null
+logo (required): { sha256: string, url?: string } | null — url aponta para {emissor}/static/logo?v={sha256} (CORP: cross-origin)
 status (required): string (enum: active | disabled)
 login_without_email (required): boolean (readOnly)
 settings (required): RealmSettings
@@ -289,14 +298,19 @@ export function managementApiMarkdown(): string {
 				lines.push('```');
 			}
 
-			const okEntries = Object.entries<Any>(o.op.responses).filter(([code]) => code.startsWith('2'));
-			const errCodes = Object.keys(o.op.responses).filter((code) => !code.startsWith('2'));
+			const okEntries = Object.entries<Any>(o.op.responses).filter(
+				([code]) => code.startsWith('2') || code === '304',
+			);
+			const errCodes = Object.keys(o.op.responses).filter(
+				(code) => !code.startsWith('2') && code !== '304',
+			);
 			lines.push('');
 			for (const [code, rawRes] of okEntries) {
 				const res = deref(rawRes)!;
 				const headers = res.headers ? Object.keys(res.headers).join(', ') : '';
+				const binaryType = !res.content?.['application/json'] && res.content ? Object.keys(res.content)[0] : '';
 				lines.push(
-					`Resposta \`${code}\`: ${compactText(res.description)}${headers ? ` (headers: ${headers})` : ''}`,
+					`Resposta \`${code}\`: ${compactText(res.description)}${binaryType ? ` (\`${binaryType}\`)` : ''}${headers ? ` (headers: ${headers})` : ''}`,
 				);
 				const resSchema = res.content?.['application/json']?.schema;
 				if (resSchema) {

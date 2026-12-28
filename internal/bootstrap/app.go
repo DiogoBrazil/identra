@@ -305,6 +305,7 @@ func RunServe() error {
 		Idempotency:    secStore,
 		Clients:        clientUC,
 		Identity:       identityUC,
+		UserAvatars:    identityUC,
 		Realms:         realmUC,
 		Verification:   verificationUC,
 		Recovery:       recoveryUC,

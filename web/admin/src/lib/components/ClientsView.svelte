@@ -25,9 +25,10 @@
     globalAdmin: boolean;
     realmID: string;
     realmSlug?: string;
+    realmLogoSHA?: string;
   }
 
-  let { globalAdmin, realmID, realmSlug = '' }: Props = $props();
+  let { globalAdmin, realmID, realmSlug = '', realmLogoSHA = '' }: Props = $props();
 
   const clientSkeletonCols: SkeletonColumn[] = [
     { label: 'Nome', kind: 'primary' },
@@ -571,7 +572,7 @@
   }}
 />
 
-<ClientIntegration bind:this={integration} {realmSlug} {publicBaseURL} />
+<ClientIntegration bind:this={integration} {realmSlug} {publicBaseURL} {realmLogoSHA} attributes={schemaAttributes} />
 
 <ClientKeysModal bind:this={keysModal} {realmID} mayManage={mayManageKeys} />
 

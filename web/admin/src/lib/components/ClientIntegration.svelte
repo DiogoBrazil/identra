@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { Client } from '../types';
+  import type { AttributeDefinition, Client } from '../types';
   import Alert from './ui/Alert.svelte';
+  import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
   import Icon from './ui/Icon.svelte';
   import Modal from './ui/Modal.svelte';
@@ -8,9 +9,11 @@
   interface Props {
     realmSlug: string;
     publicBaseURL: string;
+    realmLogoSHA?: string;
+    attributes?: AttributeDefinition[];
   }
 
-  let { realmSlug, publicBaseURL }: Props = $props();
+  let { realmSlug, publicBaseURL, realmLogoSHA = '', attributes = [] }: Props = $props();
 
   let modal: Modal | undefined = $state();
   let client = $state<Client | null>(null);
@@ -33,6 +36,14 @@
   ]);
   const serviceAccount = $derived(!!client?.settings.service_account?.enabled);
   const managementBase = $derived(`${issuer}/api/v1`);
+  const avatarAttr = $derived(attributes.find((a) => a.type === 'avatar'));
+  const avatarPublicURL = $derived(Boolean(avatarAttr?.public_url));
+  const realmLogoURL = $derived(realmLogoSHA ? `${issuer}/static/logo?v=${realmLogoSHA}` : `${issuer}/static/logo`);
+  const mediaEndpoints = $derived([
+    { label: 'Logotipo do domínio', value: realmLogoURL },
+    { label: 'Foto do usuário (URL externa)', value: `${issuer}/static/avatars/{token}` },
+    { label: 'Foto do usuário (API autenticada)', value: `${managementBase}/users/{user_id}/avatar` }
+  ]);
   const pages = $derived([
     { label: 'Login', value: `${issuer}/login` },
     { label: 'Cadastro', value: `${issuer}/register` },
@@ -132,6 +143,41 @@
         />
       </section>
     {/if}
+
+    <section aria-labelledby="int-media">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <h2 id="int-media" class="text-sm font-semibold text-[#141619]">Mídia e fotos (domínio e usuário)</h2>
+        {#if avatarPublicURL}
+          <Badge tone="success" dot label="URL externa ativa" />
+        {:else if avatarAttr}
+          <Badge tone="neutral" label="URL externa desativada" />
+        {:else}
+          <Badge tone="neutral" label="Atributo foto não habilitado" />
+        {/if}
+      </div>
+      <p class="text-xs text-[#656b75] mb-3">
+        O logotipo do domínio (<code>logo.url</code> em <code>GET /api/v1/realm</code>) e a URL externa da foto do usuário
+        (<code>avatar.url</code> em <code>/api/v1/users</code> e claim OIDC <code>picture</code> em <code>/userinfo</code> com escopo <code>profile</code>)
+        respondem com <code>Cross-Origin-Resource-Policy: cross-origin</code> para uso direto em <code>&lt;img src&gt;</code>.
+      </p>
+      <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+        {#each mediaEndpoints as e}
+          <div class="flex flex-wrap items-center gap-2 px-3 py-2">
+            <dt class="w-48 shrink-0 text-xs font-medium text-[#4b515b]">{e.label}</dt>
+            <dd class="flex-1 min-w-0 flex items-center gap-1">
+              <span class="font-mono text-[11px] break-all text-[#141619]">{e.value}</span>
+              <CopyButton value={e.value} label={`Copiar ${e.label}`} />
+            </dd>
+          </div>
+        {/each}
+      </dl>
+      <p class="text-xs text-[#656b75] mt-2">
+        A URL externa da foto exige marcar <strong>Disponibilizar URL externa para aplicações</strong> no atributo de foto do usuário; o
+        <code>&#123;token&#125;</code> rotaciona a cada troca e retorna <code>404</code> ao remover a foto ou desativar a opção.
+        O endpoint autenticado <code>GET /api/v1/users/&#123;user_id&#125;/avatar</code> exige conta de serviço com <code>identra:users:read</code>
+        (DPoP + RFC 9421) e funciona mesmo com a URL externa desativada.
+      </p>
+    </section>
 
     <section aria-labelledby="int-pages">
       <h2 id="int-pages" class="text-sm font-semibold text-[#141619] mb-2">Páginas de autenticação</h2>

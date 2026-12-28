@@ -60,6 +60,9 @@ type ClaimSubject struct {
 	Realm  realmentity.Settings
 	// EmailVerified is released as email_verified alongside the email claim.
 	EmailVerified bool
+	// AvatarPublicURL is the opaque public URL of the user's profile photo when the realm
+	// enables public_url on its avatar attribute; released as the OIDC picture claim.
+	AvatarPublicURL string
 }
 
 // BuildClaims returns the attribute-derived claims for destination (DestinationAccessToken,
@@ -93,6 +96,14 @@ func BuildClaims(sub ClaimSubject, c cliententity.Client, scopes []string, desti
 					// Only meaningful when the claim is the address the realm verifies.
 					out["email_verified"] = sub.EmailVerified && attr.Name == sub.Realm.RecoveryEmailAttribute
 				}
+			}
+		}
+		if _, exists := out["picture"]; !exists &&
+			sub.AvatarPublicURL != "" &&
+			slices.Contains(scopes, "profile") &&
+			(sub.Realm.StandardClaims == nil || len(sub.Realm.StandardClaims) > 0) {
+			if attr, ok := sub.Schema.AvatarAttribute(); ok && attr.PublicURL {
+				out["picture"] = sub.AvatarPublicURL
 			}
 		}
 	}

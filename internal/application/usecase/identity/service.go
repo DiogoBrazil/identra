@@ -253,6 +253,11 @@ func (s *Service) CreateUserWithOptions(ctx context.Context, realmID uuid.UUID, 
 		if err != nil {
 			return identityentity.User{}, err
 		}
+		tok, err := identityentity.NewAvatarPublicToken()
+		if err != nil {
+			return identityentity.User{}, err
+		}
+		sanitized.PublicToken = tok
 		sanitizedAvatar = &sanitized
 	}
 
@@ -550,6 +555,24 @@ func (s *Service) GetUserAvatar(ctx context.Context, realmID, userID uuid.UUID) 
 	return s.avatarRepo.GetAvatar(ctx, realmID, userID)
 }
 
+func (s *Service) GetUserAvatarByPublicToken(ctx context.Context, realmID uuid.UUID, publicToken string) (identityentity.Avatar, error) {
+	if s.avatarRepo == nil || !identityentity.ValidAvatarPublicToken(publicToken) {
+		return identityentity.Avatar{}, identityentity.ErrAvatarNotFound
+	}
+	_, compiled, err := s.loadCompiledPublishedSchema(ctx, realmID)
+	if err != nil {
+		if errors.Is(err, identityentity.ErrSchemaNotPublished) {
+			return identityentity.Avatar{}, identityentity.ErrAvatarNotFound
+		}
+		return identityentity.Avatar{}, err
+	}
+	attr, ok := compiled.Definition.AvatarAttribute()
+	if !ok || !attr.PublicURL {
+		return identityentity.Avatar{}, identityentity.ErrAvatarNotFound
+	}
+	return s.avatarRepo.GetAvatarByPublicToken(ctx, realmID, publicToken)
+}
+
 func (s *Service) SetUserAvatar(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, raw []byte, selfEdit bool) (identityentity.User, error) {
 	if s.avatarSanitizer == nil || s.avatarRepo == nil {
 		return identityentity.User{}, identityentity.ErrAvatarNotEnabled
@@ -569,6 +592,11 @@ func (s *Service) SetUserAvatar(ctx context.Context, realmID uuid.UUID, actorTyp
 	if err != nil {
 		return identityentity.User{}, err
 	}
+	tok, err := identityentity.NewAvatarPublicToken()
+	if err != nil {
+		return identityentity.User{}, err
+	}
+	avatar.PublicToken = tok
 	var updated identityentity.User
 	run := func(txCtx context.Context) error {
 		var err error

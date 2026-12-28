@@ -55,6 +55,7 @@ type IdentityUseCase interface {
 // UserAvatarUseCase manages user profile photo reads, uploads, and removals.
 type UserAvatarUseCase interface {
 	GetUserAvatar(ctx context.Context, realmID, userID uuid.UUID) (identityentity.Avatar, error)
+	GetUserAvatarByPublicToken(ctx context.Context, realmID uuid.UUID, publicToken string) (identityentity.Avatar, error)
 	SetUserAvatar(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, raw []byte, selfEdit bool) (identityentity.User, error)
 	RemoveUserAvatar(ctx context.Context, realmID uuid.UUID, actorType string, actorID *uuid.UUID, userID uuid.UUID, expectedVersion int, selfEdit bool) (identityentity.User, error)
 }

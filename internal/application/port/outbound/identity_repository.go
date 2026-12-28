@@ -39,6 +39,7 @@ type IdentityRepository interface {
 type UserAvatarRepository interface {
 	CreateUserWithAvatar(ctx context.Context, realmID uuid.UUID, user identityentity.User, uniqueEntries []identityentity.UniqueAttributeEntry, passwordHash string, avatar identityentity.Avatar) (identityentity.User, error)
 	GetAvatar(ctx context.Context, realmID, userID uuid.UUID) (identityentity.Avatar, error)
+	GetAvatarByPublicToken(ctx context.Context, realmID uuid.UUID, publicToken string) (identityentity.Avatar, error)
 	SetAvatar(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, avatar identityentity.Avatar) (identityentity.User, error)
 	RemoveAvatar(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int) (identityentity.User, string, error)
 }

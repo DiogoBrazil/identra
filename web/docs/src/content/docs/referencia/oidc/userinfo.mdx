@@ -36,6 +36,15 @@ O conteúdo depende dos escopos concedidos, do mapeamento de **Declarações pad
 domínio e das declarações personalizadas da aplicação com destino userinfo. Atributos sensíveis
 nunca aparecem.
 
+Quando o domínio possui o atributo de foto de perfil (`avatar`) com **Disponibilizar URL externa
+para aplicações** (`public_url: true`), o usuário cadastrou uma foto e o escopo `profile` foi
+concedido, o Identra emite automaticamente a declaração padrão `picture` apontando para
+`{emissor}/static/avatars/{token}` (com `Cross-Origin-Resource-Policy: cross-origin`, pronta para
+uso direto em `<img src>` e para sincronização local). A URL rotaciona a cada troca de foto e
+passa a responder `404` imediatamente ao remover a foto ou desativar `public_url`. Se o domínio
+mapear explicitamente um atributo de texto para `picture`, esse mapeamento tem precedência; se
+**Declarações padrão do token** estiver explicitamente desativado (`{}`), `picture` não é emitida.
+
 Sem token válido ou com prova inválida, a resposta é `401` com `WWW-Authenticate: DPoP` e
 `error="invalid_token"` ou `error="invalid_dpop_proof"`.
 

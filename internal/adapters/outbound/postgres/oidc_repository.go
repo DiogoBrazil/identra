@@ -28,6 +28,7 @@ import (
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
@@ -997,14 +998,16 @@ func (r *OIDCRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.
 	var grantedScopes []string
 	var rawAttrs, rawSchema, rawRealm, rawClientSettings []byte
 	var emailVerified bool
+	var avatarPublicToken *string
+	var realmSlug string
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		// The query also loads the (active) client, so token and client come from one snapshot.
-		dest := append([]any{&grantedScopes, &rawAttrs, &rawSchema, &rawRealm, &emailVerified}, clientScanTargets(&c, &rawClientSettings)...)
+		dest := append([]any{&grantedScopes, &rawAttrs, &rawSchema, &rawRealm, &emailVerified, &avatarPublicToken, &realmSlug}, clientScanTargets(&c, &rawClientSettings)...)
 		return tx.QueryRow(ctx, `
 			SELECT t.scopes, u.attributes,
 			       (SELECT s.definition FROM user_schema_versions s WHERE s.realm_id = u.realm_id AND s.status = 'published'),
-			       rl.settings, u.email_verified_at IS NOT NULL, `+clientColumnsC+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(dest...)
+			       rl.settings, u.email_verified_at IS NOT NULL, u.avatar_public_token, rl.slug, `+clientColumnsC+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(dest...)
 	})
 	if err != nil {
 		return errors.New("access token inactive or user disabled")
@@ -1017,6 +1020,7 @@ func (r *OIDCRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.
 		return err
 	}
 	sub.EmailVerified = emailVerified
+	r.populateAvatarPublicURL(ctx, realmID, realmSlug, avatarPublicToken, &sub)
 	r.warnBlockedClaims(ctx, realmID, sub, c)
 	populateUserInfo(userinfo, sub, c, grantedScopes, cliententity.DestinationUserInfo)
 	return nil
@@ -1057,24 +1061,46 @@ func (r *OIDCRepository) loadClaimSubject(ctx context.Context, realmID uuid.UUID
 	sub, err := reqmemo.Do(ctx, claimSubjectKey{realmID, subUUID}, func() (oidcentity.ClaimSubject, error) {
 		var rawAttrs, rawSchema, rawRealm []byte
 		var emailVerified bool
+		var avatarPublicToken *string
+		var realmSlug string
 		err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `
-			SELECT u.attributes, s.definition, rl.settings, u.email_verified_at IS NOT NULL FROM users u
+			SELECT u.attributes, s.definition, rl.settings, u.email_verified_at IS NOT NULL, u.avatar_public_token, rl.slug FROM users u
 			JOIN realms rl ON rl.id = u.realm_id
 			LEFT JOIN user_schema_versions s ON s.realm_id = u.realm_id AND s.status = 'published'
-			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema, &rawRealm, &emailVerified)
+			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema, &rawRealm, &emailVerified, &avatarPublicToken, &realmSlug)
 		})
 		if err != nil {
 			return oidcentity.ClaimSubject{}, err
 		}
 		sub, err := oidcentity.DecodeClaimSubject(subUUID, rawAttrs, rawSchema, rawRealm)
 		sub.EmailVerified = emailVerified
+		if err == nil {
+			r.populateAvatarPublicURL(ctx, realmID, realmSlug, avatarPublicToken, &sub)
+		}
 		return sub, err
 	})
 	if err == nil {
 		r.warnBlockedClaims(ctx, realmID, sub, c)
 	}
 	return sub, c, err
+}
+
+func (r *OIDCRepository) populateAvatarPublicURL(ctx context.Context, realmID uuid.UUID, realmSlug string, avatarPublicToken *string, sub *oidcentity.ClaimSubject) {
+	if avatarPublicToken == nil || *avatarPublicToken == "" || sub.Schema == nil {
+		return
+	}
+	attr, ok := sub.Schema.AvatarAttribute()
+	if !ok || !attr.PublicURL {
+		return
+	}
+	issuer := ""
+	if rc, ok := oidcentity.RealmFromContext(ctx); ok && rc.ID == realmID && rc.Issuer != "" {
+		issuer = rc.Issuer
+	} else if r.publicBaseURL != "" && realmSlug != "" {
+		issuer = r.publicBaseURL + "/realms/" + realmSlug
+	}
+	sub.AvatarPublicURL = identityentity.AvatarPublicURL(issuer, *avatarPublicToken)
 }
 
 // warnBlockedClaims reports, once per process for each client and attribute, the mapped claims that are

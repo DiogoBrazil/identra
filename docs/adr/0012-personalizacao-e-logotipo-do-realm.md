@@ -51,9 +51,10 @@ Já existia um logo "escondido": `theme.logo_mime` e `theme.logo_base64`, dentro
      - `Content-Type` fixo;
      - `X-Content-Type-Options: nosniff`;
      - `Content-Security-Policy: default-src 'none'; sandbox`;
-     - `Cross-Origin-Resource-Policy: same-origin`;
+     - `Cross-Origin-Resource-Policy: cross-origin` *(atualizado de `same-origin` para permitir `<img src>` em aplicações clientes em outros domínios, mantendo `same-origin` no restante da aplicação e `CSP: default-src 'none'; sandbox` + `nosniff` neste endpoint)*;
      - `ETag` igual ao digest, com resposta `304`;
      - `Cache-Control: immutable` quando `v` confere com o digest.
+   - A Management API (`GET` e `PATCH /realms/{slug}/api/v1/realm`) também expõe `logo.url` apontando para essa URL versionada.
    - O endpoint não expõe nada além da imagem.
 5. **Administração.**
    - `GET|PUT|DELETE /api/v1/admin/realms/{id}/logo` passam por sessão de administrador,

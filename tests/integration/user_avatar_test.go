@@ -8,20 +8,25 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"strings"
 	"testing"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	zoidc "github.com/zitadel/oidc/v3/pkg/oidc"
 
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/imaging"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	clientusecase "github.com/DiogoBrazil/identra/internal/application/usecase/client"
 	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
 	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
+	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
+	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
@@ -92,11 +97,11 @@ func TestPostgreSQL19UserAvatarPersistenceRLSAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	publishWithAvatar := func(realmID uuid.UUID) identityentity.SchemaVersion {
+	publishWithAvatar := func(realmID uuid.UUID, publicURL bool) identityentity.SchemaVersion {
 		draft, err := idSvc.CreateSchemaDraft(ctx, realmID, nil, identityentity.SchemaDefinition{
 			Attributes: []identityentity.AttributeDefinition{
 				{Name: "email", Label: "E-mail", Type: identityentity.TypeEmail, Required: true, Unique: true, LoginIdentifier: true, VisibleToUser: true, EditableByUser: true},
-				{Name: "avatar", Label: "Foto de perfil", Type: identityentity.TypeAvatar, VisibleToUser: true, EditableByUser: true},
+				{Name: "avatar", Label: "Foto de perfil", Type: identityentity.TypeAvatar, VisibleToUser: true, EditableByUser: true, PublicURL: publicURL},
 			},
 		})
 		if err != nil {
@@ -108,24 +113,29 @@ func TestPostgreSQL19UserAvatarPersistenceRLSAndCascade(t *testing.T) {
 		}
 		return pub
 	}
-	pubA := publishWithAvatar(realmA.ID)
-	publishWithAvatar(realmB.ID)
+	pubA := publishWithAvatar(realmA.ID, true)
+	publishWithAvatar(realmB.ID, true)
 
-	// 1. Atomic creation with avatar (normalized to 256x256 PNG).
+	// 1. Atomic creation with avatar (normalized to 256x256 PNG) and opaque 256-bit public token.
 	userA, err := idSvc.CreateUserWithOptions(ctx, realmA.ID, "self_registration", nil,
 		map[string]any{"email": "ana@example.com"}, "", inbound.CreateUserOptions{RawAvatar: avatarPNG(t, 400, 300, 0x42)})
 	if err != nil {
 		t.Fatalf("CreateUserWithOptions with avatar: %v", err)
 	}
-	if userA.Avatar == nil || len(userA.Avatar.SHA256) != 64 {
-		t.Fatalf("expected userA to have avatar digest, got %+v", userA.Avatar)
+	if userA.Avatar == nil || len(userA.Avatar.SHA256) != 64 || !identityentity.ValidAvatarPublicToken(userA.Avatar.PublicToken) {
+		t.Fatalf("expected userA to have avatar digest and valid public token, got %+v", userA.Avatar)
 	}
+	firstToken := userA.Avatar.PublicToken
 	stored, err := idSvc.GetUserAvatar(ctx, realmA.ID, userA.ID)
-	if err != nil || stored.Width != 256 || stored.Height != 256 || stored.SHA256 != userA.Avatar.SHA256 {
+	if err != nil || stored.Width != 256 || stored.Height != 256 || stored.SHA256 != userA.Avatar.SHA256 || stored.PublicToken != firstToken {
 		t.Fatalf("GetUserAvatar: err=%v stored=%+v", err, stored)
 	}
+	byTok, err := idSvc.GetUserAvatarByPublicToken(ctx, realmA.ID, firstToken)
+	if err != nil || byTok.SHA256 != userA.Avatar.SHA256 {
+		t.Fatalf("GetUserAvatarByPublicToken: err=%v byTok=%+v", err, byTok)
+	}
 
-	// 2. RLS fail-closed: without realm context -> 0 rows; from realmB -> ErrAvatarNotFound.
+	// 2. RLS fail-closed: without realm context -> 0 rows; from realmB -> ErrAvatarNotFound (both by userID and publicToken).
 	var noCtxCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM user_avatars`).Scan(&noCtxCount); err != nil {
 		t.Fatalf("query user_avatars without context: %v", err)
@@ -136,18 +146,86 @@ func TestPostgreSQL19UserAvatarPersistenceRLSAndCascade(t *testing.T) {
 	if _, err := idSvc.GetUserAvatar(ctx, realmB.ID, userA.ID); !errors.Is(err, identityentity.ErrAvatarNotFound) {
 		t.Fatalf("cross-realm GetUserAvatar must fail with ErrAvatarNotFound, got %v", err)
 	}
+	if _, err := idSvc.GetUserAvatarByPublicToken(ctx, realmB.ID, firstToken); !errors.Is(err, identityentity.ErrAvatarNotFound) {
+		t.Fatalf("cross-realm GetUserAvatarByPublicToken must fail with ErrAvatarNotFound, got %v", err)
+	}
 
-	// 3. Replace avatar: bumps version, replaces single row without orphans, and records audit event.
+	// 3. Replace avatar: bumps version, rotates public_token (invalidating old token), replaces single row without orphans.
 	firstSHA := userA.Avatar.SHA256
 	userA, err = idSvc.SetUserAvatar(ctx, realmA.ID, auditentity.ActorUser, &userA.ID, userA.ID, userA.Version, avatarPNG(t, 128, 128, 0xBB), true)
 	if err != nil {
 		t.Fatalf("SetUserAvatar replace: %v", err)
 	}
-	if userA.Avatar == nil || userA.Avatar.SHA256 == firstSHA || userA.Version != 2 {
+	if userA.Avatar == nil || userA.Avatar.SHA256 == firstSHA || userA.Avatar.PublicToken == firstToken || !identityentity.ValidAvatarPublicToken(userA.Avatar.PublicToken) || userA.Version != 2 {
 		t.Fatalf("unexpected replaced userA: %+v", userA)
+	}
+	if _, err := idSvc.GetUserAvatarByPublicToken(ctx, realmA.ID, firstToken); !errors.Is(err, identityentity.ErrAvatarNotFound) {
+		t.Fatalf("old public_token must stop working after replacement, got %v", err)
+	}
+	if _, err := idSvc.GetUserAvatarByPublicToken(ctx, realmA.ID, userA.Avatar.PublicToken); err != nil {
+		t.Fatalf("new public_token lookup failed: %v", err)
 	}
 	if _, err := idSvc.SetUserAvatar(ctx, realmA.ID, auditentity.ActorUser, &userA.ID, userA.ID, 1, avatarPNG(t, 128, 128, 0xCC), true); !errors.Is(err, identityentity.ErrUserConflict) {
 		t.Fatalf("expected ErrUserConflict on stale version, got %v", err)
+	}
+
+	// 3b. OIDC picture claim is populated end-to-end when public_url=true and withheld when public_url=false.
+	clientRepo := postgres.NewClientRepository(pool)
+	clientKeyRepo := postgres.NewClientPublicKeyRepository(pool)
+	clientSvc := clientusecase.NewService(clientRepo, clientKeyRepo, nil, txManager, auditSvc, idRepo)
+	oidcClient, err := clientSvc.Create(ctx, realmA.ID, auditentity.ActorAdministrator, nil, inbound.CreateClientParams{
+		ClientID:      "web-avatar-test",
+		Name:          "Web Avatar Test",
+		ClientType:    cliententity.TypePublic,
+		RedirectURIs:  []string{"https://app.example.com/cb"},
+		AllowedScopes: []string{"openid", "profile", "email"},
+		Settings: &cliententity.Settings{
+			StandardClaimsInIDToken: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create client: %v", err)
+	}
+	oidcRepo := postgres.NewOIDCRepository(postgres.OIDCRepositoryDeps{
+		Pool:          pool,
+		KeyGen:        cryptoadapter.NewES256KeyGenerator(cipher),
+		Clients:       clientSvc,
+		Audit:         auditSvc,
+		PublicBaseURL: "https://sso.example.com",
+	})
+	rcCtx := oidcentity.WithRealmContext(ctx, oidcentity.RealmContext{
+		ID:     realmA.ID,
+		Slug:   realmA.Slug,
+		Issuer: "https://sso.example.com/realms/" + realmA.Slug,
+	})
+	ui := &zoidc.UserInfo{}
+	if err := oidcRepo.SetUserinfoFromRequest(rcCtx, realmA.ID, ui, userA.ID.String(), oidcClient.Client.ClientID, []string{"openid", "profile"}); err != nil {
+		t.Fatalf("SetUserinfoFromRequest: %v", err)
+	}
+	wantPic := "https://sso.example.com/realms/" + realmA.Slug + "/static/avatars/" + userA.Avatar.PublicToken
+	if gotPic, _ := ui.Claims["picture"].(string); gotPic != wantPic {
+		t.Fatalf("OIDC picture claim = %q, want %q (all claims: %+v, userinfo.Picture=%q)", gotPic, wantPic, ui.Claims, ui.Picture)
+	}
+
+	// Turning public_url=false revokes GetUserAvatarByPublicToken and removes OIDC picture claim immediately.
+	disablePublicDef := pubA.Definition
+	disablePublicDef.Attributes[1].PublicURL = false
+	draftPriv, err := idSvc.CreateSchemaDraft(ctx, realmA.ID, nil, disablePublicDef)
+	if err != nil {
+		t.Fatalf("CreateSchemaDraft public_url=false: %v", err)
+	}
+	if _, _, err := idSvc.PublishSchema(ctx, realmA.ID, nil, draftPriv.VersionNumber); err != nil {
+		t.Fatalf("PublishSchema public_url=false: %v", err)
+	}
+	if _, err := idSvc.GetUserAvatarByPublicToken(ctx, realmA.ID, userA.Avatar.PublicToken); !errors.Is(err, identityentity.ErrAvatarNotFound) {
+		t.Fatalf("expected ErrAvatarNotFound when public_url=false, got %v", err)
+	}
+	uiOff := &zoidc.UserInfo{}
+	if err := oidcRepo.SetUserinfoFromRequest(rcCtx, realmA.ID, uiOff, userA.ID.String(), oidcClient.Client.ClientID, []string{"openid", "profile"}); err != nil {
+		t.Fatalf("SetUserinfoFromRequest (public_url=false): %v", err)
+	}
+	if pic, _ := uiOff.Claims["picture"].(string); strings.TrimSpace(pic) != "" || uiOff.Picture != "" {
+		t.Fatalf("expected empty picture claim when public_url=false, got claims=%+v picture=%q", uiOff.Claims, uiOff.Picture)
 	}
 
 	// 4. Removing the avatar attribute from the schema succeeds without blocking existing users.

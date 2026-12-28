@@ -69,13 +69,16 @@ O código está no fim do `type`. Códigos que a API usa:
 | 401 | `unauthorized` | Token, prova DPoP ou assinatura HTTP inválidos (detalhe em `detail` e no `WWW-Authenticate`), ou aplicação que deixou de ser conta de serviço |
 | 403 | `insufficient_scope` | Permissão ausente no token ou retirada |
 | 403 | `forbidden` | Ação não permitida a contas de serviço |
-| 404 | `not_found` | Recurso inexistente neste domínio |
+| 404 | `not_found`, `avatar_not_found` | Recurso inexistente neste domínio ou usuário sem foto de perfil |
 | 409 | `duplicate_attribute` | Valor único já usado (por exemplo, e-mail) |
 | 409 | `idempotency_conflict` | `Idempotency-Key` reutilizada com outro conteúdo |
+| 409 | `user_disabled` | Conta do usuário desabilitada (por exemplo, ao chamar `send-invite`) |
 | 412 | `version_conflict` | `If-Match` desatualizado |
 | 412 | `client_conflict` | `client_id` já usado |
 | 412 | `schema_not_published` | Domínio sem atributos do usuário publicados |
+| 412 | `email_lookup_unavailable` | Atributo de e-mail de recuperação não é o identificador de login do domínio |
 | 413 | `request_too_large` | Corpo grande demais |
+| 422 | `no_email_address` | Usuário sem e-mail ao chamar `send-invite` |
 | 428 | `version_required` | Falta `If-Match` |
 | 429 | `rate_limited` | Limite de taxa; respeite o cabeçalho `Retry-After` dinâmico em segundos |
 | 503 | `temporarily_unavailable` | Prazo de 20 s esgotado ou armazenamento indisponível (incluindo o de limite de taxa, em modo *fail-closed*) |

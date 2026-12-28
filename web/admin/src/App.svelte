@@ -409,7 +409,12 @@
           />
         {:else if activeSection === 'clients' && selectedRealm}
           {#key selectedRealm.id}
-            <ClientsView globalAdmin={actor.is_global_admin} realmID={selectedRealm.id} realmSlug={selectedRealm.slug} />
+            <ClientsView
+              globalAdmin={actor.is_global_admin}
+              realmID={selectedRealm.id}
+              realmSlug={selectedRealm.slug}
+              realmLogoSHA={selectedRealm.logo?.sha256 ?? ''}
+            />
           {/key}
         {:else if activeSection === 'users' && selectedRealm}
           {#key selectedRealm.id}
