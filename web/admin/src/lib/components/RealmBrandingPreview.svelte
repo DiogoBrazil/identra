@@ -1,6 +1,6 @@
 <script lang="ts">
   import identraMark from '../../assets/identra-mark.png';
-  import { DEFAULT_BRAND_COLOR, actionColor, isHexColor, normalizeSubtitle } from '../branding';
+  import { DEFAULT_BRAND_COLOR, actionColor, darkActionColor, isHexColor, normalizeSubtitle } from '../branding';
   import { getResolvedTheme, type ResolvedTheme } from '../theme.svelte';
   import Icon from './ui/Icon.svelte';
 
@@ -24,7 +24,7 @@
   const scale = $derived(Math.min(1, canvasWidth / CARD_WIDTH));
 
   const accent = $derived(isHexColor(color) ? color : DEFAULT_BRAND_COLOR);
-  const action = $derived(previewMode === 'dark' ? '#3f9aa1' : actionColor(color));
+  const action = $derived(previewMode === 'dark' ? darkActionColor(color) : actionColor(color));
   const actionFg = $derived(previewMode === 'dark' ? '#091315' : '#ffffff');
   const shownSubtitle = $derived(normalizeSubtitle(subtitle));
   const shownName = $derived(name.trim() || 'Nome do domínio');
