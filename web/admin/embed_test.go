@@ -12,9 +12,17 @@ import (
 func TestAdminSPAHandlerAssetsAndFallback(t *testing.T) {
 	mockFS := fstest.MapFS{
 		"index.html":        {Data: []byte("<!doctype html><html><body>Admin</body></html>")},
+		"theme-init.js":     {Data: []byte("/* theme init */")},
 		"assets/app-123.js": {Data: []byte("console.log('ok');")},
 	}
 	h := newHandlerFromFS(mockFS)
+
+	// 0. Root theme-init.js is served with no-cache so FOUC-prevention script stays fresh
+	recInit := httptest.NewRecorder()
+	h.ServeHTTP(recInit, httptest.NewRequest(http.MethodGet, "/admin/theme-init.js", nil))
+	if recInit.Code != http.StatusOK || recInit.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("expected 200 no-cache on /admin/theme-init.js, got %d (%q)", recInit.Code, recInit.Header().Get("Cache-Control"))
+	}
 
 	// 1. Root serves index.html with Cache-Control: no-store
 	recRoot := httptest.NewRecorder()

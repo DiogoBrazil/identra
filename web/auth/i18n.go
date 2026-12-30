@@ -300,6 +300,8 @@ type Messages struct {
 	AvatarNotEditableError        string
 	AvatarNotEnabledError         string
 	AvatarSelectedStatus          string
+	ThemeSwitchToDark             string
+	ThemeSwitchToLight            string
 }
 
 var translations = map[string]Messages{
@@ -597,6 +599,8 @@ var translations = map[string]Messages{
 		AvatarNotEditableError:        "A foto de perfil é gerenciada pelo administrador e não pode ser alterada aqui.",
 		AvatarNotEnabledError:         "O envio de foto de perfil não está habilitado neste domínio.",
 		AvatarSelectedStatus:          "Foto selecionada",
+		ThemeSwitchToDark:             "Ativar tema escuro",
+		ThemeSwitchToLight:            "Ativar tema claro",
 	},
 	"en": {
 		AuthRequestFailed:             "We couldn't complete your sign-in request. Please try again.",
@@ -892,6 +896,8 @@ var translations = map[string]Messages{
 		AvatarNotEditableError:        "Your profile photo is managed by the administrator and cannot be changed here.",
 		AvatarNotEnabledError:         "Profile photo uploads are not enabled for this realm.",
 		AvatarSelectedStatus:          "Selected photo",
+		ThemeSwitchToDark:             "Switch to dark theme",
+		ThemeSwitchToLight:            "Switch to light theme",
 	},
 }
 

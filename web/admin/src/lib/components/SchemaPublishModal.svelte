@@ -109,37 +109,37 @@
         message={`O rascunho atual é idêntico à versão publicada v${published.version_number}.`}
       />
     {:else}
-      <section class="rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-4 space-y-3" aria-labelledby="publish-diff-title">
+      <section class="rounded-lg border border-edge bg-canvas p-4 space-y-3" aria-labelledby="publish-diff-title">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="publish-diff-title" class="text-xs font-semibold uppercase tracking-wider text-[#4a4f57]">
+          <h2 id="publish-diff-title" class="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
             Resumo das alterações
           </h2>
           <Badge tone="brand" label={`Nova versão v${nextVersion}`} />
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <div class="rounded-md border border-[#e3e2db] bg-white p-3">
-            <span class="font-semibold text-[#0c5d41]">Adicionados ({summary.added.length})</span>
-            <p class="mt-1 font-mono text-[11px] text-[#4a4f57] break-words">
+          <div class="rounded-md border border-edge bg-card p-3">
+            <span class="font-semibold text-ok-ink">Adicionados ({summary.added.length})</span>
+            <p class="mt-1 font-mono text-[11px] text-ink-secondary break-words">
               {summary.added.length ? summary.added.join(', ') : 'Nenhum'}
             </p>
           </div>
-          <div class="rounded-md border border-[#e3e2db] bg-white p-3">
-            <span class="font-semibold text-[#0d5c63]">Editados ({summary.modified.length})</span>
-            <p class="mt-1 font-mono text-[11px] text-[#4a4f57] break-words">
+          <div class="rounded-md border border-edge bg-card p-3">
+            <span class="font-semibold text-brand-ink">Editados ({summary.modified.length})</span>
+            <p class="mt-1 font-mono text-[11px] text-ink-secondary break-words">
               {summary.modified.length ? summary.modified.join(', ') : 'Nenhum'}
             </p>
           </div>
-          <div class="rounded-md border border-[#e3e2db] bg-white p-3">
-            <span class="font-semibold text-[#991b1b]">Removidos ({summary.removed.length})</span>
-            <p class="mt-1 font-mono text-[11px] text-[#4a4f57] break-words">
+          <div class="rounded-md border border-edge bg-card p-3">
+            <span class="font-semibold text-danger-ink">Removidos ({summary.removed.length})</span>
+            <p class="mt-1 font-mono text-[11px] text-ink-secondary break-words">
               {summary.removed.length ? summary.removed.join(', ') : 'Nenhum'}
             </p>
           </div>
         </div>
 
         {#if summary.reordered}
-          <p class="text-xs text-[#4a4f57]">
+          <p class="text-xs text-ink-secondary">
             • A ordem de exibição dos atributos foi alterada.
           </p>
         {/if}
@@ -147,12 +147,12 @@
     {/if}
 
     {#if pendingImpact.length > 0 && isDirty}
-      <section class="rounded-lg border border-[#fcd34d] bg-[#fffbeb] p-4 space-y-2" aria-labelledby="publish-impact-title">
-        <h2 id="publish-impact-title" class="text-xs font-semibold text-[#854d0e] flex items-center gap-1.5">
+      <section class="rounded-lg border border-warn-edge bg-warn-bg p-4 space-y-2" aria-labelledby="publish-impact-title">
+        <h2 id="publish-impact-title" class="text-xs font-semibold text-warn-ink flex items-center gap-1.5">
           <Icon name="alert" size={14} />
           <span>Mudanças que afetam usuários existentes ({pendingImpact.length})</span>
         </h2>
-        <ul class="text-xs text-[#854d0e] list-disc pl-5 space-y-1">
+        <ul class="text-xs text-warn-ink list-disc pl-5 space-y-1">
           {#each pendingImpact as note}<li>{note}</li>{/each}
         </ul>
       </section>

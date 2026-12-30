@@ -5,64 +5,127 @@
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+@theme inline {
+  --color-canvas: var(--surface-canvas);
+  --color-card: var(--surface-card);
+  --color-subtle: var(--surface-subtle);
+  --color-hover: var(--surface-hover);
+  --color-selected: var(--surface-selected);
+  --color-ink: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-edge: var(--border-subtle);
+  --color-edge-strong: var(--border-strong);
+  --color-edge-control: var(--border-control);
+  --color-brand: var(--brand);
+  --color-brand-ink: var(--brand-ink);
+  --color-brand-tint: var(--brand-tint);
+  --color-brand-edge: var(--brand-border);
+  --color-ok-bg: var(--ok-bg);
+  --color-ok-edge: var(--ok-border);
+  --color-ok-ink: var(--ok-ink);
+  --color-ok-dot: var(--ok-dot);
+  --color-warn-bg: var(--warn-bg);
+  --color-warn-edge: var(--warn-border);
+  --color-warn-ink: var(--warn-ink);
+  --color-warn-dot: var(--warn-dot);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-edge: var(--danger-border);
+  --color-danger-ink: var(--danger-ink);
+  --color-danger-dot: var(--danger-dot);
+}
+
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
 
-  /* Editorial Alabaster & Obsidian Architectural Tokens */
-  --surface-canvas: #f6f6f3;
-  --surface-card: #ffffff;
-  --surface-subtle: #f1f0eb;
-  --surface-hover: #f7f7f4;
-  --surface-selected: #edf5f5;
+  /* Editorial Alabaster (Light) & Identra Obsidian-Petrol (Dark) Architectural Tokens */
+  --surface-canvas: light-dark(#f6f6f3, #0f1719);
+  --surface-card: light-dark(#ffffff, #152022);
+  --surface-subtle: light-dark(#f1f0eb, #1a2426);
+  --surface-hover: light-dark(#f7f7f4, #1f2c2f);
+  --surface-selected: light-dark(#edf5f5, #143235);
 
-  --ink-primary: #141619;
-  --ink-secondary: #4a4f57;
-  --ink-muted: #656b75;
+  --ink-primary: light-dark(#141619, #f3f4f1);
+  --ink-secondary: light-dark(#4a4f57, #c3c7c2);
+  --ink-muted: light-dark(#656b75, #98a39f);
 
-  --border-subtle: #e3e2db;
-  --border-strong: #c8c6bc;
-  --border-control: #8c8a80; /* >= 3:1 non-text contrast against #ffffff */
+  --border-subtle: light-dark(#e3e2db, #26332f);
+  --border-strong: light-dark(#c8c6bc, #364744);
+  --border-control: light-dark(#8c8a80, #5d706c); /* >= 3:1 non-text contrast in both schemes */
+  --border-control-hover: light-dark(#5e636b, #819691);
+  --table-row-border: light-dark(#dcdad2, #23302d);
+  --table-head-border: light-dark(#d5d3ca, #2c3b38);
 
-  /* Obsidian Navigation Rail */
-  --rail-bg: #111315;
-  --rail-elevated: #1a1d21;
-  --rail-hover: #21252a;
-  --rail-border: #262a30;
+  /* Obsidian Navigation Rail (stays deep obsidian across themes, slightly deeper in dark mode) */
+  --rail-bg: light-dark(#111315, #0b1113);
+  --rail-elevated: light-dark(#1a1d21, #131c1f);
+  --rail-hover: light-dark(#21252a, #192428);
+  --rail-border: light-dark(#262a30, #202d30);
   --rail-ink: #f4f4f1;
   --rail-muted: #9aa0aa;
   --rail-active-bg: #0d5c63;
   --rail-active-ink: #ffffff;
 
-  /* Brand Signal Petrol-Teal (7.8:1 contrast on #ffffff) */
-  --brand: #0d5c63;
-  --brand-hover: #09474d;
-  --brand-active: #07393e;
-  --brand-tint: #ebf5f5;
-  --brand-border: #b6d8da;
-  --brand-ring: #0d5c63;
+  /* Brand Signal Petrol-Teal (Light: #0d5c63 + #ffffff; Dark: #3f9aa1 + #091315, synced with /docs) */
+  --brand: light-dark(#0d5c63, #3f9aa1);
+  --brand-hover: light-dark(#09474d, #52adb4);
+  --brand-active: light-dark(#07393e, #2e848b);
+  --brand-foreground: light-dark(#ffffff, #091315);
+  --brand-ink: light-dark(#0d5c63, #8fd3d7);
+  --brand-tint: light-dark(#ebf5f5, #132e31);
+  --brand-tint-hover: light-dark(#d9ecec, #1a3d41);
+  --brand-border: light-dark(#b6d8da, #25565b);
+  --brand-ring: light-dark(#0d5c63, #6fd3d8);
 
   /* Semantic Palette */
-  --ok-bg: #ecfdf5;
-  --ok-border: #a7f3d0;
-  --ok-ink: #0c5d41;
+  --ok-bg: light-dark(#ecfdf5, #0e2b21);
+  --ok-bg-hover: light-dark(#d1fae5, #143c2e);
+  --ok-border: light-dark(#a7f3d0, #1f5c47);
+  --ok-ink: light-dark(#0c5d41, #7fd1a6);
+  --ok-dot: light-dark(#0f8a5f, #34d399);
 
-  --warn-bg: #fffbeb;
-  --warn-border: #fcd34d;
-  --warn-ink: #854d0e;
+  --warn-bg: light-dark(#fffbeb, #2d220c);
+  --warn-bg-hover: light-dark(#fef3c7, #3d2e11);
+  --warn-border: light-dark(#fcd34d, #6b4c14);
+  --warn-ink: light-dark(#854d0e, #f2c46b);
+  --warn-dot: light-dark(#d97706, #f59e0b);
 
-  --danger: #b42318;
-  --danger-hover: #912018;
-  --danger-bg: #fef2f2;
-  --danger-border: #fecaca;
-  --danger-ink: #991b1b;
+  --danger: light-dark(#b42318, #dc352a);
+  --danger-hover: light-dark(#912018, #ef4444);
+  --danger-bg: light-dark(#fef2f2, #2f1415);
+  --danger-bg-hover: light-dark(#fee2e2, #411b1d);
+  --danger-border: light-dark(#fecaca, #70272a);
+  --danger-ink: light-dark(#991b1b, #f5a39b);
+  --danger-dot: light-dark(#dc2626, #f87171);
+  --invalid-bg: light-dark(#fffafa, #271516);
+  --valid-border: light-dark(#15803d, #34d399);
+
+  --scrollbar-track: light-dark(#efeee8, #111a1c);
+  --scrollbar-thumb: light-dark(#9a9990, #4b5d59);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 
   /* Radii & Elevation */
   --radius-sm: 0.375rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;
   --radius-xl: 1rem;
-  --shadow-card: 0 1px 2px rgb(20 22 25 / 0.04), 0 1px 1px rgb(20 22 25 / 0.02);
-  --shadow-modal: 0 24px 64px -12px rgb(17 19 21 / 0.28), 0 8px 20px -8px rgb(17 19 21 / 0.14);
+  --shadow-card: light-dark(
+    0 1px 2px rgb(20 22 25 / 0.04),
+    0 1px 3px rgb(0 0 0 / 0.35)
+  );
+  --shadow-modal: light-dark(
+    0 24px 64px -12px rgb(17 19 21 / 0.28),
+    0 28px 72px -12px rgb(0 0 0 / 0.68)
+  );
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
 }
 
 /* Base typography & accessibility */
@@ -433,7 +496,7 @@ code, pre, kbd, .font-mono {
 
   .btn-primary {
     background-color: var(--brand);
-    color: #ffffff;
+    color: var(--brand-foreground);
     border-color: var(--brand);
   }
 
@@ -454,7 +517,7 @@ code, pre, kbd, .font-mono {
 
   .btn-secondary:hover:not(:disabled) {
     background-color: var(--surface-subtle);
-    border-color: #a8a69c;
+    border-color: var(--border-control);
   }
 
   .btn-ghost {
@@ -482,12 +545,12 @@ code, pre, kbd, .font-mono {
   .btn-danger-outline {
     background-color: var(--surface-card);
     color: var(--danger-ink);
-    border-color: #e6a8a8;
+    border-color: var(--danger-border);
   }
 
   .btn-danger-outline:hover:not(:disabled) {
     background-color: var(--danger-bg);
-    border-color: #d98282;
+    border-color: var(--danger-ink);
   }
 
   .field-label {
@@ -528,13 +591,14 @@ code, pre, kbd, .font-mono {
 
   .input-field::placeholder,
   .textarea-field::placeholder {
-    color: #7d838d;
+    color: var(--ink-muted);
+    opacity: 0.85;
   }
 
   .input-field:hover:not(:disabled),
   .select-field:hover:not(:disabled),
   .textarea-field:hover:not(:disabled) {
-    border-color: #5e636b;
+    border-color: var(--border-control-hover);
   }
 
   .input-field:focus,
@@ -542,7 +606,7 @@ code, pre, kbd, .font-mono {
   .textarea-field:focus {
     outline: none;
     border-color: var(--brand);
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 16%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--brand) 20%, transparent);
   }
 }
 
@@ -555,7 +619,7 @@ code, pre, kbd, .font-mono {
 
 .form-control:user-invalid {
   border-color: var(--danger);
-  background-color: #fffafa;
+  background-color: var(--invalid-bg);
 }
 
 .form-control:user-invalid + .error-msg {
@@ -563,7 +627,7 @@ code, pre, kbd, .font-mono {
 }
 
 .form-control:user-valid {
-  border-color: #15803d;
+  border-color: var(--valid-border);
 }
 
 /* Brand-consistent checkboxes with @supports not fallback (modern-web-guidance: brand-consistent-forms) */
@@ -880,7 +944,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 .responsive-table thead th {
   padding: 0.75rem 1rem;
   border-bottom: 1.5px solid var(--border-strong);
-  border-right: 1px solid #d5d3ca;
+  border-right: 1px solid var(--table-head-border);
   font-size: 0.725rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -896,8 +960,8 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 .responsive-table tbody th,
 .responsive-table tbody td {
   padding: 0.875rem 1rem;
-  border-bottom: 1px solid #dcdad2;
-  border-right: 1px solid #e3e2db;
+  border-bottom: 1px solid var(--table-row-border);
+  border-right: 1px solid var(--border-subtle);
   vertical-align: middle;
   overflow-wrap: anywhere;
 }
@@ -942,7 +1006,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 
 .responsive-table summary {
   cursor: pointer;
-  color: var(--brand);
+  color: var(--brand-ink);
   font-weight: 500;
   font-size: 0.8125rem;
   list-style-position: outside;
@@ -987,7 +1051,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   .responsive-table tbody th,
   .responsive-table tbody td {
     border-right: 0;
-    border-bottom: 1px solid #dcdad2;
+    border-bottom: 1px solid var(--table-row-border);
   }
 
   .responsive-table tbody th {
@@ -1074,15 +1138,15 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 .icon-action-brand {
-  color: var(--brand);
+  color: var(--brand-ink);
   border-color: var(--brand-border);
   background-color: var(--brand-tint);
 }
 
 .icon-action-brand:hover:not(:disabled) {
-  background-color: #d9ecec;
+  background-color: var(--brand-tint-hover);
   border-color: var(--brand);
-  color: var(--brand-hover);
+  color: var(--brand-ink);
 }
 
 .icon-action-warning {
@@ -1092,8 +1156,8 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 .icon-action-warning:hover:not(:disabled) {
-  background-color: #fef3c7;
-  border-color: #d97706;
+  background-color: var(--warn-bg-hover);
+  border-color: var(--warn-dot);
 }
 
 .icon-action-success {
@@ -1103,8 +1167,8 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 .icon-action-success:hover:not(:disabled) {
-  background-color: #d1fae5;
-  border-color: #059669;
+  background-color: var(--ok-bg-hover);
+  border-color: var(--ok-dot);
 }
 
 .icon-action-danger {
@@ -1114,7 +1178,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 .icon-action-danger:hover:not(:disabled) {
-  background-color: #fee2e2;
+  background-color: var(--danger-bg-hover);
   border-color: var(--danger);
 }
 
@@ -1265,7 +1329,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 .choice-card:hover {
-  border-color: #7c8089;
+  border-color: var(--border-control);
 }
 
 .choice-card:has(input:checked) {
@@ -1373,7 +1437,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
 }
 
 .schema-tab[aria-selected="true"] {
-  color: var(--brand);
+  color: var(--brand-ink);
 }
 
 .schema-tab[aria-selected="true"]::after {
@@ -1458,6 +1522,7 @@ dialog.identra-dialog[open]:where(:not([data-closing]))::backdrop {
   .schema-tool-card,
   .order-btn,
   .code-pill,
+  .theme-toggle-btn,
   .choice-card {
     border: 1px solid CanvasText;
   }
@@ -1879,15 +1944,17 @@ fieldset:disabled {
   }
 }
 
-/* QR Code skeleton container */
+/* QR Code skeleton container (always white quiet-zone for reliable scanning) */
 .qr-skeleton-box {
+  color-scheme: light;
+  color: #141619;
   position: relative;
   inline-size: 200px;
   block-size: 200px;
   border-radius: var(--radius-lg);
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  background-color: var(--surface-card);
+  border: 1px solid var(--border-strong);
+  background-color: #ffffff;
   flex-shrink: 0;
 }
 
@@ -1923,4 +1990,90 @@ fieldset:disabled {
   opacity: 0.65;
   pointer-events: none;
   transition: opacity 0.15s ease;
+}
+
+/* ============================================================================
+   Theme Toggle Button (pure-CSS icon branching, zero hydration flicker)
+   ============================================================================ */
+
+.theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 2.25rem;
+  min-block-size: 2.25rem;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface-card);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.theme-toggle-labeled {
+  padding-inline: 0.625rem;
+}
+
+.theme-toggle-btn:hover {
+  background-color: var(--surface-subtle);
+  border-color: var(--brand);
+  color: var(--ink-primary);
+}
+
+.theme-toggle-btn:active {
+  transform: scale(0.96);
+}
+
+.theme-toggle-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+}
+
+.theme-opt-to-light {
+  display: none;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-opt-to-dark {
+  display: none;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-opt-to-light {
+  display: inline-flex;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-opt-to-dark {
+    display: none;
+  }
+
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-opt-to-light {
+    display: inline-flex;
+  }
+}
+
+@media (pointer: coarse) {
+  .theme-toggle-btn {
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .theme-toggle-btn:hover .theme-toggle-icon {
+    transform: rotate(-12deg) scale(1.06);
+  }
+
+  .theme-toggle-icon {
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.18s;
+    animation-timing-function: ease-out;
+  }
 }

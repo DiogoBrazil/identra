@@ -78,7 +78,7 @@
       {#if shownURL}
         <img src={shownURL} alt="" />
       {:else}
-        <span class="text-[0.6875rem] text-[#656b75] text-center leading-tight">Padrão<br />Identra</span>
+        <span class="text-[0.6875rem] text-ink-muted text-center leading-tight">Padrão<br />Identra</span>
       {/if}
     </div>
     <div class="flex flex-wrap items-center gap-2" role="group" aria-labelledby="logo-uploader-label">
@@ -120,7 +120,7 @@
     {/if}
   </p>
   {#if wide}
-    <p class="field-hint text-[#8a5a00]">A imagem é mais larga que 4:1 e ficará pequena na página de login.</p>
+    <p class="field-hint text-warn-ink">A imagem é mais larga que 4:1 e ficará pequena na página de login.</p>
   {/if}
   {#if error}
     <div class="mt-2"><Alert tone="error" message={error} /></div>
@@ -138,13 +138,15 @@
     flex-shrink: 0;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
-    /* Checkerboard reveals transparency. */
-    background-color: #ffffff;
+    /* Checkerboard reveals transparency in both themes. */
+    --checker-a: light-dark(#ffffff, #1b272a);
+    --checker-b: light-dark(#f1f0eb, #141e20);
+    background-color: var(--checker-a);
     background-image:
-      linear-gradient(45deg, #f1f0eb 25%, transparent 25%),
-      linear-gradient(-45deg, #f1f0eb 25%, transparent 25%),
-      linear-gradient(45deg, transparent 75%, #f1f0eb 75%),
-      linear-gradient(-45deg, transparent 75%, #f1f0eb 75%);
+      linear-gradient(45deg, var(--checker-b) 25%, transparent 25%),
+      linear-gradient(-45deg, var(--checker-b) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, var(--checker-b) 75%),
+      linear-gradient(-45deg, transparent 75%, var(--checker-b) 75%);
     background-size: 12px 12px;
     background-position: 0 0, 0 6px, 6px -6px, -6px 0;
   }

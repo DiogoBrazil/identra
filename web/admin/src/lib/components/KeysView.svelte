@@ -162,8 +162,8 @@
   {#if jwksPath}
     <div class="surface-card px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
       <div class="flex items-center gap-2 min-w-0">
-        <Icon name="key" size={14} class="text-[#0d5c63]" />
-        <span class="font-medium text-[#4a4f57]">Endpoint público JWKS:</span>
+        <Icon name="key" size={14} class="text-brand-ink" />
+        <span class="font-medium text-ink-secondary">Endpoint público JWKS:</span>
         <code class="code-pill truncate">{jwksPath}</code>
       </div>
       <CopyButton value={`${publicBaseURL.replace(/\/+$/, '')}${jwksPath}`} label="Copiar URL JWKS" compact={false} />
@@ -238,10 +238,10 @@
                 </div>
               </td>
               <td data-label="Versão" class="font-mono text-xs tabular-nums">v{k.key_version}</td>
-              <td data-label="Expira em" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={k.expires_at ?? ''}>
+              <td data-label="Expira em" class="text-xs text-ink-muted tabular-nums whitespace-nowrap" title={k.expires_at ?? ''}>
                 {formatDateTime(k.expires_at)}
               </td>
-              <td data-label="Criado em" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={k.created_at}>
+              <td data-label="Criado em" class="text-xs text-ink-muted tabular-nums whitespace-nowrap" title={k.created_at}>
                 {formatDateTime(k.created_at)}
               </td>
             </tr>
@@ -280,8 +280,8 @@
       <label class="choice-card">
         <input type="radio" name="rotate-mode" value="periodic" bind:group={mode} />
         <div class="min-w-0">
-          <span class="block text-sm font-semibold text-[#141619]">Periódica (com janela de transição)</span>
-          <span class="block text-xs text-[#4a4f57] mt-0.5">
+          <span class="block text-sm font-semibold text-ink">Periódica (com janela de transição)</span>
+          <span class="block text-xs text-ink-secondary mt-0.5">
             Gera uma nova chave ativa e mantém as chaves anteriores somente para verificação (<code class="font-mono">verify_only</code>) até o fim do período de transição. Sem interrupção de tokens já emitidos.
           </span>
         </div>
@@ -290,8 +290,8 @@
       <label class="choice-card choice-card-danger">
         <input type="radio" name="rotate-mode" value="emergency" bind:group={mode} />
         <div class="min-w-0">
-          <span class="block text-sm font-semibold text-[#991b1b]">Emergencial (revogação imediata)</span>
-          <span class="block text-xs text-[#7f1d1d] mt-0.5">
+          <span class="block text-sm font-semibold text-danger-ink">Emergencial (revogação imediata)</span>
+          <span class="block text-xs text-danger-ink mt-0.5">
             Revoga imediatamente todas as chaves ativas ou em verificação. Use apenas em suspeita de comprometimento criptográfico.
           </span>
         </div>

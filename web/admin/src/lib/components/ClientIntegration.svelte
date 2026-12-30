@@ -100,22 +100,22 @@
 <Modal bind:this={modal} wide title={`Integração · ${client?.client_id ?? ''}`} subtitle="Endereços para configurar a aplicação com OpenID Connect." titleId="integration-title">
   <div class="space-y-6">
     <section aria-labelledby="int-endpoints">
-      <h2 id="int-endpoints" class="text-sm font-semibold text-[#141619] mb-2">Endpoints OpenID Connect</h2>
-      <p class="text-xs text-[#656b75] mb-3">
+      <h2 id="int-endpoints" class="text-sm font-semibold text-ink mb-2">Endpoints OpenID Connect</h2>
+      <p class="text-xs text-ink-muted mb-3">
         Bibliotecas OpenID Connect precisam apenas do Emissor (Issuer) ou da URL de Descoberta (Discovery); os demais endereços são descobertos automaticamente.
       </p>
-      <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+      <dl class="divide-y divide-edge rounded-lg border border-edge">
         {#each endpoints as e}
           <div class="flex flex-wrap items-center gap-2 px-3 py-2">
-            <dt class="w-48 shrink-0 text-xs font-medium text-[#4b515b]">{e.label}</dt>
+            <dt class="w-48 shrink-0 text-xs font-medium text-ink-secondary">{e.label}</dt>
             <dd class="flex-1 min-w-0 flex items-center gap-1">
-              <span class="font-mono text-[11px] break-all text-[#141619]">{e.value}</span>
+              <span class="font-mono text-[11px] break-all text-ink">{e.value}</span>
               <CopyButton value={e.value} label={`Copiar ${e.label}`} />
             </dd>
           </div>
         {/each}
       </dl>
-      <p class="text-xs text-[#656b75] mt-3">
+      <p class="text-xs text-ink-muted mt-3">
         APIs validam o token de acesso pela assinatura (JWKS), conferem <code>iss</code>, <code>aud</code>, <code>exp</code> e o
         cabeçalho <code>typ: at+jwt</code> e exigem apresentação <code>Authorization: DPoP</code> com prova DPoP e <code>ath</code>.
         O ID token é emitido só para a própria aplicação e não serve como token de acesso. A introspecção exige private_key_jwt e uma
@@ -125,14 +125,14 @@
 
     {#if serviceAccount}
       <section aria-labelledby="int-sa" class="space-y-3">
-        <h2 id="int-sa" class="text-sm font-semibold text-[#141619]">Conta de serviço</h2>
-        <p class="text-xs text-[#656b75]">
+        <h2 id="int-sa" class="text-sm font-semibold text-ink">Conta de serviço</h2>
+        <p class="text-xs text-ink-muted">
           A aplicação autentica <code>client_credentials</code> com <code>private_key_jwt</code> (ES256, audiência = emissor),
           apresenta uma prova DPoP nova e usa o token com <code>Authorization: DPoP</code>. Toda chamada de gestão exige ainda
           HTTP Message Signatures (RFC 9421), resumo criptográfico (digest) do corpo quando presente e nonces de uso único. Permissões do token:
           {(client?.settings.service_account?.permissions ?? []).join(', ') || 'nenhuma'}.
         </p>
-        <div class="flex flex-wrap items-center gap-2 text-xs text-[#4b515b]">
+        <div class="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
           <span>API de gerenciamento:</span>
           <span class="code-pill break-all">{managementBase}</span>
           <CopyButton value={managementBase} label="Copiar URL da API de gerenciamento" />
@@ -146,7 +146,7 @@
 
     <section aria-labelledby="int-media">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <h2 id="int-media" class="text-sm font-semibold text-[#141619]">Mídia e fotos (domínio e usuário)</h2>
+        <h2 id="int-media" class="text-sm font-semibold text-ink">Mídia e fotos (domínio e usuário)</h2>
         {#if avatarPublicURL}
           <Badge tone="success" dot label="URL externa ativa" />
         {:else if avatarAttr}
@@ -155,23 +155,23 @@
           <Badge tone="neutral" label="Atributo foto não habilitado" />
         {/if}
       </div>
-      <p class="text-xs text-[#656b75] mb-3">
+      <p class="text-xs text-ink-muted mb-3">
         O logotipo do domínio (<code>logo.url</code> em <code>GET /api/v1/realm</code>) e a URL externa da foto do usuário
         (<code>avatar.url</code> em <code>/api/v1/users</code> e claim OIDC <code>picture</code> em <code>/userinfo</code> com escopo <code>profile</code>)
         respondem com <code>Cross-Origin-Resource-Policy: cross-origin</code> para uso direto em <code>&lt;img src&gt;</code>.
       </p>
-      <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+      <dl class="divide-y divide-edge rounded-lg border border-edge">
         {#each mediaEndpoints as e}
           <div class="flex flex-wrap items-center gap-2 px-3 py-2">
-            <dt class="w-48 shrink-0 text-xs font-medium text-[#4b515b]">{e.label}</dt>
+            <dt class="w-48 shrink-0 text-xs font-medium text-ink-secondary">{e.label}</dt>
             <dd class="flex-1 min-w-0 flex items-center gap-1">
-              <span class="font-mono text-[11px] break-all text-[#141619]">{e.value}</span>
+              <span class="font-mono text-[11px] break-all text-ink">{e.value}</span>
               <CopyButton value={e.value} label={`Copiar ${e.label}`} />
             </dd>
           </div>
         {/each}
       </dl>
-      <p class="text-xs text-[#656b75] mt-2">
+      <p class="text-xs text-ink-muted mt-2">
         A URL externa da foto exige marcar <strong>Disponibilizar URL externa para aplicações</strong> no atributo de foto do usuário; o
         <code>&#123;token&#125;</code> rotaciona a cada troca e retorna <code>404</code> ao remover a foto ou desativar a opção.
         O endpoint autenticado <code>GET /api/v1/users/&#123;user_id&#125;/avatar</code> exige conta de serviço com <code>identra:users:read</code>
@@ -180,17 +180,17 @@
     </section>
 
     <section aria-labelledby="int-pages">
-      <h2 id="int-pages" class="text-sm font-semibold text-[#141619] mb-2">Páginas de autenticação</h2>
-      <p class="text-xs text-[#656b75] mb-3">
+      <h2 id="int-pages" class="text-sm font-semibold text-ink mb-2">Páginas de autenticação</h2>
+      <p class="text-xs text-ink-muted mb-3">
         Para o fluxo OpenID Connect, envie o usuário à URL de autorização: o Identra abre o login, o cadastro ou a recuperação de senha
         mantendo o contexto e devolve o usuário à aplicação ao final.
       </p>
-      <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+      <dl class="divide-y divide-edge rounded-lg border border-edge">
         {#each pages as e}
           <div class="flex flex-wrap items-center gap-2 px-3 py-2">
-            <dt class="w-44 shrink-0 text-xs font-medium text-[#4b515b]">{e.label}</dt>
+            <dt class="w-44 shrink-0 text-xs font-medium text-ink-secondary">{e.label}</dt>
             <dd class="flex-1 min-w-0 flex items-center gap-1">
-              <span class="font-mono text-[11px] break-all text-[#141619]">{e.value}</span>
+              <span class="font-mono text-[11px] break-all text-ink">{e.value}</span>
               <CopyButton value={e.value} label={`Copiar ${e.label}`} />
             </dd>
           </div>
@@ -200,7 +200,7 @@
 
     {#if hasRedirectURIs}
     <section aria-labelledby="int-example" class="space-y-3">
-      <h2 id="int-example" class="text-sm font-semibold text-[#141619]">URL de autorização de exemplo</h2>
+      <h2 id="int-example" class="text-sm font-semibold text-ink">URL de autorização de exemplo</h2>
       {#if client && client.redirect_uris.length > 1}
         <div>
           <label for="int-redirect" class="field-label">URI de redirecionamento</label>
@@ -223,12 +223,12 @@
           <span>Gerar novamente</span>
         </button>
       </div>
-      <div class="flex flex-wrap items-center gap-1 text-xs text-[#4b515b]">
+      <div class="flex flex-wrap items-center gap-1 text-xs text-ink-secondary">
         <span>dpop_jkt:</span>
         <span class="code-pill break-all">{dpopJKT}</span>
         <CopyButton value={dpopJKT} label="Copiar dpop_jkt" />
       </div>
-      <div class="flex flex-wrap items-center gap-1 text-xs text-[#4b515b]">
+      <div class="flex flex-wrap items-center gap-1 text-xs text-ink-secondary">
         <span>code_verifier:</span>
         <span class="code-pill break-all">{verifier}</span>
         <CopyButton value={verifier} label="Copiar code_verifier" />

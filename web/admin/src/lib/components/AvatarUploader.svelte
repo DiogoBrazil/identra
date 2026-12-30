@@ -146,8 +146,8 @@
     overflow: hidden;
     flex-shrink: 0;
     border: 1px solid var(--border-subtle);
-    background: #ebf5f5;
-    color: #0d5c63;
+    background: var(--brand-tint);
+    color: var(--brand-ink);
     font-weight: 700;
     font-size: 1rem;
   }
@@ -184,7 +184,7 @@
   }
 
   .avatar-input-hidden:focus-visible + .avatar-trigger {
-    outline: 2px solid #0d5c63;
+    outline: 2px solid var(--brand-ring);
     outline-offset: 2px;
   }
 </style>

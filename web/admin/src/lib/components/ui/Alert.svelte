@@ -15,22 +15,22 @@
 
   const config: Record<AlertTone, { box: string; icon: IconName; role: 'alert' | 'status' }> = {
     success: {
-      box: 'bg-[#ecfdf5] border-[#a7f3d0] text-[#0c5d41]',
+      box: 'bg-ok-bg border-ok-edge text-ok-ink',
       icon: 'check-circle',
       role: 'status'
     },
     error: {
-      box: 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]',
+      box: 'bg-danger-bg border-danger-edge text-danger-ink',
       icon: 'alert',
       role: 'alert'
     },
     warning: {
-      box: 'bg-[#fffbeb] border-[#fcd34d] text-[#854d0e]',
+      box: 'bg-warn-bg border-warn-edge text-warn-ink',
       icon: 'shield-alert',
       role: 'status'
     },
     info: {
-      box: 'bg-[#ebf5f5] border-[#b6d8da] text-[#0b4b50]',
+      box: 'bg-brand-tint border-brand-edge text-brand-ink',
       icon: 'info',
       role: 'status'
     }

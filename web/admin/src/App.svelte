@@ -18,7 +18,9 @@
   import EmptyState from './lib/components/ui/EmptyState.svelte';
   import Icon, { type IconName } from './lib/components/ui/Icon.svelte';
   import Spinner from './lib/components/ui/Spinner.svelte';
+  import ThemeToggle from './lib/components/ui/ThemeToggle.svelte';
   import TopProgressBar from './lib/components/ui/TopProgressBar.svelte';
+  import { initThemeSync } from './lib/theme.svelte';
 
   type Section = 'realms' | 'clients' | 'users' | 'schema' | 'keys' | 'audit' | 'security';
 
@@ -125,6 +127,7 @@
   }
 
   onMount(() => {
+    const stopThemeSync = initThemeSync();
     let active = true;
     setUnauthorizedHandler(() => {
       if (!active) return;
@@ -149,6 +152,7 @@
     return () => {
       active = false;
       setUnauthorizedHandler(null);
+      stopThemeSync();
     };
   });
 </script>
@@ -158,17 +162,17 @@
 <TopProgressBar />
 
 {#if initializing}
-  <main class="min-h-dvh flex flex-col items-center justify-center bg-[#f6f6f3] text-[#4a4f57] p-6">
+  <main class="min-h-dvh flex flex-col items-center justify-center bg-canvas text-ink-secondary p-6">
     <div class="surface-card surface-card-progress w-full max-w-xs p-7 flex flex-col items-center text-center gap-4">
       <progress class="modal-progress-bar" aria-label="Carregando painel administrativo"></progress>
       <div class="flex items-center justify-center size-12 rounded-xl bg-[#111315] border border-[#262a30] p-1.5 shadow-sm">
         <BrandMark size={32} />
       </div>
-      <div class="flex items-center gap-2.5 text-sm font-medium text-[#141619]">
+      <div class="flex items-center gap-2.5 text-sm font-medium text-ink">
         <Spinner size="sm" tone="brand" decorative />
         <p role="status">Carregando painel do Identra…</p>
       </div>
-      <p class="text-xs text-[#656b75]">Verificando sessão e domínios de identidade.</p>
+      <p class="text-xs text-ink-muted">Verificando sessão e domínios de identidade.</p>
     </div>
   </main>
 {:else if !actor}
@@ -354,24 +358,24 @@
             <span class="hidden xs:inline">Menu</span>
           </button>
 
-          <nav aria-label="Localização atual" class="flex items-center gap-1.5 text-xs text-[#656b75] min-w-0">
-            <span class="font-medium text-[#4a4f57] hidden sm:inline">Identra</span>
-            <Icon name="chevron-right" size={13} class="hidden sm:inline text-[#a0a5ad]" />
+          <nav aria-label="Localização atual" class="flex items-center gap-1.5 text-xs text-ink-muted min-w-0">
+            <span class="font-medium text-ink-secondary hidden sm:inline">Identra</span>
+            <Icon name="chevron-right" size={13} class="hidden sm:inline text-ink-muted opacity-70" />
             {#if selectedRealm && currentNav.requiresRealm}
-              <span class="font-mono text-[#141619] truncate max-w-[10rem] sm:max-w-[14rem]" title={selectedRealm.display_name}>
+              <span class="font-mono text-ink truncate max-w-[10rem] sm:max-w-[14rem]" title={selectedRealm.display_name}>
                 {selectedRealm.slug}
               </span>
-              <Icon name="chevron-right" size={13} class="text-[#a0a5ad]" />
+              <Icon name="chevron-right" size={13} class="text-ink-muted opacity-70" />
             {/if}
-            <span class="font-semibold text-[#141619] truncate">{currentNav.label}</span>
+            <span class="font-semibold text-ink truncate">{currentNav.label}</span>
           </nav>
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
           {#if selectedRealm && currentNav.requiresRealm}
-            <div class="hidden md:flex items-center gap-1.5 rounded-md border border-[#e3e2db] bg-[#f6f6f3] pl-2.5 pr-1 py-0.5">
-              <span class="text-[11px] text-[#656b75]">Emissor</span>
-              <code class="text-[11px] font-medium text-[#141619]">/realms/{selectedRealm.slug}</code>
+            <div class="hidden md:flex items-center gap-1.5 rounded-md border border-edge bg-canvas pl-2.5 pr-1 py-0.5">
+              <span class="text-[11px] text-ink-muted">Emissor</span>
+              <code class="text-[11px] font-medium text-ink">/realms/{selectedRealm.slug}</code>
               <CopyButton value={`${publicBaseURL}/realms/${selectedRealm.slug}/.well-known/openid-configuration`} label="Copiar URL de descoberta OpenID Connect" />
             </div>
             <Badge
@@ -382,6 +386,7 @@
           {:else if actor.is_global_admin}
             <Badge tone="brand" icon="shield" label="Escopo global" />
           {/if}
+          <ThemeToggle />
         </div>
       </header>
 

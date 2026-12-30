@@ -57,10 +57,18 @@ func TestSSRAuthHandlersCSRFRealmCookiesCSPAndAntiEnumeration(t *testing.T) {
 	if !strings.Contains(loginBody, `/realms/acme/static/auth.js`) || !strings.Contains(loginBody, `data-loading-text=`) {
 		t.Fatalf("expected login page to include auth.js loader script and data-loading-text attributes")
 	}
+	if !strings.Contains(loginBody, `<meta name="color-scheme" content="light dark">`) || !strings.Contains(loginBody, `/realms/acme/static/theme-init.js`) {
+		t.Fatalf("expected login page to declare light dark color-scheme and load theme-init.js")
+	}
 	wJS := httptest.NewRecorder()
 	mux.ServeHTTP(wJS, httptest.NewRequest(http.MethodGet, "/realms/acme/static/auth.js", nil))
 	if wJS.Code != http.StatusOK || !strings.Contains(wJS.Header().Get("Content-Type"), "text/javascript") {
 		t.Fatalf("expected 200 text/javascript for auth.js, got %d (%q)", wJS.Code, wJS.Header().Get("Content-Type"))
+	}
+	wThemeInit := httptest.NewRecorder()
+	mux.ServeHTTP(wThemeInit, httptest.NewRequest(http.MethodGet, "/realms/acme/static/theme-init.js", nil))
+	if wThemeInit.Code != http.StatusOK || !strings.Contains(wThemeInit.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("expected 200 text/javascript for theme-init.js, got %d (%q)", wThemeInit.Code, wThemeInit.Header().Get("Content-Type"))
 	}
 	var csrfCookie *http.Cookie
 	for _, c := range wGet.Result().Cookies() {

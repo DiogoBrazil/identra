@@ -31,10 +31,10 @@
   title={copied ? 'Copiado' : label}
   aria-label={copied ? 'Copiado para a área de transferência' : `${label}: ${value}`}
   class={compact
-    ? 'inline-flex items-center justify-center rounded p-1 text-[#656b75] hover:bg-[#eae9e3] hover:text-[#141619] transition cursor-pointer'
+    ? 'inline-flex items-center justify-center rounded p-1 text-ink-muted hover:bg-subtle hover:text-ink transition cursor-pointer'
     : 'btn btn-secondary btn-sm'}
 >
-  <Icon name={copied ? 'check' : 'copy'} size={compact ? 13 : 14} class={copied ? 'text-[#0c5d41]' : ''} />
+  <Icon name={copied ? 'check' : 'copy'} size={compact ? 13 : 14} class={copied ? 'text-ok-ink' : ''} />
   {#if !compact}
     <span>{copied ? 'Copiado' : label}</span>
   {/if}

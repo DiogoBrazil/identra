@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
+  <script src="/realms/{{.RealmSlug}}/static/theme-init.js?v={{.ThemeInitJSVersion}}"></script>
   <title>{{.PageTitle}} — {{.RealmName}}</title>
   <link rel="icon" type="image/png" href="/realms/{{.RealmSlug}}/static/logo-mark.png">
   <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/auth.css?v={{.CSSVersion}}">
@@ -52,13 +53,30 @@
             {{if .RealmSubtitle}}<p class="brand-subtitle">{{.RealmSubtitle}}</p>{{end}}
           </div>
         </div>
-        <span class="brand-secure-pill" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="4" y="11" width="16" height="10" rx="2"/>
-            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
-          </svg>
-          OIDC
-        </span>
+        <div class="brand-actions">
+          <span class="brand-secure-pill" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="10" rx="2"/>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+            </svg>
+            OIDC
+          </span>
+          <button type="button" class="theme-toggle-btn" data-theme-toggle>
+            <span class="theme-toggle-opt theme-opt-to-dark">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/>
+              </svg>
+              <span class="visually-hidden">{{.Msg.ThemeSwitchToDark}}</span>
+            </span>
+            <span class="theme-toggle-opt theme-opt-to-light">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+              </svg>
+              <span class="visually-hidden">{{.Msg.ThemeSwitchToLight}}</span>
+            </span>
+          </button>
+        </div>
       </header>
       {{template "content" .}}
     </main>

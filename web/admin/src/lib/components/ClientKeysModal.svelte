@@ -201,22 +201,22 @@
       <Alert tone="warning" message="Somente administradores globais ou administradores do domínio com delegação explícita podem visualizar ou gerenciar estas credenciais." />
     {/if}
     {#if mayManage}
-    <form onsubmit={handleRegister} class="rounded-lg border border-[#e3e2db] bg-[#fafaf8] p-4 space-y-3">
+    <form onsubmit={handleRegister} class="rounded-lg border border-edge bg-subtle p-4 space-y-3">
       <fieldset disabled={busy || !mayManage} class="space-y-3">
       <div class="flex items-center justify-between">
-        <h3 class="text-sm font-semibold text-[#141619]">Cadastrar nova chave pública P-256</h3>
+        <h3 class="text-sm font-semibold text-ink">Cadastrar nova chave pública P-256</h3>
         <Badge tone="neutral" mono label="ES256 / ecdsa-p256-sha256" />
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
-          <label for="key-purpose" class="block text-xs font-medium text-[#4b515b] mb-1">Finalidade</label>
+          <label for="key-purpose" class="block text-xs font-medium text-ink-secondary mb-1">Finalidade</label>
           <select id="key-purpose" bind:value={purpose} class="select-field">
             <option value="client_auth">Autenticação da aplicação (client_auth · private_key_jwt)</option>
             <option value="http_signature">Assinatura HTTP (http_signature · RFC 9421)</option>
           </select>
         </div>
         <div>
-          <label for="key-kid" class="block text-xs font-medium text-[#4b515b] mb-1">Identificador da chave (kid)</label>
+          <label for="key-kid" class="block text-xs font-medium text-ink-secondary mb-1">Identificador da chave (kid)</label>
           <input
             id="key-kid"
             type="text"
@@ -229,7 +229,7 @@
       </div>
 
       <div>
-        <label for="key-jwk" class="block text-xs font-medium text-[#4b515b] mb-1">Chave pública JWK (JSON EC P-256)</label>
+        <label for="key-jwk" class="block text-xs font-medium text-ink-secondary mb-1">Chave pública JWK (JSON EC P-256)</label>
         <textarea
           id="key-jwk"
           rows="4"
@@ -242,15 +242,15 @@
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div>
-          <label for="key-desc" class="block text-xs font-medium text-[#4b515b] mb-1">Descrição</label>
+          <label for="key-desc" class="block text-xs font-medium text-ink-secondary mb-1">Descrição</label>
           <input id="key-desc" type="text" bind:value={description} placeholder="Opcional" class="input-field text-xs" />
         </div>
         <div>
-          <label for="key-nbf" class="block text-xs font-medium text-[#4b515b] mb-1">Válida a partir de</label>
+          <label for="key-nbf" class="block text-xs font-medium text-ink-secondary mb-1">Válida a partir de</label>
           <input id="key-nbf" type="datetime-local" bind:value={notBefore} class="input-field text-xs" />
         </div>
         <div>
-          <label for="key-exp" class="block text-xs font-medium text-[#4b515b] mb-1">Expira em</label>
+          <label for="key-exp" class="block text-xs font-medium text-ink-secondary mb-1">Expira em</label>
           <input id="key-exp" type="datetime-local" bind:value={expiresAt} class="input-field text-xs" />
         </div>
       </div>
@@ -270,11 +270,11 @@
     </form>
 
     <div>
-      <h3 class="text-sm font-semibold text-[#141619] mb-2">
+      <h3 class="text-sm font-semibold text-ink mb-2">
         Chaves cadastradas{loadedClientID === client?.id ? ` (${keys.length})` : ''}
       </h3>
       {#if loading}
-        <div class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db] skeleton" aria-busy="true" aria-hidden="true">
+        <div class="divide-y divide-edge rounded-lg border border-edge skeleton" aria-busy="true" aria-hidden="true">
           <div class="p-3 space-y-2">
             <div class="flex items-center gap-2">
               <span class="skeleton-code skeleton-w-sm"></span>
@@ -291,7 +291,7 @@
           </div>
         </div>
       {:else if loadedClientID !== client?.id}
-        <p class="text-xs text-[#656b75]">Não foi possível carregar as chaves desta aplicação.</p>
+        <p class="text-xs text-ink-muted">Não foi possível carregar as chaves desta aplicação.</p>
       {:else if keys.length === 0}
         <EmptyState
           icon="key"
@@ -299,7 +299,7 @@
           description="Aplicações confidenciais exigem pelo menos uma chave client_auth ativa e, para contas de serviço, uma chave http_signature distinta."
         />
       {:else}
-        <div class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+        <div class="divide-y divide-edge rounded-lg border border-edge">
           {#each keys as k (k.id)}
             <div class="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div class="space-y-1 min-w-0">
@@ -308,12 +308,12 @@
                   <Badge tone={k.purpose === 'client_auth' ? 'brand' : 'warning'} mono label={k.purpose} />
                   <Badge tone={statusTone(k.status)} dot label={statusLabel(k.status)} />
                 </div>
-                <div class="flex items-center gap-1 text-[11px] text-[#656b75]">
+                <div class="flex items-center gap-1 text-[11px] text-ink-muted">
                   <span>Impressão digital (jkt):</span>
-                  <span class="font-mono text-[#141619] break-all">{k.thumbprint_jkt}</span>
+                  <span class="font-mono text-ink break-all">{k.thumbprint_jkt}</span>
                   <CopyButton value={k.thumbprint_jkt} label="Copiar impressão digital" />
                 </div>
-                <p class="text-[11px] text-[#656b75]">
+                <p class="text-[11px] text-ink-muted">
                   Criada: {formatDateTime(k.created_at)}
                   {#if k.not_before} · Início: {formatDateTime(k.not_before)}{/if}
                   {#if k.expires_at} · Expira: {formatDateTime(k.expires_at)}{/if}
@@ -327,7 +327,7 @@
                     disabled={busy || !mayManage}
                     aria-busy={revokingKeyID === k.id ? 'true' : undefined}
                     onclick={() => handleRevoke(k)}
-                    class="btn btn-secondary btn-sm text-[#b42318]"
+                    class="btn btn-secondary btn-sm text-danger-ink"
                   >
                     {#if revokingKeyID === k.id}
                       <Spinner size="xs" tone="current" decorative />

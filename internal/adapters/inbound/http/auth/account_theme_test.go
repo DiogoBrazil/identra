@@ -293,3 +293,143 @@ func TestAccountCSSDefaultTokensMatchDefaultBrandPalette(t *testing.T) {
 	assertContrast(t, "default text on subtle", text, subtle, 4.5)
 	_ = fmt.Sprintf("default palette: %+v", pal)
 }
+
+func TestDeriveAccountDarkPaletteScenariosWCAG22AA(t *testing.T) {
+	scenarios := []struct {
+		name  string
+		color string
+	}{
+		{"verde_intenso", "#78E000"},
+		{"azul", "#2563EB"},
+		{"vermelho", "#FF0000"},
+		{"amarelo", "#FFFF00"},
+		{"laranja", "#FF8C00"},
+		{"roxo", "#7C3AED"},
+		{"rosa_intenso", "#FF1493"},
+		{"ciano", "#00FFFF"},
+		{"preto", "#000000"},
+		{"branco", "#FFFFFF"},
+		{"cinza", "#808080"},
+		{"verde_escuro", "#064E3B"},
+		{"identra_padrao", defaultBrandHex},
+	}
+
+	darkText := mustParseHex("#f3f4f1")
+	darkSecondary := mustParseHex("#c3c7c2")
+	darkMuted := mustParseHex("#98a39f")
+
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			pal, ok := deriveAccountDarkPalette(sc.color)
+			if !ok {
+				t.Fatalf("deriveAccountDarkPalette(%q) returned ok=false", sc.color)
+			}
+
+			tokens := map[string]string{
+				"BgTint":            pal.BgTint,
+				"Sidebar":           pal.Sidebar,
+				"SidebarHover":      pal.SidebarHover,
+				"SidebarBorder":     pal.SidebarBorder,
+				"BrandBar":          pal.BrandBar,
+				"Accent":            pal.Accent,
+				"AccentForeground":  pal.AccentForeground,
+				"AccentHover":       pal.AccentHover,
+				"AccentActive":      pal.AccentActive,
+				"AccentSubtle":      pal.AccentSubtle,
+				"AccentSubtleHover": pal.AccentSubtleHover,
+				"AccentBorder":      pal.AccentBorder,
+				"AccentText":        pal.AccentText,
+				"FocusRing":         pal.FocusRing,
+			}
+			parsed := make(map[string]rgbColor, len(tokens))
+			for k, v := range tokens {
+				c, valid := parseHexRGB(v)
+				if !valid {
+					t.Fatalf("token %s = %q is not a valid 6-digit hex color", k, v)
+				}
+				parsed[k] = c
+			}
+
+			// 1. Dark sidebar must stay calm, deep, and low-chroma.
+			sidebarLCH := rgbToOKLCH(parsed["Sidebar"])
+			if sidebarLCH.l > 0.24 || sidebarLCH.c > 0.02 {
+				t.Errorf("dark sidebar %s is too bright or saturated: OKLCH(L=%.3f, C=%.3f, H=%.1f)",
+					pal.Sidebar, sidebarLCH.l, sidebarLCH.c, sidebarLCH.h)
+			}
+
+			// 2. WCAG 2.2 AA text contrast >= 4.5:1 on solid controls and hover/active states.
+			assertContrast(t, "dark accent-fg on accent", parsed["AccentForeground"], parsed["Accent"], 4.5)
+			assertContrast(t, "dark accent-fg on accent-hover", parsed["AccentForeground"], parsed["AccentHover"], 4.5)
+			assertContrast(t, "dark accent-fg on accent-active", parsed["AccentForeground"], parsed["AccentActive"], 4.5)
+
+			// 3. Solid accent contrast against dark card surface >= 4.5:1.
+			assertContrast(t, "dark accent on dark surface", parsed["Accent"], colorDarkSurface, 4.5)
+
+			// 4. Accent text/icons contrast >= 4.5:1 across all dark surfaces.
+			assertContrast(t, "dark accent-text on dark surface", parsed["AccentText"], colorDarkSurface, 4.5)
+			assertContrast(t, "dark accent-text on sidebar", parsed["AccentText"], parsed["Sidebar"], 4.5)
+			assertContrast(t, "dark accent-text on accent-subtle", parsed["AccentText"], parsed["AccentSubtle"], 4.5)
+			assertContrast(t, "dark accent-text on accent-subtle-hover", parsed["AccentText"], parsed["AccentSubtleHover"], 4.5)
+			assertContrast(t, "dark accent-text on muted-surface", parsed["AccentText"], colorDarkSurfaceMuted, 4.5)
+
+			// 5. Sidebar text readability on dark sidebar & hover.
+			assertContrast(t, "dark text on sidebar", darkText, parsed["Sidebar"], 4.5)
+			assertContrast(t, "dark secondary on sidebar", darkSecondary, parsed["Sidebar"], 4.5)
+			assertContrast(t, "dark muted on sidebar", darkMuted, parsed["Sidebar"], 4.5)
+			assertContrast(t, "dark text on sidebar-hover", darkText, parsed["SidebarHover"], 4.5)
+
+			// 6. WCAG 2.2 focus ring contrast >= 3.0:1 across dark surfaces.
+			assertContrast(t, "dark focus-ring on dark surface", parsed["FocusRing"], colorDarkSurface, 3.0)
+			assertContrast(t, "dark focus-ring on sidebar", parsed["FocusRing"], parsed["Sidebar"], 3.0)
+			assertContrast(t, "dark focus-ring on muted-surface", parsed["FocusRing"], colorDarkSurfaceMuted, 3.0)
+
+			// 7. Hover and active states must remain distinct from base accent.
+			if pal.Accent == pal.AccentHover {
+				t.Errorf("dark accent hover %s equals base accent %s", pal.AccentHover, pal.Accent)
+			}
+			if pal.AccentHover == pal.AccentActive {
+				t.Errorf("dark accent active %s equals accent hover %s", pal.AccentActive, pal.AccentHover)
+			}
+		})
+	}
+}
+
+func TestDeriveAccountDarkPaletteExhaustiveHueSweep(t *testing.T) {
+	lightnesses := []float64{0.15, 0.35, 0.55, 0.75, 0.92}
+	chromas := []float64{0.0, 0.04, 0.14, 0.26}
+	darkText := mustParseHex("#f3f4f1")
+
+	for hue := 0; hue < 360; hue += 10 {
+		for _, l := range lightnesses {
+			for _, c := range chromas {
+				sample := oklchToSRGB(l, c, float64(hue)).hex()
+				pal, ok := deriveAccountDarkPalette(sample)
+				if !ok {
+					t.Fatalf("deriveAccountDarkPalette(%s) failed for L=%.2f C=%.2f H=%d", sample, l, c, hue)
+				}
+				fg := mustParseHex(pal.AccentForeground)
+				accent := mustParseHex(pal.Accent)
+				hover := mustParseHex(pal.AccentHover)
+				active := mustParseHex(pal.AccentActive)
+				accentText := mustParseHex(pal.AccentText)
+				subtle := mustParseHex(pal.AccentSubtle)
+				subtleHover := mustParseHex(pal.AccentSubtleHover)
+				sidebar := mustParseHex(pal.Sidebar)
+				focus := mustParseHex(pal.FocusRing)
+
+				if contrastRatio(fg, accent) < 4.5 ||
+					contrastRatio(fg, hover) < 4.5 ||
+					contrastRatio(fg, active) < 4.5 ||
+					contrastRatio(accent, colorDarkSurface) < 4.5 ||
+					contrastRatio(accentText, colorDarkSurface) < 4.5 ||
+					contrastRatio(accentText, subtle) < 4.5 ||
+					contrastRatio(accentText, subtleHover) < 4.5 ||
+					contrastRatio(darkText, sidebar) < 10.0 ||
+					contrastRatio(focus, colorDarkSurface) < 3.0 ||
+					contrastRatio(focus, sidebar) < 3.0 {
+					t.Fatalf("dark contrast failure for input %s (L=%.2f C=%.2f H=%d): %+v", sample, l, c, hue, pal)
+				}
+			}
+		}
+	}
+}

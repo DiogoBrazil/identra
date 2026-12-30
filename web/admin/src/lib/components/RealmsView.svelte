@@ -485,7 +485,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
         <div class="relative w-full sm:max-w-xs">
-          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-ink-muted">
             <Icon name="search" size={15} />
           </span>
           <input
@@ -508,8 +508,8 @@
           <option value="disabled">Desativados</option>
         </select>
       </div>
-      <p class="text-xs text-[#656b75] tabular-nums">
-        Exibindo <strong class="text-[#141619]">{filteredRealms.length}</strong> de {realms.length}
+      <p class="text-xs text-ink-muted tabular-nums">
+        Exibindo <strong class="text-ink">{filteredRealms.length}</strong> de {realms.length}
       </p>
     </div>
   {/if}
@@ -576,7 +576,7 @@
                     <button
                       type="button"
                       onclick={() => onSelectRealm(realmItem.id)}
-                      class="font-semibold text-[#141619] hover:text-[#0d5c63] hover:underline underline-offset-2 cursor-pointer"
+                      class="font-semibold text-ink hover:text-brand-ink hover:underline underline-offset-2 cursor-pointer"
                     >
                       {realmItem.display_name}
                     </button>
@@ -584,7 +584,7 @@
                       <Badge tone="brand" label="Selecionado" />
                     {/if}
                   </div>
-                  <div class="flex items-center justify-center gap-1 text-xs text-[#656b75]">
+                  <div class="flex items-center justify-center gap-1 text-xs text-ink-muted">
                     <span class="code-pill">{realmItem.slug}</span>
                     <CopyButton value={realmItem.slug} label="Copiar identificador do domínio" />
                   </div>
@@ -792,7 +792,7 @@
   <form id="edit-realm-form" onsubmit={submitEdit}>
     <fieldset disabled={busy} class="space-y-4">
     <fieldset class="space-y-3">
-      <legend class="text-sm font-semibold text-[#141619]">Personalização da página de login</legend>
+      <legend class="text-sm font-semibold text-ink">Personalização da página de login</legend>
       <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,18rem)] gap-4 items-start">
         <div class="space-y-3.5 min-w-0">
           <div>
@@ -811,9 +811,9 @@
 
           <div>
             <div class="flex items-baseline justify-between gap-2">
-              <label for="edit-realm-subtitle" class="field-label">Subtítulo <span class="font-normal text-[#656b75]">(opcional)</span></label>
+              <label for="edit-realm-subtitle" class="field-label">Subtítulo <span class="font-normal text-ink-muted">(opcional)</span></label>
               <span
-                class="text-xs tabular-nums {editSubtitleError ? 'text-[#b42318]' : 'text-[#656b75]'}"
+                class="text-xs tabular-nums {editSubtitleError ? 'text-danger-ink' : 'text-ink-muted'}"
                 aria-hidden="true">{subtitleLength(editSubtitle)}/{SUBTITLE_MAX}</span
               >
             </div>
@@ -829,7 +829,7 @@
               onblur={() => (editSubtitle = normalizeSubtitle(editSubtitle))}
               class="input-field"
             />
-            <span id="edit-realm-subtitle-hint" class="field-hint mt-1 {editSubtitleError ? 'text-[#b42318]' : ''}">
+            <span id="edit-realm-subtitle-hint" class="field-hint mt-1 {editSubtitleError ? 'text-danger-ink' : ''}">
               {editSubtitleError || 'Texto simples exibido abaixo do nome. Deixe em branco para não exibir nada.'}
             </span>
           </div>
@@ -879,8 +879,8 @@
       </div>
     </fieldset>
 
-    <fieldset class="space-y-3.5 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Autenticação</legend>
+    <fieldset class="space-y-3.5 pt-3 border-t border-edge">
+      <legend class="text-sm font-semibold text-ink">Autenticação</legend>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
           <label for="edit-realm-mfa" class="field-label">Política de MFA</label>
@@ -925,8 +925,8 @@
     <span class="field-hint -mt-1">Exibe a opção de exclusão permanente na página Minha Conta, exigindo senha atual e 2FA (quando ativo).</span>
     </fieldset>
 
-    <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Sessões SSO</legend>
+    <fieldset class="space-y-2 pt-3 border-t border-edge">
+      <legend class="text-sm font-semibold text-ink">Sessões SSO</legend>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
           <label for="edit-realm-ttl" class="field-label">Duração máxima (horas)</label>
@@ -967,24 +967,24 @@
       </div>
     </fieldset>
 
-    <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">Declarações padrão do token (OpenID Connect)</legend>
-      <p class="text-xs text-[#656b75]">
+    <fieldset class="space-y-2 pt-3 border-t border-edge">
+      <legend class="text-sm font-semibold text-ink">Declarações padrão do token (OpenID Connect)</legend>
+      <p class="text-xs text-ink-muted">
         Define qual atributo do usuário alimenta cada declaração padrão do token. Atributos sensíveis nunca são enviados. Cada aplicação escolhe se elas também vão no token de identidade (ID token) ou no token de acesso (access token).
       </p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <label class="choice-card">
           <input type="radio" name="claims-mode" value="legacy" bind:group={editClaimsMode} />
-          <span><strong>Automático</strong><br /><span class="text-xs text-[#656b75]">Atributos com o mesmo nome da declaração do token (ex.: email → email).</span></span>
+          <span><strong>Automático</strong><br /><span class="text-xs text-ink-muted">Atributos com o mesmo nome da declaração do token (ex.: email → email).</span></span>
         </label>
         <label class="choice-card">
           <input type="radio" name="claims-mode" value="custom" checked={editClaimsMode === 'custom'} onchange={customizeClaims} />
-          <span><strong>Personalizado</strong><br /><span class="text-xs text-[#656b75]">Escolha o atributo de cada declaração do token.</span></span>
+          <span><strong>Personalizado</strong><br /><span class="text-xs text-ink-muted">Escolha o atributo de cada declaração do token.</span></span>
         </label>
       </div>
       {#if editClaimsMode === 'custom'}
         {#if !editSchemaLoaded}
-          <div class="rounded-lg border border-[#e3e2db] p-3 space-y-2.5 skeleton" aria-busy="true" aria-hidden="true">
+          <div class="rounded-lg border border-edge p-3 space-y-2.5 skeleton" aria-busy="true" aria-hidden="true">
             <span class="skeleton-line skeleton-w-sm"></span>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div class="skeleton-block h-10 w-full"></div>
@@ -997,8 +997,8 @@
           <Alert tone="warning" message="Publique os atributos do usuário antes de mapear declarações do token." />
         {:else}
           {#each claimGroups as [scope, claims]}
-            <div class="rounded-lg border border-[#e3e2db] p-3">
-              <p class="text-xs font-semibold text-[#4b515b] mb-2">{SCOPE_LABEL[scope] ?? scope}</p>
+            <div class="rounded-lg border border-edge p-3">
+              <p class="text-xs font-semibold text-ink-secondary mb-2">{SCOPE_LABEL[scope] ?? scope}</p>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {#each claims as c}
                   <label class="flex items-center gap-2 text-xs">
@@ -1016,8 +1016,8 @@
       {/if}
     </fieldset>
 
-    <fieldset class="space-y-2 pt-3 border-t border-[#e3e2db]">
-      <legend class="text-sm font-semibold text-[#141619]">E-mail e recuperação de senha</legend>
+    <fieldset class="space-y-2 pt-3 border-t border-edge">
+      <legend class="text-sm font-semibold text-ink">E-mail e recuperação de senha</legend>
       {#if serverInfo && !serverInfo.password_reset_delivery}
         <Alert tone="warning" message="O envio de e-mail não está configurado nesta instância (variáveis SMTP_*). Links de confirmação e de recuperação não serão enviados até lá." />
       {/if}
@@ -1113,7 +1113,7 @@
         title="Exclusão bloqueada por vinculações ativas"
         message={`Não é possível excluir este domínio de identidade porque ele ainda possui ${formatDependencySummary(deleteBlocked.usersCount, deleteBlocked.clientsCount)}.`}
       />
-      <p class="text-xs text-[#4a4f57] leading-relaxed">
+      <p class="text-xs text-ink-secondary leading-relaxed">
         Para proteger a integridade dos acessos e evitar perda acidental de identidades ou aplicações, mantenha o domínio
         <strong>desativado</strong> ou acesse as seções de <strong>Aplicações</strong> e <strong>Usuários</strong> para remover todas as vinculações antes de tentar novamente.
       </p>
@@ -1125,7 +1125,7 @@
         title="Desative o domínio de identidade antes de excluir"
         message="Por segurança, um domínio de identidade ativo não pode ser removido diretamente. Desative-o primeiro para interromper emissores OpenID Connect e logins com segurança."
       />
-      <p class="text-xs text-[#4a4f57]">
+      <p class="text-xs text-ink-secondary">
         Você pode desativar o domínio agora mesmo ou apenas mantê-lo desativado sem excluí-lo.
       </p>
     </div>

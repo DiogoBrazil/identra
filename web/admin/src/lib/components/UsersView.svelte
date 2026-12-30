@@ -704,7 +704,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
         <div class="relative w-full sm:max-w-xs">
-          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-ink-muted">
             <Icon name="search" size={15} />
           </span>
           <input
@@ -722,8 +722,8 @@
           <option value="locked">Bloqueados</option>
         </select>
       </div>
-      <p class="text-xs text-[#656b75] tabular-nums">
-        Exibindo <strong class="text-[#141619]">{filteredUsers.length}</strong> nesta página
+      <p class="text-xs text-ink-muted tabular-nums">
+        Exibindo <strong class="text-ink">{filteredUsers.length}</strong> nesta página
       </p>
     </div>
   {/if}
@@ -796,10 +796,10 @@
             {@const fullName = extractUserFullName(u, schemaAttrs)}
             {@const email = extractUserEmail(u, schemaAttrs)}
             <tr>
-              <th scope="row" class="font-semibold text-[#141619]">
+              <th scope="row" class="font-semibold text-ink">
                 <div class="flex items-center justify-center gap-2.5">
                   {#if avatarAttr || u.avatar}
-                    <span class="flex size-8 items-center justify-center rounded-full overflow-hidden border border-[#d6d4cb] bg-[#ebf5f5] text-[#0d5c63] text-xs font-bold shrink-0" aria-hidden="true">
+                    <span class="flex size-8 items-center justify-center rounded-full overflow-hidden border border-edge-strong bg-brand-tint text-brand-ink text-xs font-bold shrink-0" aria-hidden="true">
                       {#if u.avatar}
                         <img src={userAvatarURL(realmID, u.id, u.avatar.sha256)} alt="" class="size-full object-cover" />
                       {:else}
@@ -810,7 +810,7 @@
                   <span class="block cell-truncate max-w-xs" title={fullName}>{fullName}</span>
                 </div>
               </th>
-              <td data-label="E-mail" class="text-sm text-[#4a4f57]">
+              <td data-label="E-mail" class="text-sm text-ink-secondary">
                 <span class="block cell-truncate max-w-xs mx-auto" title={email}>{email}</span>
               </td>
               <td data-label="Status">
@@ -895,7 +895,7 @@
     <div class="space-y-5">
       <div class="flex flex-wrap items-center gap-3">
         {#if avatarAttr || viewing.avatar}
-          <span class="flex size-14 items-center justify-center rounded-full overflow-hidden border border-[#d6d4cb] bg-[#ebf5f5] text-[#0d5c63] text-base font-bold shrink-0" aria-hidden="true">
+          <span class="flex size-14 items-center justify-center rounded-full overflow-hidden border border-edge-strong bg-brand-tint text-brand-ink text-base font-bold shrink-0" aria-hidden="true">
             {#if viewing.avatar}
               <img src={userAvatarURL(realmID, viewing.id, viewing.avatar.sha256)} alt="" class="size-full object-cover" />
             {:else}
@@ -921,52 +921,52 @@
         </div>
       </div>
 
-      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-4 text-xs">
+      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-edge bg-canvas p-4 text-xs">
         <div>
-          <dt class="font-medium text-[#656b75]">UUID do usuário</dt>
-          <dd class="mt-1 flex items-center gap-1.5 font-mono text-[#141619] break-all">
+          <dt class="font-medium text-ink-muted">UUID do usuário</dt>
+          <dd class="mt-1 flex items-center gap-1.5 font-mono text-ink break-all">
             <span>{viewing.id}</span>
             <CopyButton value={viewing.id} label="Copiar UUID do usuário" />
           </dd>
         </div>
         <div>
-          <dt class="font-medium text-[#656b75]">E-mail principal</dt>
-          <dd class="mt-1 text-[#141619] break-all">{extractUserEmail(viewing, schemaAttrs)}</dd>
+          <dt class="font-medium text-ink-muted">E-mail principal</dt>
+          <dd class="mt-1 text-ink break-all">{extractUserEmail(viewing, schemaAttrs)}</dd>
         </div>
         <div>
-          <dt class="font-medium text-[#656b75]">E-mail verificado em</dt>
-          <dd class="mt-1 text-[#141619] tabular-nums">{viewing.email_verified_at ? formatDateTime(viewing.email_verified_at, true) : 'Aguardando confirmação'}</dd>
+          <dt class="font-medium text-ink-muted">E-mail verificado em</dt>
+          <dd class="mt-1 text-ink tabular-nums">{viewing.email_verified_at ? formatDateTime(viewing.email_verified_at, true) : 'Aguardando confirmação'}</dd>
         </div>
         <div>
-          <dt class="font-medium text-[#656b75]">Criado em</dt>
-          <dd class="mt-1 text-[#141619] tabular-nums">{formatDateTime(viewing.created_at, true)}</dd>
+          <dt class="font-medium text-ink-muted">Criado em</dt>
+          <dd class="mt-1 text-ink tabular-nums">{formatDateTime(viewing.created_at, true)}</dd>
         </div>
         <div>
-          <dt class="font-medium text-[#656b75]">Última atualização</dt>
-          <dd class="mt-1 text-[#141619] tabular-nums">{formatDateTime(viewing.updated_at, true)}</dd>
+          <dt class="font-medium text-ink-muted">Última atualização</dt>
+          <dd class="mt-1 text-ink tabular-nums">{formatDateTime(viewing.updated_at, true)}</dd>
         </div>
       </dl>
 
       <section aria-labelledby="view-user-attrs-heading" class="space-y-2">
-        <h2 id="view-user-attrs-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 id="view-user-attrs-heading" class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           Atributos do usuário ({attrEntries.length})
         </h2>
         {#if attrEntries.length === 0}
-          <p class="text-sm text-[#656b75]">Nenhum atributo registrado para este usuário.</p>
+          <p class="text-sm text-ink-muted">Nenhum atributo registrado para este usuário.</p>
         {:else}
-          <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <dl class="divide-y divide-edge rounded-lg border border-edge">
             {#each attrEntries as [k, v] (k)}
               {@const isSensitive = sensitiveSet.has(k)}
               {@const displayVal = isSensitive ? '••••••' : formatAttrValue(v)}
               <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
                 <dt class="flex items-center gap-2 min-w-0">
-                  <span class="font-semibold text-[#141619]">{schemaAttrLabelMap.get(k) ?? k}</span>
+                  <span class="font-semibold text-ink">{schemaAttrLabelMap.get(k) ?? k}</span>
                   <span class="code-pill text-[11px]">{k}</span>
                   {#if isSensitive}
                     <Badge tone="warning" icon="lock" label="Sensível" />
                   {/if}
                 </dt>
-                <dd class="flex items-center gap-1.5 font-mono text-[#141619] break-all">
+                <dd class="flex items-center gap-1.5 font-mono text-ink break-all">
                   <span>{displayVal}</span>
                   {#if !isSensitive && displayVal !== '—'}
                     <CopyButton value={displayVal} label={`Copiar ${k}`} />
@@ -1041,7 +1041,7 @@
   <form id="create-user-form" onsubmit={submitCreate}>
     <fieldset disabled={busy} class="space-y-4">
     {#if avatarAttr}
-      <div class="pb-3 border-b border-[#e3e2db]">
+      <div class="pb-3 border-b border-edge">
         <AvatarUploader
           currentURL={null}
           label={avatarAttr.label || 'Foto de perfil'}
@@ -1066,7 +1066,7 @@
               </label>
             {:else if attr.type === 'enum'}
               <label for={`cf_${attr.name}`} class="field-label">
-                {attr.label}{#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label}{#if attr.required}<span class="text-danger-ink"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
               <select
@@ -1081,7 +1081,7 @@
               </select>
             {:else if attr.type === 'array'}
               <label for={`cf_${attr.name}`} class="field-label">
-                {attr.label} (um item por linha){#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label} (um item por linha){#if attr.required}<span class="text-danger-ink"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
               <textarea
@@ -1094,7 +1094,7 @@
               ></textarea>
             {:else}
               <label for={`cf_${attr.name}`} class="field-label">
-                {attr.label}{#if attr.required}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label}{#if attr.required}<span class="text-danger-ink"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
               <input
@@ -1120,11 +1120,11 @@
           </div>
         </div>
         <textarea id="user-attrs" rows="7" required bind:value={attrJSON} class="form-control textarea-field font-mono text-xs"></textarea>
-        {#if !createJSONState.valid}<p class="mt-1 text-xs text-[#991b1b]">{createJSONState.error}</p>{/if}
+        {#if !createJSONState.valid}<p class="mt-1 text-xs text-danger-ink">{createJSONState.error}</p>{/if}
       </div>
     {/if}
 
-    <div class="pt-3 border-t border-[#e3e2db] space-y-2">
+    <div class="pt-3 border-t border-edge space-y-2">
       <label class="switch-option">
         <input type="checkbox" role="switch" bind:checked={createEmailVerified} />
         <span class="switch-option-text">
@@ -1141,7 +1141,7 @@
       {/if}
     </div>
 
-    <div class="pt-3 border-t border-[#e3e2db]">
+    <div class="pt-3 border-t border-edge">
       <label for="user-pw" class="field-label">Senha inicial (opcional)</label>
       <span class="field-hint">
         Respeita o comprimento mínimo configurado nas políticas do domínio de identidade.
@@ -1160,7 +1160,7 @@
           onclick={() => { showPassword = !showPassword; }}
           aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
           aria-pressed={showPassword}
-          class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#656b75] hover:text-[#141619] cursor-pointer"
+          class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-ink-muted hover:text-ink cursor-pointer"
         >
           <Icon name={showPassword ? 'eye-off' : 'eye'} size={15} />
         </button>
@@ -1215,7 +1215,7 @@
   <form id="edit-user-form" onsubmit={submitEdit}>
     <fieldset disabled={busy} class="space-y-4">
     {#if editing && (avatarAttr || editing.avatar)}
-      <div class="pb-3 border-b border-[#e3e2db]">
+      <div class="pb-3 border-b border-edge">
         <AvatarUploader
           currentURL={editing.avatar ? userAvatarURL(realmID, editing.id, editing.avatar.sha256) : null}
           initials={userInitials(editing)}
@@ -1263,7 +1263,7 @@
               {/if}
             {:else if attr.type === 'enum'}
               <label for={`ef_${attr.name}`} class="field-label">
-                {attr.label}{#if attr.required && !isMasked}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label}{#if attr.required && !isMasked}<span class="text-danger-ink"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
               {#if isMasked}<span class="field-hint">Valor sensível mantido — selecione apenas para substituir.</span>{/if}
@@ -1282,7 +1282,7 @@
               </select>
             {:else if attr.type === 'array'}
               <label for={`ef_${attr.name}`} class="field-label">
-                {attr.label} (um item por linha){#if attr.required && !isMasked}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label} (um item por linha){#if attr.required && !isMasked}<span class="text-danger-ink"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
               {#if isMasked}<span class="field-hint">Valor sensível mantido — deixe em branco para preservar.</span>{/if}
@@ -1300,7 +1300,7 @@
               ></textarea>
             {:else}
               <label for={`ef_${attr.name}`} class="field-label">
-                {attr.label}{#if attr.required && !isMasked}<span class="text-[#b42318]"> *</span>{/if}
+                {attr.label}{#if attr.required && !isMasked}<span class="text-danger-ink"> *</span>{/if}
               </label>
               {#if attr.description}<span class="field-hint">{attr.description}</span>{/if}
               {#if isMasked}<span class="field-hint">Valor sensível mantido — deixe em branco para preservar.</span>{/if}
@@ -1331,11 +1331,11 @@
           </div>
         </div>
         <textarea id="edit-user-attrs" rows="9" required bind:value={editAttrJSON} oninput={() => { editAttrsSaved = false; }} class="form-control textarea-field font-mono text-xs"></textarea>
-        {#if !editJSONState.valid}<p class="mt-1 text-xs text-[#991b1b]">{editJSONState.error}</p>{/if}
+        {#if !editJSONState.valid}<p class="mt-1 text-xs text-danger-ink">{editJSONState.error}</p>{/if}
       </div>
     {/if}
 
-    <div class="pt-3 border-t border-[#e3e2db]">
+    <div class="pt-3 border-t border-edge">
       <label class="switch-option">
         <input type="checkbox" role="switch" bind:checked={editEmailVerified} />
         <span class="switch-option-text">
@@ -1378,7 +1378,7 @@
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
   {#if sessionsLoading}
-    <div class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db] skeleton" aria-busy="true" aria-hidden="true">
+    <div class="divide-y divide-edge rounded-lg border border-edge skeleton" aria-busy="true" aria-hidden="true">
       <div class="px-3 py-2.5 flex justify-between gap-2">
         <span class="skeleton-line skeleton-w-lg"></span>
         <span class="skeleton-line skeleton-w-sm"></span>
@@ -1389,18 +1389,18 @@
       </div>
     </div>
   {:else if sessions.length === 0}
-    <p class="text-sm text-[#656b75]">Nenhuma sessão ativa.</p>
+    <p class="text-sm text-ink-muted">Nenhuma sessão ativa.</p>
   {:else}
-    <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db] text-xs">
+    <ul class="divide-y divide-edge rounded-lg border border-edge text-xs">
       {#each sessions as s (s.id)}
         <li class="px-3 py-2 flex flex-wrap justify-between gap-2">
           <span>Entrada em <strong class="tabular-nums">{formatDateTime(s.auth_time)}</strong> · {formatSessionMethods(s.amr)}</span>
-          <span class="text-[#656b75] tabular-nums">expira {formatDateTime(s.expires_at)}</span>
+          <span class="text-ink-muted tabular-nums">expira {formatDateTime(s.expires_at)}</span>
         </li>
       {/each}
     </ul>
   {/if}
-  <p class="mt-4 text-xs text-[#656b75]">
+  <p class="mt-4 text-xs text-ink-muted">
     Encerrar revoga as sessões SSO, os tokens de atualização (refresh tokens) e os tokens de acesso do usuário em todas as aplicações, além de notificar as aplicações com back-channel logout.
   </p>
 

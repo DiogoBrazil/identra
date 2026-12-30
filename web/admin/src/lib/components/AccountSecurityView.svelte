@@ -183,10 +183,10 @@
         {#if pendingAction === 'confirm'}
           <progress class="modal-progress-bar" aria-label="Verificando código 2FA"></progress>
         {/if}
-        <h2 id="mfa-pending-heading" class="text-sm font-semibold text-[#141619]">
+        <h2 id="mfa-pending-heading" class="text-sm font-semibold text-ink">
           {status.enabled ? 'Troca de dispositivo em andamento' : 'Conclua o cadastro'}
         </h2>
-        <p class="text-xs text-[#656b75]">
+        <p class="text-xs text-ink-muted">
           Escaneie o QR Code no aplicativo autenticador e informe o código gerado.
           {#if status.enabled}O dispositivo atual continua valendo até você confirmar o novo.{/if}
         </p>
@@ -242,7 +242,7 @@
         {#if pendingAction === 'enroll'}
           <progress class="modal-progress-bar" aria-label="Iniciando cadastro 2FA"></progress>
         {/if}
-        <h2 id="mfa-enroll-heading" class="text-sm font-semibold text-[#141619]">
+        <h2 id="mfa-enroll-heading" class="text-sm font-semibold text-ink">
           {status.enabled ? 'Trocar de dispositivo' : 'Ativar verificação em duas etapas'}
         </h2>
         <form onsubmit={submitEnroll} class="max-w-xs" aria-busy={pendingAction === 'enroll' ? 'true' : undefined}>
@@ -270,8 +270,8 @@
           {#if pendingAction === 'disable'}
             <progress class="modal-progress-bar" aria-label="Desativando verificação em duas etapas"></progress>
           {/if}
-          <h2 id="mfa-disable-heading" class="text-sm font-semibold text-[#141619]">Desativar</h2>
-          <p class="text-xs text-[#656b75]">Informe a senha atual e um código do aplicativo para desligar o TOTP.</p>
+          <h2 id="mfa-disable-heading" class="text-sm font-semibold text-ink">Desativar</h2>
+          <p class="text-xs text-ink-muted">Informe a senha atual e um código do aplicativo para desligar o TOTP.</p>
           <form onsubmit={submitDisable} class="max-w-xs" aria-busy={pendingAction === 'disable' ? 'true' : undefined}>
             <fieldset disabled={busy} class="space-y-2">
               <label for="mfa-disable-pw" class="field-label">Senha atual</label>

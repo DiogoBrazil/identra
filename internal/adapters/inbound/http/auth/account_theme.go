@@ -43,9 +43,12 @@ type accountPalette struct {
 }
 
 var (
-	colorWhite        = rgbColor{1, 1, 1}
-	colorInk          = mustParseHex("#141619")
-	colorSurfaceMuted = mustParseHex("#f1f0eb")
+	colorWhite            = rgbColor{1, 1, 1}
+	colorInk              = mustParseHex("#141619")
+	colorSurfaceMuted     = mustParseHex("#f1f0eb")
+	colorDarkSurface      = mustParseHex("#152022")
+	colorDarkSurfaceMuted = mustParseHex("#1a2426")
+	colorDarkInk          = mustParseHex("#091315")
 )
 
 func mustParseHex(raw string) rgbColor {
@@ -245,6 +248,38 @@ func solveDarkerL(startL, c, h, minContrast float64, backgrounds ...rgbColor) (r
 	return best, bestL
 }
 
+// solveLighterL finds the lowest lightness >= startL at (c, h) that satisfies minContrast
+// against every background in backgrounds.
+func solveLighterL(startL, c, h, minContrast float64, backgrounds ...rgbColor) (rgbColor, float64) {
+	meets := func(cand rgbColor) bool {
+		for _, bg := range backgrounds {
+			if contrastRatio(cand, bg) < minContrast {
+				return false
+			}
+		}
+		return true
+	}
+	initial := oklchToSRGB(startL, c, h)
+	if meets(initial) {
+		return initial, startL
+	}
+	lo, hi := startL, 1.0
+	bestL := 1.0
+	best := oklchToSRGB(1, c, h)
+	for range 24 {
+		mid := (lo + hi) * 0.5
+		cand := oklchToSRGB(mid, c, h)
+		if meets(cand) {
+			bestL = mid
+			best = cand
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return best, bestL
+}
+
 // yellowWarmShift compensates for the Bezold–Brücke effect when darkening bright pure yellows
 // (hues 92°–118°), nudging them toward warm amber-gold instead of muddy olive-green.
 func yellowWarmShift(h, rawL float64) float64 {
@@ -411,9 +446,144 @@ func deriveAccountPalette(rawHex string) (accountPalette, bool) {
 	}, true
 }
 
+// deriveAccountDarkPalette computes a balanced, WCAG 2.2 AA accessible dark-mode Account portal
+// palette from a realm's primary hex color, targeting Identra's dark surfaces (#0f1719 / #152022).
+func deriveAccountDarkPalette(rawHex string) (accountPalette, bool) {
+	baseRGB, ok := parseHexRGB(rawHex)
+	if !ok {
+		return accountPalette{}, false
+	}
+
+	base := rgbToOKLCH(baseRGB)
+	achromatic := base.c < 0.015
+
+	var (
+		bgTintRGB            rgbColor
+		sidebarRGB           rgbColor
+		sidebarHoverRGB      rgbColor
+		sidebarBorderRGB     rgbColor
+		brandBarRGB          rgbColor
+		accentRGB            rgbColor
+		accentFG             rgbColor
+		accentHoverRGB       rgbColor
+		accentActiveRGB      rgbColor
+		accentSubtleRGB      rgbColor
+		accentSubtleHoverRGB rgbColor
+		accentBorderRGB      rgbColor
+		accentTextRGB        rgbColor
+		focusRingRGB         rgbColor
+	)
+
+	if achromatic {
+		bgTintRGB = mustParseHex("#1a2427")
+		sidebarRGB = mustParseHex("#111719")
+		sidebarHoverRGB = mustParseHex("#1a2225")
+		sidebarBorderRGB = mustParseHex("#263033")
+		accentSubtleRGB = mustParseHex("#20292c")
+		accentSubtleHoverRGB = mustParseHex("#283337")
+		accentBorderRGB = mustParseHex("#3c4b50")
+
+		var accentL float64
+		switch {
+		case base.l > 0.78:
+			accentL = 0.80
+			accentRGB = oklchToSRGB(accentL, 0, 0)
+			brandBarRGB = oklchToSRGB(0.76, 0, 0)
+		case base.l < 0.25:
+			accentL = 0.74
+			accentRGB = oklchToSRGB(accentL, 0, 0)
+			brandBarRGB = oklchToSRGB(0.62, 0, 0)
+		default:
+			accentRGB, accentL = solveLighterL(math.Max(0.70, base.l), 0, 0, 4.8, colorDarkSurface, colorDarkInk)
+			brandBarRGB = oklchToSRGB(math.Max(0.58, math.Min(0.76, base.l)), 0, 0)
+		}
+
+		accentFG = colorDarkInk
+		accentHoverRGB = oklchToSRGB(math.Min(0.90, accentL+0.06), 0, 0)
+		accentActiveRGB = oklchToSRGB(math.Min(0.95, accentL+0.11), 0, 0)
+
+		accentTextRGB, _ = solveLighterL(math.Max(accentL, 0.76), 0, 0, 4.8,
+			colorDarkSurface, sidebarRGB, accentSubtleRGB, accentSubtleHoverRGB, colorDarkSurfaceMuted)
+		focusRingRGB, _ = solveLighterL(accentL, 0, 0, 3.5,
+			colorDarkSurface, sidebarRGB, colorDarkSurfaceMuted)
+	} else {
+		warm := yellowWarmShift(base.h, base.l)
+		accentHue := math.Mod(base.h-18.0*warm+360.0, 360.0)
+		surfaceHue := math.Mod(base.h-10.0*warm+360.0, 360.0)
+
+		// Calm deep obsidian surfaces with a subtle hint of the realm's hue.
+		sidebarRGB = oklchToSRGB(0.195, math.Min(0.012, base.c*0.09), surfaceHue)
+		sidebarHoverRGB = oklchToSRGB(0.240, math.Min(0.016, base.c*0.12), surfaceHue)
+		sidebarBorderRGB = oklchToSRGB(0.295, math.Min(0.018, base.c*0.13), surfaceHue)
+		bgTintRGB = oklchToSRGB(0.270, math.Min(0.042, base.c*0.26), surfaceHue)
+
+		// Tonal accent containers for active nav item, muted step badge, and pending pill.
+		accentSubtleRGB = oklchToSRGB(0.255, math.Min(0.036, base.c*0.24), surfaceHue)
+		accentSubtleHoverRGB = oklchToSRGB(0.295, math.Min(0.044, base.c*0.28), surfaceHue)
+		accentBorderRGB = oklchToSRGB(0.405, math.Min(0.064, base.c*0.38), surfaceHue)
+
+		// Top brand stripe keeps realm identity visible without fluorescent glare on dark canvas.
+		barL := math.Max(0.58, math.Min(0.78, base.l))
+		barC := math.Min(base.c, 0.175)
+		brandBarRGB = oklchToSRGB(barL, barC, math.Mod(base.h-8.0*warm+360.0, 360.0))
+
+		// Primary accent lifted in OKLCH to meet >= 4.8:1 against both dark surface and dark ink text.
+		accentC := math.Min(base.c, 0.155)
+		if warm > 0 {
+			accentC = math.Min(accentC, 0.140)
+		}
+		var accentL float64
+		startL := math.Max(0.66, math.Min(0.78, base.l))
+		accentRGB, accentL = solveLighterL(startL, accentC, accentHue, 4.8, colorDarkSurface, colorDarkInk)
+		accentFG = colorDarkInk
+
+		if accentL > 0.80 {
+			accentHoverRGB, _ = solveLighterL(math.Max(0.62, accentL-0.055), accentC, accentHue, 4.6, colorDarkSurface, colorDarkInk)
+			accentActiveRGB, _ = solveLighterL(math.Max(0.58, accentL-0.110), accentC, accentHue, 4.6, colorDarkSurface, colorDarkInk)
+			if accentHoverRGB == accentRGB {
+				accentHoverRGB = oklchToSRGB(math.Min(0.94, accentL+0.05), accentC, accentHue)
+			}
+			if accentActiveRGB == accentHoverRGB {
+				accentActiveRGB = oklchToSRGB(math.Min(0.97, accentL+0.09), accentC, accentHue)
+			}
+		} else {
+			hoverC := math.Min(accentC, 0.15)
+			accentHoverRGB, _ = solveLighterL(math.Min(0.90, accentL+0.055), hoverC, accentHue, 4.6, colorDarkSurface, colorDarkInk)
+			accentActiveRGB, _ = solveLighterL(math.Min(0.95, accentL+0.105), hoverC, accentHue, 4.6, colorDarkSurface, colorDarkInk)
+		}
+
+		// Accent text/icons: guaranteed >= 4.8:1 across all dark cards, sidebar, and subtle containers.
+		textC := math.Min(accentC, 0.140)
+		accentTextRGB, _ = solveLighterL(math.Max(accentL, 0.72), textC, accentHue, 4.8,
+			colorDarkSurface, sidebarRGB, accentSubtleRGB, accentSubtleHoverRGB, colorDarkSurfaceMuted)
+
+		// Focus ring: guaranteed >= 3.5:1 across dark surface, sidebar, and muted containers.
+		focusRingRGB, _ = solveLighterL(accentL, accentC, accentHue, 3.5,
+			colorDarkSurface, sidebarRGB, colorDarkSurfaceMuted)
+	}
+
+	return accountPalette{
+		BgTint:            bgTintRGB.hex(),
+		Sidebar:           sidebarRGB.hex(),
+		SidebarHover:      sidebarHoverRGB.hex(),
+		SidebarBorder:     sidebarBorderRGB.hex(),
+		BrandBar:          brandBarRGB.hex(),
+		Accent:            accentRGB.hex(),
+		AccentForeground:  accentFG.hex(),
+		AccentHover:       accentHoverRGB.hex(),
+		AccentActive:      accentActiveRGB.hex(),
+		AccentSubtle:      accentSubtleRGB.hex(),
+		AccentSubtleHover: accentSubtleHoverRGB.hex(),
+		AccentBorder:      accentBorderRGB.hex(),
+		AccentText:        accentTextRGB.hex(),
+		FocusRing:         focusRingRGB.hex(),
+	}, true
+}
+
 // buildThemeCSS generates the per-realm /realms/{slug}/static/theme.css stylesheet.
-// Login and other auth pages continue reading :root (--brand-accent, --primary, --bg) unchanged,
-// while the Account portal consumes its isolated semantic --account-* tokens scoped to .portal-shell.
+// Login and other auth pages continue reading :root (--brand-accent, --primary, --bg) in light mode
+// plus --primary-dark / --primary-dark-contrast in dark mode, while the Account portal consumes
+// light-dark() semantic --account-* tokens scoped to .portal-shell.
 func buildThemeCSS(theme realmentity.Theme) string {
 	var rootVars []string
 	if p := safeHexCSS(theme.PrimaryColor); p != "" {
@@ -422,8 +592,15 @@ func buildThemeCSS(theme realmentity.Theme) string {
 	if a := accessibleActionColor(theme.PrimaryColor); a != "" {
 		rootVars = append(rootVars, "--primary: "+string(a)+";")
 	}
+	darkPal, hasDarkPal := deriveAccountDarkPalette(theme.PrimaryColor)
+	if hasDarkPal {
+		rootVars = append(rootVars,
+			"--primary-dark: "+darkPal.Accent+";",
+			"--primary-dark-contrast: "+darkPal.AccentForeground+";",
+		)
+	}
 	if bg := safeHexCSS(theme.BackgroundColor); bg != "" {
-		rootVars = append(rootVars, "--bg: "+string(bg)+";")
+		rootVars = append(rootVars, "--bg: light-dark("+string(bg)+", #0f1719);")
 	}
 
 	var b strings.Builder
@@ -433,22 +610,22 @@ func buildThemeCSS(theme realmentity.Theme) string {
 		b.WriteString("\n}\n")
 	}
 
-	if pal, ok := deriveAccountPalette(theme.PrimaryColor); ok {
+	if lightPal, ok := deriveAccountPalette(theme.PrimaryColor); ok && hasDarkPal {
 		b.WriteString(".portal-shell,\nbody:has(.portal-shell) {\n")
-		fmt.Fprintf(&b, "  --account-bg-tint: %s;\n", pal.BgTint)
-		fmt.Fprintf(&b, "  --account-sidebar: %s;\n", pal.Sidebar)
-		fmt.Fprintf(&b, "  --account-sidebar-hover: %s;\n", pal.SidebarHover)
-		fmt.Fprintf(&b, "  --account-sidebar-border: %s;\n", pal.SidebarBorder)
-		fmt.Fprintf(&b, "  --account-brand-bar: %s;\n", pal.BrandBar)
-		fmt.Fprintf(&b, "  --account-accent: %s;\n", pal.Accent)
-		fmt.Fprintf(&b, "  --account-accent-foreground: %s;\n", pal.AccentForeground)
-		fmt.Fprintf(&b, "  --account-accent-hover: %s;\n", pal.AccentHover)
-		fmt.Fprintf(&b, "  --account-accent-active: %s;\n", pal.AccentActive)
-		fmt.Fprintf(&b, "  --account-accent-subtle: %s;\n", pal.AccentSubtle)
-		fmt.Fprintf(&b, "  --account-accent-subtle-hover: %s;\n", pal.AccentSubtleHover)
-		fmt.Fprintf(&b, "  --account-accent-border: %s;\n", pal.AccentBorder)
-		fmt.Fprintf(&b, "  --account-accent-text: %s;\n", pal.AccentText)
-		fmt.Fprintf(&b, "  --account-focus-ring: %s;\n", pal.FocusRing)
+		fmt.Fprintf(&b, "  --account-bg-tint: light-dark(%s, %s);\n", lightPal.BgTint, darkPal.BgTint)
+		fmt.Fprintf(&b, "  --account-sidebar: light-dark(%s, %s);\n", lightPal.Sidebar, darkPal.Sidebar)
+		fmt.Fprintf(&b, "  --account-sidebar-hover: light-dark(%s, %s);\n", lightPal.SidebarHover, darkPal.SidebarHover)
+		fmt.Fprintf(&b, "  --account-sidebar-border: light-dark(%s, %s);\n", lightPal.SidebarBorder, darkPal.SidebarBorder)
+		fmt.Fprintf(&b, "  --account-brand-bar: light-dark(%s, %s);\n", lightPal.BrandBar, darkPal.BrandBar)
+		fmt.Fprintf(&b, "  --account-accent: light-dark(%s, %s);\n", lightPal.Accent, darkPal.Accent)
+		fmt.Fprintf(&b, "  --account-accent-foreground: light-dark(%s, %s);\n", lightPal.AccentForeground, darkPal.AccentForeground)
+		fmt.Fprintf(&b, "  --account-accent-hover: light-dark(%s, %s);\n", lightPal.AccentHover, darkPal.AccentHover)
+		fmt.Fprintf(&b, "  --account-accent-active: light-dark(%s, %s);\n", lightPal.AccentActive, darkPal.AccentActive)
+		fmt.Fprintf(&b, "  --account-accent-subtle: light-dark(%s, %s);\n", lightPal.AccentSubtle, darkPal.AccentSubtle)
+		fmt.Fprintf(&b, "  --account-accent-subtle-hover: light-dark(%s, %s);\n", lightPal.AccentSubtleHover, darkPal.AccentSubtleHover)
+		fmt.Fprintf(&b, "  --account-accent-border: light-dark(%s, %s);\n", lightPal.AccentBorder, darkPal.AccentBorder)
+		fmt.Fprintf(&b, "  --account-accent-text: light-dark(%s, %s);\n", lightPal.AccentText, darkPal.AccentText)
+		fmt.Fprintf(&b, "  --account-focus-ring: light-dark(%s, %s);\n", lightPal.FocusRing, darkPal.FocusRing)
 		b.WriteString("}\n")
 	}
 

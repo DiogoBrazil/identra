@@ -413,7 +413,7 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
           <div class="relative w-full sm:max-w-xs">
-            <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+            <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-ink-muted">
               <Icon name="search" size={15} />
             </span>
             <input
@@ -438,8 +438,8 @@
             <option value="errors">Com erro</option>
           </select>
         </div>
-        <p class="text-xs text-[#656b75] tabular-nums">
-          Exibindo <strong class="text-[#141619]">{filteredAttrs.length}</strong> de {attrs.length} atributo(s)
+        <p class="text-xs text-ink-muted tabular-nums">
+          Exibindo <strong class="text-ink">{filteredAttrs.length}</strong> de {attrs.length} atributo(s)
         </p>
       </div>
     {/if}
@@ -504,7 +504,7 @@
               <tr>
                 <td data-label="Ordem" class="whitespace-nowrap">
                   <div class="flex items-center justify-center gap-1.5">
-                    <span class="font-mono text-xs font-semibold text-[#4a4f57] tabular-nums w-6">#{idx + 1}</span>
+                    <span class="font-mono text-xs font-semibold text-ink-secondary tabular-nums w-6">#{idx + 1}</span>
                     <button
                       type="button"
                       class="order-btn"
@@ -529,7 +529,7 @@
                 </td>
                 <th scope="row">
                   <div class="flex flex-wrap items-center justify-center gap-1.5">
-                    <span class="font-semibold text-[#141619]">{a.def.label || 'Sem rótulo'}</span>
+                    <span class="font-semibold text-ink">{a.def.label || 'Sem rótulo'}</span>
                     {#if modified}
                       <Badge tone="warning" label="Editado" />
                     {/if}
@@ -561,7 +561,7 @@
                       <Badge tone="brand" label="URL externa" />
                     {/if}
                     {#if !errs.length && !a.def.login_identifier && !a.def.required && !a.def.unique && !a.def.sensitive && !(a.def.type === 'avatar' && a.def.public_url)}
-                      <span class="text-xs text-[#656b75]">Opcional</span>
+                      <span class="text-xs text-ink-muted">Opcional</span>
                     {/if}
                   </div>
                 </td>
@@ -599,11 +599,11 @@
     <!-- Uniform Secondary Topic Cards (CSS subgrid) -->
     <section aria-labelledby="schema-tools-heading" class="space-y-3 pt-1">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="schema-tools-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 id="schema-tools-heading" class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           Simulações e contrato dos atributos
         </h2>
         {#if published?.published_at}
-          <span class="text-xs text-[#656b75] tabular-nums">
+          <span class="text-xs text-ink-muted tabular-nums">
             Última publicação: v{published.version_number} em {formatDateTime(published.published_at)}
           </span>
         {/if}
@@ -613,18 +613,18 @@
         <article class="schema-tool-card">
           <header>
             <div class="flex items-center gap-2 min-w-0">
-              <span class="flex items-center justify-center size-8 rounded-lg bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
+              <span class="flex items-center justify-center size-8 rounded-lg bg-brand-tint text-brand-ink border border-brand-edge shrink-0">
                 <Icon name="eye" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Prévia de cadastro</h3>
+              <h3 class="text-sm font-semibold text-ink">Prévia de cadastro</h3>
             </div>
             <Badge tone="neutral" label={`${registerCount} campo(s)`} />
           </header>
-          <p class="text-xs text-[#4a4f57] leading-relaxed">
+          <p class="text-xs text-ink-secondary leading-relaxed">
             Simule o formulário público de autocadastro (<code class="code-pill">/register</code>) com campos obrigatórios e opcionais visíveis.
           </p>
           <footer>
-            <span class="text-[11px] text-[#656b75]">Tela pública</span>
+            <span class="text-[11px] text-ink-muted">Tela pública</span>
             <button type="button" onclick={() => previewModal?.open('register')} class="btn btn-secondary btn-sm">
               <Icon name="eye" size={14} />
               <span>Abrir simulação</span>
@@ -635,18 +635,18 @@
         <article class="schema-tool-card">
           <header>
             <div class="flex items-center gap-2 min-w-0">
-              <span class="flex items-center justify-center size-8 rounded-lg bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
+              <span class="flex items-center justify-center size-8 rounded-lg bg-brand-tint text-brand-ink border border-brand-edge shrink-0">
                 <Icon name="users" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Prévia de Minha conta</h3>
+              <h3 class="text-sm font-semibold text-ink">Prévia de Minha conta</h3>
             </div>
             <Badge tone="neutral" label={`${accountFields.length} campo(s)`} />
           </header>
-          <p class="text-xs text-[#4a4f57] leading-relaxed">
+          <p class="text-xs text-ink-secondary leading-relaxed">
             Visualize o perfil exibido em <code class="code-pill">/account</code>, incluindo {accountEditableCount} campo(s) editável(is) pelo usuário.
           </p>
           <footer>
-            <span class="text-[11px] text-[#656b75]">Área autenticada</span>
+            <span class="text-[11px] text-ink-muted">Área autenticada</span>
             <button type="button" onclick={() => previewModal?.open('account')} class="btn btn-secondary btn-sm">
               <Icon name="users" size={14} />
               <span>Abrir simulação</span>
@@ -657,18 +657,18 @@
         <article class="schema-tool-card">
           <header>
             <div class="flex items-center gap-2 min-w-0">
-              <span class="flex items-center justify-center size-8 rounded-lg bg-[#f1f0eb] text-[#141619] border border-[#d6d4cb] shrink-0">
+              <span class="flex items-center justify-center size-8 rounded-lg bg-subtle text-ink border border-edge-strong shrink-0">
                 <Icon name="braces" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Definição JSON</h3>
+              <h3 class="text-sm font-semibold text-ink">Definição JSON</h3>
             </div>
             <Badge tone={isDirty ? 'brand' : 'neutral'} label={isDirty ? 'Rascunho' : `v${published?.version_number ?? 1}`} />
           </header>
-          <p class="text-xs text-[#4a4f57] leading-relaxed">
+          <p class="text-xs text-ink-secondary leading-relaxed">
             Inspecione ou copie o contrato JSON completo que será validado e publicado no servidor.
           </p>
           <footer>
-            <span class="text-[11px] text-[#656b75] tabular-nums">{attrs.length} atributo(s)</span>
+            <span class="text-[11px] text-ink-muted tabular-nums">{attrs.length} atributo(s)</span>
             <button type="button" onclick={() => previewModal?.open('json')} class="btn btn-secondary btn-sm">
               <Icon name="braces" size={14} />
               <span>Inspecionar JSON</span>

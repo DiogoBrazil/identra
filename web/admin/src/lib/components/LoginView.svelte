@@ -6,6 +6,7 @@
   import BrandMark from './ui/BrandMark.svelte';
   import Icon from './ui/Icon.svelte';
   import Spinner from './ui/Spinner.svelte';
+  import ThemeToggle from './ui/ThemeToggle.svelte';
 
   interface Props {
     onSuccess: (actor: SessionActor) => void;
@@ -117,7 +118,11 @@
     </div>
   </aside>
 
-  <section class="login-form-pane">
+  <section class="login-form-pane relative">
+    <div class="absolute top-4 right-4 sm:top-6 sm:right-6">
+      <ThemeToggle showLabel />
+    </div>
+
     <div class="login-card">
       <!-- Compact brand header on mobile/tablet where side panel is hidden -->
       <div class="flex items-center gap-2.5 mb-8 min-[960px]:hidden">
@@ -125,16 +130,16 @@
           <BrandMark size={26} />
         </div>
         <div>
-          <span class="text-sm font-semibold text-[#141619] block leading-tight">Identra</span>
-          <span class="text-xs text-[#656b75]">Painel administrativo</span>
+          <span class="text-sm font-semibold text-ink block leading-tight">Identra</span>
+          <span class="text-xs text-ink-muted">Painel administrativo</span>
         </div>
       </div>
 
       <div class="mb-7">
-        <h1 class="text-[1.625rem] font-semibold tracking-[-0.03em] text-[#141619] leading-tight">
+        <h1 class="text-[1.625rem] font-semibold tracking-[-0.03em] text-ink leading-tight">
           Acessar o painel administrativo
         </h1>
-        <p class="mt-2 text-sm text-[#4a4f57]">
+        <p class="mt-2 text-sm text-ink-secondary">
           Informe suas credenciais para acessar e gerenciar o Identra.
         </p>
       </div>
@@ -184,7 +189,7 @@
                 onclick={() => { showPassword = !showPassword; }}
                 aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
                 aria-pressed={showPassword}
-                class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#656b75] hover:text-[#141619] cursor-pointer rounded-r-md"
+                class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-ink-muted hover:text-ink cursor-pointer rounded-r-md"
               >
                 <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />
               </button>
@@ -193,8 +198,8 @@
           </div>
 
           {#if mfaRequired || totpCode !== ''}
-            <div class="rounded-lg border border-[#b6d8da] bg-[#ebf5f5]/60 p-3.5 space-y-1.5">
-              <label for="admin-totp" class="field-label text-[#0b4b50]">
+            <div class="rounded-lg border border-brand-edge bg-brand-tint p-3.5 space-y-1.5">
+              <label for="admin-totp" class="field-label text-brand-ink">
                 Código do aplicativo autenticador (TOTP)
               </label>
               <span id="admin-totp-hint" class="field-hint">
@@ -230,8 +235,8 @@
         </form>
       </div>
 
-      <p class="mt-5 flex items-center justify-center gap-1.5 text-xs text-[#656b75]">
-        <Icon name="shield" size={13} class="text-[#0d5c63]" />
+      <p class="mt-5 flex items-center justify-center gap-1.5 text-xs text-ink-muted">
+        <Icon name="shield" size={13} class="text-brand-ink" />
         <span>Acesso administrativo protegido</span>
       </p>
     </div>

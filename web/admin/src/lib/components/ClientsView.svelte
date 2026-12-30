@@ -325,12 +325,12 @@
   </PageHeader>
   {#if globalAdmin && delegates.length}
     <section aria-label="Delegação de credenciais" class="surface-card p-4 space-y-3">
-      <h2 class="text-sm font-semibold text-[#141619]">Delegação de credenciais de aplicações</h2>
-      <div class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+      <h2 class="text-sm font-semibold text-ink">Delegação de credenciais de aplicações</h2>
+      <div class="divide-y divide-edge rounded-lg border border-edge">
         {#each delegates as member (member.administrator_id)}
           <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span class="font-medium text-[#141619] truncate">{member.email}</span>
+              <span class="font-medium text-ink truncate">{member.email}</span>
               <Badge
                 tone={member.granted ? 'success' : 'neutral'}
                 dot
@@ -370,7 +370,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
         <div class="relative w-full sm:max-w-xs">
-          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-ink-muted">
             <Icon name="search" size={15} />
           </span>
           <input
@@ -403,8 +403,8 @@
           <option value="disabled">Desativadas</option>
         </select>
       </div>
-      <p class="text-xs text-[#656b75] tabular-nums">
-        Exibindo <strong class="text-[#141619]">{filteredItems.length}</strong> de {items.length}
+      <p class="text-xs text-ink-muted tabular-nums">
+        Exibindo <strong class="text-ink">{filteredItems.length}</strong> de {items.length}
       </p>
     </div>
   {/if}
@@ -463,7 +463,7 @@
             <tr>
               <th scope="row">
                 <div class="flex flex-col items-center gap-1">
-                  <span class="font-semibold text-[#141619]">{c.name}</span>
+                  <span class="font-semibold text-ink">{c.name}</span>
                   <div class="flex items-center justify-center gap-1">
                     <span class="code-pill">{c.client_id}</span>
                     <CopyButton value={c.client_id} label="Copiar client_id" />
@@ -739,16 +739,16 @@
   {#if viewingURIs}
     <div class="space-y-4">
       <section class="space-y-2">
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           URIs de redirecionamento ({viewingURIs.redirect_uris.length})
         </h2>
         {#if viewingURIs.redirect_uris.length === 0}
-          <p class="text-xs text-[#656b75]">Nenhuma URI de redirecionamento configurada.</p>
+          <p class="text-xs text-ink-muted">Nenhuma URI de redirecionamento configurada.</p>
         {:else}
-          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <ul class="divide-y divide-edge rounded-lg border border-edge">
             {#each viewingURIs.redirect_uris as uri (uri)}
               <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                <span class="font-mono text-[#141619] break-all">{uri}</span>
+                <span class="font-mono text-ink break-all">{uri}</span>
                 <CopyButton value={uri} label="Copiar URI de redirecionamento" />
               </li>
             {/each}
@@ -757,16 +757,16 @@
       </section>
 
       <section class="space-y-2">
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           URIs após encerramento de sessão ({viewingURIs.post_logout_redirect_uris.length})
         </h2>
         {#if viewingURIs.post_logout_redirect_uris.length === 0}
-          <p class="text-xs text-[#656b75]">Nenhuma URI pós-encerramento configurada.</p>
+          <p class="text-xs text-ink-muted">Nenhuma URI pós-encerramento configurada.</p>
         {:else}
-          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <ul class="divide-y divide-edge rounded-lg border border-edge">
             {#each viewingURIs.post_logout_redirect_uris as uri (uri)}
               <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                <span class="font-mono text-[#141619] break-all">{uri}</span>
+                <span class="font-mono text-ink break-all">{uri}</span>
                 <CopyButton value={uri} label="Copiar URI pós-encerramento" />
               </li>
             {/each}
@@ -776,13 +776,13 @@
 
       {#if viewingURIs.allowed_origins.length > 0}
         <section class="space-y-2">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Origens CORS permitidas ({viewingURIs.allowed_origins.length})
           </h2>
-          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <ul class="divide-y divide-edge rounded-lg border border-edge">
             {#each viewingURIs.allowed_origins as origin (origin)}
               <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                <span class="font-mono text-[#141619] break-all">{origin}</span>
+                <span class="font-mono text-ink break-all">{origin}</span>
                 <CopyButton value={origin} label="Copiar origem permitida" />
               </li>
             {/each}
@@ -792,11 +792,11 @@
 
       {#if viewingURIs.backchannel_logout_uri}
         <section class="space-y-2">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             URI de encerramento de sessão em segundo plano (back-channel logout)
           </h2>
-          <div class="flex items-center justify-between gap-2 rounded-lg border border-[#e3e2db] px-3 py-2 text-xs">
-            <span class="font-mono text-[#141619] break-all">{viewingURIs.backchannel_logout_uri}</span>
+          <div class="flex items-center justify-between gap-2 rounded-lg border border-edge px-3 py-2 text-xs">
+            <span class="font-mono text-ink break-all">{viewingURIs.backchannel_logout_uri}</span>
             <CopyButton value={viewingURIs.backchannel_logout_uri} label="Copiar URI de back-channel logout" />
           </div>
         </section>

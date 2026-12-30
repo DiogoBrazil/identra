@@ -207,10 +207,10 @@
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#ecebe5] text-xs text-[#656b75]">
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-edge text-xs text-ink-muted">
       <span>
         Contexto:
-        <strong class="text-[#141619]">
+        <strong class="text-ink">
           {#if scope === 'global'}
             Plano de controle global
           {:else if realmID}
@@ -301,11 +301,11 @@
                   />
                 </div>
               </td>
-              <td data-label="Autor" class="font-mono text-xs text-[#141619]">
-                <span>{ev.actor_type}</span>{#if ev.actor_id}<span class="text-[#656b75]">:{ev.actor_id.slice(0, 8)}</span>{/if}
+              <td data-label="Autor" class="font-mono text-xs text-ink">
+                <span>{ev.actor_type}</span>{#if ev.actor_id}<span class="text-ink-muted">:{ev.actor_id.slice(0, 8)}</span>{/if}
               </td>
-              <td data-label="Recurso" class="font-mono text-xs text-[#141619]">
-                <span>{ev.resource_type}</span>{#if ev.resource_id}<span class="text-[#656b75]">:{ev.resource_id.length > 14 ? `${ev.resource_id.slice(0, 12)}…` : ev.resource_id}</span>{/if}
+              <td data-label="Recurso" class="font-mono text-xs text-ink">
+                <span>{ev.resource_type}</span>{#if ev.resource_id}<span class="text-ink-muted">:{ev.resource_id.length > 14 ? `${ev.resource_id.slice(0, 12)}…` : ev.resource_id}</span>{/if}
               </td>
               <td data-label="Metadados">
                 {#if hasMetadata(ev.metadata)}
@@ -318,10 +318,10 @@
                     />
                   </div>
                 {:else}
-                  <span class="text-xs text-[#8f96a3]">—</span>
+                  <span class="text-xs text-ink-muted">—</span>
                 {/if}
               </td>
-              <td data-label="Data e hora" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={ev.occurred_at}>
+              <td data-label="Data e hora" class="text-xs text-ink-muted tabular-nums whitespace-nowrap" title={ev.occurred_at}>
                 {formatDateTime(ev.occurred_at, true)}
               </td>
             </tr>
@@ -354,21 +354,21 @@
   {#if selectedEvent}
     {@const metaEntries = Object.entries(selectedEvent.metadata ?? {})}
     <div class="space-y-4">
-      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-4 text-xs">
+      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-edge bg-canvas p-4 text-xs">
         <div>
-          <dt class="font-medium text-[#656b75]">Autor</dt>
-          <dd class="mt-1 font-mono text-[#141619] break-all">
+          <dt class="font-medium text-ink-muted">Autor</dt>
+          <dd class="mt-1 font-mono text-ink break-all">
             {selectedEvent.actor_type}{selectedEvent.actor_id ? `:${selectedEvent.actor_id}` : ''}
           </dd>
         </div>
         <div>
-          <dt class="font-medium text-[#656b75]">Recurso</dt>
-          <dd class="mt-1 font-mono text-[#141619] break-all">
+          <dt class="font-medium text-ink-muted">Recurso</dt>
+          <dd class="mt-1 font-mono text-ink break-all">
             {selectedEvent.resource_type}{selectedEvent.resource_id ? `:${selectedEvent.resource_id}` : ''}
           </dd>
         </div>
         <div>
-          <dt class="font-medium text-[#656b75]">Resultado</dt>
+          <dt class="font-medium text-ink-muted">Resultado</dt>
           <dd class="mt-1">
             <Badge
               tone={selectedEvent.outcome === 'success' ? 'success' : selectedEvent.outcome === 'denied' ? 'warning' : 'danger'}
@@ -379,8 +379,8 @@
         </div>
         {#if selectedEvent.correlation_id}
           <div>
-            <dt class="font-medium text-[#656b75]">ID de correlação</dt>
-            <dd class="mt-1 flex items-center gap-1.5 font-mono text-[#141619] break-all">
+            <dt class="font-medium text-ink-muted">ID de correlação</dt>
+            <dd class="mt-1 flex items-center gap-1.5 font-mono text-ink break-all">
               <span>{selectedEvent.correlation_id}</span>
               <CopyButton value={selectedEvent.correlation_id} label="Copiar ID de correlação" />
             </dd>
@@ -389,18 +389,18 @@
       </dl>
 
       <section aria-labelledby="audit-meta-heading" class="space-y-2">
-        <h2 id="audit-meta-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 id="audit-meta-heading" class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           Metadados ({metaEntries.length})
         </h2>
         {#if metaEntries.length === 0}
-          <p class="text-xs text-[#656b75]">Nenhum metadado adicional registrado.</p>
+          <p class="text-xs text-ink-muted">Nenhum metadado adicional registrado.</p>
         {:else}
-          <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <dl class="divide-y divide-edge rounded-lg border border-edge">
             {#each metaEntries as [mk, mv] (mk)}
               {@const valStr = typeof mv === 'object' ? JSON.stringify(mv) : String(mv)}
               <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
-                <dt class="font-mono font-semibold text-[#4a4f57]">{mk}</dt>
-                <dd class="flex items-center gap-1.5 font-mono text-[#141619] break-all">
+                <dt class="font-mono font-semibold text-ink-secondary">{mk}</dt>
+                <dd class="flex items-center gap-1.5 font-mono text-ink break-all">
                   <span>{valStr}</span>
                   <CopyButton value={valStr} label={`Copiar ${mk}`} />
                 </dd>

@@ -208,7 +208,7 @@
   <form id="edit-client-form" onsubmit={submit}>
     <fieldset disabled={busy} class="space-y-6">
     <section class="space-y-3.5" aria-labelledby="ec-general">
-      <h2 id="ec-general" class="text-sm font-semibold text-[#141619]">Geral</h2>
+      <h2 id="ec-general" class="text-sm font-semibold text-ink">Geral</h2>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
           <label for="ec-name" class="field-label">Nome de exibição</label>
@@ -226,7 +226,7 @@
     </section>
 
     <section class="space-y-3.5" aria-labelledby="ec-urls">
-      <h2 id="ec-urls" class="text-sm font-semibold text-[#141619]">URLs</h2>
+      <h2 id="ec-urls" class="text-sm font-semibold text-ink">URLs</h2>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
           <label for="ec-redirects" class="field-label">Redirecionamento após login</label>
@@ -252,7 +252,7 @@
     </section>
 
     <section class="space-y-3.5" aria-labelledby="ec-scopes">
-      <h2 id="ec-scopes" class="text-sm font-semibold text-[#141619]">Escopos e audiência</h2>
+      <h2 id="ec-scopes" class="text-sm font-semibold text-ink">Escopos e audiência</h2>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <div>
           <label for="ec-allowed" class="field-label">Escopos permitidos</label>
@@ -274,7 +274,7 @@
     </section>
 
     <section class="space-y-3.5" aria-labelledby="ec-tokens">
-      <h2 id="ec-tokens" class="text-sm font-semibold text-[#141619]">Tokens</h2>
+      <h2 id="ec-tokens" class="text-sm font-semibold text-ink">Tokens</h2>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <div>
           <label for="ec-at" class="field-label">Token de acesso (segundos)</label>
@@ -301,19 +301,19 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <label class="choice-card">
             <input type="radio" name="ec-format" value="jwt" bind:group={tokenFormat} />
-            <span><strong>JWT</strong><br /><span class="text-xs text-[#656b75]">Validado localmente pela API. Revogação vale ao expirar.</span></span>
+            <span><strong>JWT</strong><br /><span class="text-xs text-ink-muted">Validado localmente pela API. Revogação vale ao expirar.</span></span>
           </label>
           <label class="choice-card">
             <input type="radio" name="ec-format" value="opaque" bind:group={tokenFormat} />
-            <span><strong>Opaco</strong><br /><span class="text-xs text-[#656b75]">Validado por introspecção. Revogação imediata, sem declarações.</span></span>
+            <span><strong>Opaco</strong><br /><span class="text-xs text-ink-muted">Validado por introspecção. Revogação imediata, sem declarações.</span></span>
           </label>
         </div>
       </fieldset>
     </section>
 
     <section class="space-y-3.5" aria-labelledby="ec-claims">
-      <h2 id="ec-claims" class="text-sm font-semibold text-[#141619]">Declarações do token</h2>
-      <p class="text-xs text-[#656b75]">
+      <h2 id="ec-claims" class="text-sm font-semibold text-ink">Declarações do token</h2>
+      <p class="text-xs text-ink-muted">
         As declarações padrão (name, email, phone_number…) seguem o mapeamento do domínio de identidade e sempre aparecem no UserInfo conforme os escopos concedidos.
       </p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
@@ -329,17 +329,17 @@
 
       <div class="space-y-2">
         <div class="flex items-center justify-between">
-          <h3 class="text-xs font-semibold text-[#141619]">Declarações personalizadas</h3>
+          <h3 class="text-xs font-semibold text-ink">Declarações personalizadas</h3>
           <button type="button" class="btn btn-secondary btn-sm" disabled={claimSources.length === 0 || mappings.length >= MAX_MAPPINGS} onclick={addMapping}>
             <Icon name="plus" size={13} />
             <span>Adicionar declaração</span>
           </button>
         </div>
         {#if claimSources.length === 0}
-          <p class="text-xs text-[#656b75]">Publique atributos do usuário não sensíveis para mapeá-los em declarações do token.</p>
+          <p class="text-xs text-ink-muted">Publique atributos do usuário não sensíveis para mapeá-los em declarações do token.</p>
         {/if}
         {#each mappings as m, i}
-          <div class="rounded-lg border border-[#e3e2db] p-3 grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-3 items-end">
+          <div class="rounded-lg border border-edge p-3 grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-3 items-end">
             <div>
               <label class="field-label" for={`map-src-${i}`}>Atributo do usuário</label>
               <select id={`map-src-${i}`} class="select-field" bind:value={m.source_attribute}>
@@ -380,8 +380,8 @@
 
     {#if confidential}
       <section class="space-y-3.5" aria-labelledby="ec-sa">
-        <h2 id="ec-sa" class="text-sm font-semibold text-[#141619]">Conta de serviço (máquina a máquina)</h2>
-        <p class="text-xs text-[#656b75]">
+        <h2 id="ec-sa" class="text-sm font-semibold text-ink">Conta de serviço (máquina a máquina)</h2>
+        <p class="text-xs text-ink-muted">
           Permite que a aplicação obtenha o próprio token com <code>grant_type=client_credentials</code> e
           <code>private_key_jwt</code>, usando DPoP e HTTP Message Signatures na API de gerenciamento em
           <code>/realms/&lt;domínio&gt;/api/v1</code>. As permissões
@@ -403,7 +403,7 @@
               />
               <span>
                 <strong>{p.label}</strong> <code class="text-[11px]">{p.value}</code><br />
-                <span class="text-xs text-[#656b75]">{p.hint}</span>
+                <span class="text-xs text-ink-muted">{p.hint}</span>
               </span>
             </label>
           {/each}
@@ -415,7 +415,7 @@
     {/if}
 
     {#if errors.length}
-      <ul role="alert" class="text-xs text-[#991b1b] list-disc pl-5 space-y-0.5">
+      <ul role="alert" class="text-xs text-danger-ink list-disc pl-5 space-y-0.5">
         {#each errors as e}<li>{e}</li>{/each}
       </ul>
     {/if}

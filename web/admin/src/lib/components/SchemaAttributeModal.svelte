@@ -147,10 +147,10 @@
 >
   <form id="schema-attr-form" onsubmit={handleSubmit} class="space-y-4">
     {#if isNew}
-      <div class="rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-3 space-y-2">
+      <div class="rounded-lg border border-edge bg-canvas p-3 space-y-2">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-[#4a4f57]">Modelos rápidos</span>
-          <span class="text-[11px] text-[#656b75]">Preenche os campos automaticamente</span>
+          <span class="text-xs font-semibold text-ink-secondary">Modelos rápidos</span>
+          <span class="text-[11px] text-ink-muted">Preenche os campos automaticamente</span>
         </div>
         <div class="flex flex-wrap gap-1.5">
           {#each PRESETS as preset (preset.id)}
@@ -162,7 +162,7 @@
               onclick={() => applyPreset(preset.def)}
               title={typeOwner ? `"${typeOwner.def.name}" já é do tipo ${preset.def.label}` : alreadyUsed ? `"${preset.def.name}" já está definido` : `Aplicar modelo ${preset.def.label}`}
               class={`btn btn-sm min-block-size-8 py-1 px-2.5 text-xs ${
-                alreadyUsed ? 'btn-ghost text-[#656b75]' : 'btn-secondary'
+                alreadyUsed ? 'btn-ghost text-ink-muted' : 'btn-secondary'
               }`}
             >
               <span>{preset.buttonLabel}</span>
@@ -297,8 +297,8 @@
     <!-- Tab 2: Rules & Visibility -->
     <div role="tabpanel" aria-labelledby="attr-tab-rules" hidden={activeTab !== 'rules'}>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-        <fieldset class="rounded-lg border border-[#e3e2db] p-3.5 space-y-1">
-          <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <fieldset class="rounded-lg border border-edge p-3.5 space-y-1">
+          <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Regras de negócio e segurança
           </legend>
           <label class="check-option">
@@ -340,7 +340,7 @@
               />
               <span>Disponibilizar URL externa para aplicações (<code class="code-pill">avatar.url</code> e claim OIDC <code class="code-pill">picture</code>)</span>
             </label>
-            <p class="pt-1 text-xs text-[#656b75] leading-relaxed">
+            <p class="pt-1 text-xs text-ink-muted leading-relaxed">
               Gera uma URL com token aleatório de 256 bits (sem expor o ID do usuário) para uso em <code class="code-pill">&lt;img src&gt;</code>. A URL rotaciona a cada nova foto e é revogada imediatamente ao remover a foto ou desmarcar esta opção.
             </p>
           {/if}
@@ -352,8 +352,8 @@
           {/if}
         </fieldset>
 
-        <fieldset class="rounded-lg border border-[#e3e2db] p-3.5 space-y-1">
-          <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <fieldset class="rounded-lg border border-edge p-3.5 space-y-1">
+          <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Visibilidade nas páginas do usuário
           </legend>
           <label class="check-option">
@@ -385,7 +385,7 @@
             />
             <span>Usuário pode editar</span>
           </label>
-          <p class="pt-2 text-xs text-[#656b75] leading-relaxed">
+          <p class="pt-2 text-xs text-ink-muted leading-relaxed">
             O domínio tem um único identificador de login, sempre obrigatório e único.
             {#if currentLogin}
               Hoje é "{currentLogin.def.name || currentLogin.def.label}"; marcar este atributo o substitui.

@@ -109,7 +109,7 @@
       disabled={busy}
       onclick={requestClose}
       aria-label="Fechar janela"
-      class="inline-flex items-center justify-center rounded-md p-1.5 text-[#656b75] hover:bg-[#f1f0eb] hover:text-[#141619] transition cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+      class="inline-flex items-center justify-center rounded-md p-1.5 text-ink-muted hover:bg-subtle hover:text-ink transition cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
     >
       <Icon name="x" size={18} />
     </button>

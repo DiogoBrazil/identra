@@ -45,6 +45,9 @@ func newHandlerFromFS(sub fs.FS) http.Handler {
 
 		if rel != "" && rel != "index.html" {
 			if info, err := fs.Stat(sub, rel); err == nil && !info.IsDir() {
+				if strings.HasSuffix(rel, ".js") {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
 				http.ServeFileFS(w, r, sub, rel)
 				return
 			}

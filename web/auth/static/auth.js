@@ -596,6 +596,88 @@
     });
   }
 
+  function initThemeToggle() {
+    const STORAGE_KEY = 'starlight-theme';
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (!(meta instanceof HTMLMetaElement)) return;
+
+    const mql =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+
+    const getSystemScheme = () => (mql && mql.matches ? 'dark' : 'light');
+
+    const readStoredScheme = () => {
+      try {
+        const val = localStorage.getItem(STORAGE_KEY);
+        return val === 'light' || val === 'dark' ? val : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const getEffectiveScheme = () => {
+      const content = meta.getAttribute('content');
+      if (content === 'light' || content === 'dark') return content;
+      return getSystemScheme();
+    };
+
+    const applyScheme = (scheme, withTransition) => {
+      const nextContent = scheme === 'light' || scheme === 'dark' ? scheme : 'light dark';
+      const commit = () => {
+        meta.setAttribute('content', nextContent);
+      };
+      const reducedMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      if (
+        withTransition &&
+        !reducedMotion &&
+        typeof document.startViewTransition === 'function' &&
+        !document.querySelector('dialog[open]')
+      ) {
+        try {
+          document.startViewTransition(commit);
+          return;
+        } catch {
+          // Fall back to direct update.
+        }
+      }
+      commit();
+    };
+
+    document.querySelectorAll('[data-theme-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const current = getEffectiveScheme();
+        const target = current === 'dark' ? 'light' : 'dark';
+        const system = getSystemScheme();
+        if (target === system) {
+          try {
+            localStorage.removeItem(STORAGE_KEY);
+          } catch {
+            // Storage blocked: still apply in memory.
+          }
+          applyScheme(null, true);
+        } else {
+          try {
+            localStorage.setItem(STORAGE_KEY, target);
+          } catch {
+            // Storage blocked: still apply in memory.
+          }
+          applyScheme(target, true);
+        }
+      });
+    });
+
+    window.addEventListener('storage', (ev) => {
+      if (ev.key !== null && ev.key !== STORAGE_KEY) return;
+      applyScheme(readStoredScheme(), false);
+    });
+  }
+
+  initThemeToggle();
   initSuccessToasts();
   initDismissibleAlerts();
   initAvatarPickers();

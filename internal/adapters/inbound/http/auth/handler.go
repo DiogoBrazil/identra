@@ -70,12 +70,14 @@ type Deps struct {
 
 // Handler serves SSR authentication, registration, and account management pages under /realms/{slug}/...
 type Handler struct {
-	// authCSS and authJS are the embedded static assets, read once; nil when missing.
-	authCSS []byte
-	authJS  []byte
-	// cssVersion and jsVersion are content digests used to bust the browser cache on deploys.
-	cssVersion     string
-	jsVersion      string
+	// authCSS, authJS, and themeInitJS are the embedded static assets, read once; nil when missing.
+	authCSS     []byte
+	authJS      []byte
+	themeInitJS []byte
+	// cssVersion, jsVersion, and themeInitJSVersion are content digests used to bust the browser cache on deploys.
+	cssVersion         string
+	jsVersion          string
+	themeInitJSVersion string
 	logoMark       []byte
 	authSvc        inbound.AuthUseCase
 	identitySvc    inbound.IdentityUseCase
@@ -108,6 +110,7 @@ func NewHandler(deps Deps) (*Handler, error) {
 	}
 	authCSS, _ := fs.ReadFile(authweb.StaticFS(), "auth.css")
 	authJS, _ := fs.ReadFile(authweb.StaticFS(), "auth.js")
+	themeInitJS, _ := fs.ReadFile(authweb.StaticFS(), "theme-init.js")
 	logoMark, _ := fs.ReadFile(authweb.StaticFS(), "logo-mark.png")
 	userAvatars := deps.UserAvatars
 	if userAvatars == nil {
@@ -116,10 +119,12 @@ func NewHandler(deps Deps) (*Handler, error) {
 		}
 	}
 	return &Handler{
-		authCSS:        authCSS,
-		authJS:         authJS,
-		cssVersion:     assetVersion(authCSS),
-		jsVersion:      assetVersion(authJS),
+		authCSS:            authCSS,
+		authJS:             authJS,
+		themeInitJS:        themeInitJS,
+		cssVersion:         assetVersion(authCSS),
+		jsVersion:          assetVersion(authJS),
+		themeInitJSVersion: assetVersion(themeInitJS),
 		logoMark:       logoMark,
 		authSvc:        deps.Auth,
 		identitySvc:    deps.Identity,
@@ -295,6 +300,13 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 		}
 		setAssetHeaders(w, r, "text/javascript; charset=utf-8", h.jsVersion)
 		_, _ = w.Write(h.authJS)
+	case "theme-init.js":
+		if h.themeInitJS == nil {
+			http.NotFound(w, r)
+			return
+		}
+		setAssetHeaders(w, r, "text/javascript; charset=utf-8", h.themeInitJSVersion)
+		_, _ = w.Write(h.themeInitJS)
 	case "logo-mark.png":
 		if len(h.logoMark) == 0 {
 			http.NotFound(w, r)
@@ -1538,6 +1550,7 @@ type pageData struct {
 	LogoVersion                 string
 	CSSVersion                  string
 	JSVersion                   string
+	ThemeInitJSVersion          string
 	Wide                        bool
 	IsAccountPortal             bool
 	ActiveTab                   string
@@ -1734,7 +1747,7 @@ func (h *Handler) renderWithFormAction(w http.ResponseWriter, status int, name s
 		http.Error(w, "template not found", http.StatusInternalServerError)
 		return
 	}
-	data.CSSVersion, data.JSVersion = h.cssVersion, h.jsVersion
+	data.CSSVersion, data.JSVersion, data.ThemeInitJSVersion = h.cssVersion, h.jsVersion, h.themeInitJSVersion
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")

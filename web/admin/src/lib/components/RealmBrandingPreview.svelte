@@ -1,6 +1,8 @@
 <script lang="ts">
   import identraMark from '../../assets/identra-mark.png';
   import { DEFAULT_BRAND_COLOR, actionColor, isHexColor, normalizeSubtitle } from '../branding';
+  import { getResolvedTheme, type ResolvedTheme } from '../theme.svelte';
+  import Icon from './ui/Icon.svelte';
 
   interface Props {
     name: string;
@@ -17,10 +19,13 @@
   // and zoomed to fit, so names and subtitles wrap exactly as on the page.
   const CARD_WIDTH = 448;
   let canvasWidth = $state(CARD_WIDTH);
+  let manualMode = $state<ResolvedTheme | null>(null);
+  const previewMode = $derived<ResolvedTheme>(manualMode ?? getResolvedTheme());
   const scale = $derived(Math.min(1, canvasWidth / CARD_WIDTH));
 
   const accent = $derived(isHexColor(color) ? color : DEFAULT_BRAND_COLOR);
-  const action = $derived(actionColor(color));
+  const action = $derived(previewMode === 'dark' ? '#3f9aa1' : actionColor(color));
+  const actionFg = $derived(previewMode === 'dark' ? '#091315' : '#ffffff');
   const shownSubtitle = $derived(normalizeSubtitle(subtitle));
   const shownName = $derived(name.trim() || 'Nome do domínio');
   const t = $derived(
@@ -31,10 +36,38 @@
 </script>
 
 <figure class="preview" aria-label="Prévia da página de login">
-  <figcaption class="preview-caption">Prévia da página de login</figcaption>
-  <div class="preview-canvas">
+  <figcaption class="preview-header">
+    <span class="preview-caption">Prévia da página de login</span>
+    <div class="preview-mode-switch" role="group" aria-label="Tema da prévia">
+      <button
+        type="button"
+        class="preview-mode-btn"
+        aria-pressed={previewMode === 'light'}
+        onclick={() => { manualMode = 'light'; }}
+      >
+        <Icon name="sun" size={12} />
+        <span>Claro</span>
+      </button>
+      <button
+        type="button"
+        class="preview-mode-btn"
+        aria-pressed={previewMode === 'dark'}
+        onclick={() => { manualMode = 'dark'; }}
+      >
+        <Icon name="moon" size={12} />
+        <span>Escuro</span>
+      </button>
+    </div>
+  </figcaption>
+  <div class="preview-canvas" data-preview-mode={previewMode}>
     <div class="pv-fit" bind:clientWidth={canvasWidth}>
-    <div class="pv-card" style:zoom={scale} style:--pv-accent={accent} style:--pv-action={action}>
+    <div
+      class="pv-card"
+      style:zoom={scale}
+      style:--pv-accent={accent}
+      style:--pv-action={action}
+      style:--pv-action-fg={actionFg}
+    >
       <div class="pv-brand">
         <div class="pv-identity">
           {#if logoURL}
@@ -69,21 +102,83 @@
     min-inline-size: 0;
   }
 
+  .preview-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
   .preview-caption {
     font-size: 0.75rem;
     font-weight: 600;
     color: var(--ink-secondary);
   }
 
+  .preview-mode-switch {
+    display: inline-flex;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background: var(--surface-subtle);
+  }
+
+  .preview-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.2rem 0.5rem;
+    border: 0;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+  }
+
+  .preview-mode-btn[aria-pressed='true'] {
+    background: var(--brand);
+    color: var(--brand-foreground);
+  }
+
   .preview-canvas {
+    color-scheme: only light;
+    --pv-bg: #f6f6f3;
+    --pv-grid: rgb(20 22 25 / 0.03);
+    --pv-surface: #ffffff;
+    --pv-subtle: #f1f0eb;
+    --pv-border: #e3e2db;
+    --pv-control: #8c8a80;
+    --pv-text: #141619;
+    --pv-text-secondary: #4a4f57;
+    --pv-muted: #656b75;
+    --pv-shadow: 0 12px 32px -14px rgb(20 22 25 / 0.14), 0 2px 6px rgb(20 22 25 / 0.05);
+
     padding: 0.75rem;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-lg, 0.875rem);
-    background-color: #f6f6f3;
+    background-color: var(--pv-bg);
+    color: var(--pv-text);
+    accent-color: var(--pv-action);
     background-image:
-      linear-gradient(to right, rgb(20 22 25 / 0.03) 1px, transparent 1px),
-      linear-gradient(to bottom, rgb(20 22 25 / 0.03) 1px, transparent 1px);
+      linear-gradient(to right, var(--pv-grid) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--pv-grid) 1px, transparent 1px);
     background-size: 24px 24px;
+  }
+
+  .preview-canvas[data-preview-mode='dark'] {
+    color-scheme: only dark;
+    --pv-bg: #0f1719;
+    --pv-grid: rgb(255 255 255 / 0.035);
+    --pv-surface: #152022;
+    --pv-subtle: #1a2426;
+    --pv-border: #26332f;
+    --pv-control: #5d706c;
+    --pv-text: #f3f4f1;
+    --pv-text-secondary: #c3c7c2;
+    --pv-muted: #98a39f;
+    --pv-shadow: 0 16px 36px -14px rgb(0 0 0 / 0.55);
   }
 
   .pv-fit {
@@ -94,12 +189,12 @@
   .pv-card {
     inline-size: 448px;
     max-inline-size: none;
-    background: #ffffff;
-    border: 1px solid #e3e2db;
+    background: var(--pv-surface);
+    border: 1px solid var(--pv-border);
     border-top: 3px solid var(--pv-accent);
     border-radius: 1.125rem;
     padding: 2.25rem;
-    box-shadow: 0 12px 32px -14px rgb(20 22 25 / 0.14), 0 2px 6px rgb(20 22 25 / 0.05);
+    box-shadow: var(--pv-shadow);
     overflow-wrap: anywhere;
   }
 
@@ -110,7 +205,7 @@
     gap: 0.875rem;
     padding-bottom: 1.25rem;
     margin-bottom: 1.375rem;
-    border-bottom: 1px solid #e3e2db;
+    border-bottom: 1px solid var(--pv-border);
   }
 
   .pv-identity {
@@ -146,6 +241,12 @@
     block-size: 2.375rem;
     max-inline-size: 9rem;
     flex-shrink: 0;
+    border-radius: var(--radius-sm);
+  }
+
+  .preview-canvas[data-preview-mode='dark'] .pv-logo {
+    background: rgb(255 255 255 / 0.92);
+    padding: 0.2rem 0.45rem;
   }
 
   .pv-logo img {
@@ -163,14 +264,14 @@
     font-size: 0.9375rem;
     font-weight: 600;
     line-height: 1.25;
-    color: #141619;
+    color: var(--pv-text);
   }
 
   .pv-subtitle {
     margin: 0.125rem 0 0;
     font-size: 0.75rem;
     line-height: 1.35;
-    color: #656b75;
+    color: var(--pv-muted);
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -181,11 +282,11 @@
   .pv-pill {
     padding: 0.2rem 0.55rem;
     border-radius: 999px;
-    background: #f1f0eb;
-    border: 1px solid #e3e2db;
+    background: var(--pv-subtle);
+    border: 1px solid var(--pv-border);
     font-family: var(--font-mono);
     font-size: 0.6875rem;
-    color: #4a4f57;
+    color: var(--pv-text-secondary);
     flex-shrink: 0;
   }
 
@@ -194,27 +295,27 @@
     font-size: 1.75rem;
     font-weight: 600;
     letter-spacing: -0.025em;
-    color: #141619;
+    color: var(--pv-text);
   }
 
   .pv-lead {
     margin: 0.35rem 0 1.25rem;
     font-size: 0.9375rem;
-    color: #4a4f57;
+    color: var(--pv-text-secondary);
   }
 
   .pv-label {
     display: block;
     font-size: 0.8125rem;
     font-weight: 600;
-    color: #141619;
+    color: var(--pv-text);
     margin-bottom: 0.35rem;
   }
 
   .pv-input {
     display: block;
     block-size: 2.75rem;
-    border: 1px solid #8c8a80;
+    border: 1px solid var(--pv-control);
     border-radius: 0.5rem;
     margin-bottom: 1.25rem;
   }
@@ -226,7 +327,7 @@
     block-size: 2.75rem;
     border-radius: 0.5rem;
     background: var(--pv-action);
-    color: #ffffff;
+    color: var(--pv-action-fg);
     font-size: 0.9375rem;
     font-weight: 600;
   }
