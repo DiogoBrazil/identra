@@ -78,24 +78,24 @@ type Handler struct {
 	cssVersion         string
 	jsVersion          string
 	themeInitJSVersion string
-	logoMark       []byte
-	authSvc        inbound.AuthUseCase
-	identitySvc    inbound.IdentityUseCase
-	userAvatars    inbound.UserAvatarUseCase
-	realms         inbound.RealmReader
-	logos          inbound.RealmLogoReader
-	flowStore      outbound.AuthFlowStore
-	clients        inbound.ClientUseCase
-	recovery       inbound.RecoveryUseCase
-	verify         inbound.VerificationUseCase
-	emailChange    inbound.EmailChangeUseCase
-	mfaSvc         inbound.MFAUseCase
-	rateLimiter    outbound.RateLimiter
-	mfaCookieKey   []byte
-	templates      map[string]*template.Template
-	staticHandler  http.Handler
-	cookieSecure   bool
-	trustedProxies []netip.Prefix
+	logoMark           []byte
+	authSvc            inbound.AuthUseCase
+	identitySvc        inbound.IdentityUseCase
+	userAvatars        inbound.UserAvatarUseCase
+	realms             inbound.RealmReader
+	logos              inbound.RealmLogoReader
+	flowStore          outbound.AuthFlowStore
+	clients            inbound.ClientUseCase
+	recovery           inbound.RecoveryUseCase
+	verify             inbound.VerificationUseCase
+	emailChange        inbound.EmailChangeUseCase
+	mfaSvc             inbound.MFAUseCase
+	rateLimiter        outbound.RateLimiter
+	mfaCookieKey       []byte
+	templates          map[string]*template.Template
+	staticHandler      http.Handler
+	cookieSecure       bool
+	trustedProxies     []netip.Prefix
 }
 
 // NewHandler constructs an SSR auth Handler using embedded HTML templates and CSS.
@@ -125,24 +125,24 @@ func NewHandler(deps Deps) (*Handler, error) {
 		cssVersion:         assetVersion(authCSS),
 		jsVersion:          assetVersion(authJS),
 		themeInitJSVersion: assetVersion(themeInitJS),
-		logoMark:       logoMark,
-		authSvc:        deps.Auth,
-		identitySvc:    deps.Identity,
-		userAvatars:    userAvatars,
-		realms:         deps.Realms,
-		logos:          deps.Logos,
-		flowStore:      deps.FlowStore,
-		clients:        deps.Clients,
-		recovery:       deps.Recovery,
-		verify:         deps.Verification,
-		emailChange:    deps.EmailChange,
-		mfaSvc:         deps.MFA,
-		rateLimiter:    deps.RateLimiter,
-		mfaCookieKey:   mfaCookieKey,
-		templates:      tmpls,
-		staticHandler:  http.FileServer(http.FS(authweb.StaticFS())),
-		cookieSecure:   deps.CookieSecure,
-		trustedProxies: deps.TrustedProxies,
+		logoMark:           logoMark,
+		authSvc:            deps.Auth,
+		identitySvc:        deps.Identity,
+		userAvatars:        userAvatars,
+		realms:             deps.Realms,
+		logos:              deps.Logos,
+		flowStore:          deps.FlowStore,
+		clients:            deps.Clients,
+		recovery:           deps.Recovery,
+		verify:             deps.Verification,
+		emailChange:        deps.EmailChange,
+		mfaSvc:             deps.MFA,
+		rateLimiter:        deps.RateLimiter,
+		mfaCookieKey:       mfaCookieKey,
+		templates:          tmpls,
+		staticHandler:      http.FileServer(http.FS(authweb.StaticFS())),
+		cookieSecure:       deps.CookieSecure,
+		trustedProxies:     deps.TrustedProxies,
 	}, nil
 }
 
