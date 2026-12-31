@@ -1,3 +1,5 @@
+import { formatProblemDetail } from './errors';
+import { beginRequest, endRequest } from './loading.svelte';
 import type {
   AuditEvent,
   Client,
@@ -67,16 +69,17 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
 
 async function request<T>(
   path: string,
-  init: RequestInit & { expectedVersion?: number } = {}
+  init: RequestInit & { expectedVersion?: number; silent?: boolean } = {}
 ): Promise<T> {
-  const method = (init.method ?? 'GET').toUpperCase();
-  const headers = new Headers(init.headers);
+  const { expectedVersion, silent = false, ...fetchInit } = init;
+  const method = (fetchInit.method ?? 'GET').toUpperCase();
+  const headers = new Headers(fetchInit.headers);
 
-  if (init.body !== undefined && !headers.has('Content-Type')) {
+  if (fetchInit.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (init.expectedVersion !== undefined) {
-    headers.set('If-Match', `"${init.expectedVersion}"`);
+  if (expectedVersion !== undefined) {
+    headers.set('If-Match', `"${expectedVersion}"`);
   }
   if (MUTATING_METHODS.has(method)) {
     const csrf = getStoredCSRFToken();
@@ -85,23 +88,31 @@ async function request<T>(
     }
   }
 
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    method,
-    headers,
-    credentials: 'same-origin'
-  });
+  if (!silent) beginRequest();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...fetchInit,
+      method,
+      headers,
+      credentials: 'same-origin'
+    });
 
-  if (res.status === 401 && path !== '/auth/login') {
-    clearStoredCSRFToken();
-    unauthorizedHandler?.();
+    if (res.status === 401 && path !== '/auth/login') {
+      clearStoredCSRFToken();
+      unauthorizedHandler?.();
+    }
+
+    if (res.status === 204) {
+      return undefined as T;
+    }
+
+    text = await res.text();
+  } finally {
+    if (!silent) endRequest();
   }
 
-  if (res.status === 204) {
-    return undefined as T;
-  }
-
-  const text = await res.text();
   let parsed: unknown = null;
   if (text) {
     try {
@@ -113,7 +124,7 @@ async function request<T>(
 
   if (!res.ok) {
     const prob = (parsed && typeof parsed === 'object' ? parsed : undefined) as ProblemDetail | undefined;
-    const msg = prob?.detail || prob?.title || `HTTP ${res.status}`;
+    const msg = formatProblemDetail(prob, res.status);
     throw new ApiError(msg, res.status, prob);
   }
 
@@ -470,6 +481,38 @@ export async function deleteUser(
   expectedVersion: number
 ): Promise<void> {
   await request<void>(`/realms/${realmID}/users/${userID}`, {
+    method: 'DELETE',
+    expectedVersion
+  });
+}
+
+/** URL of a user's profile photo for the admin console; the digest busts the browser cache. */
+export function userAvatarURL(realmID: string, userID: string, sha256: string): string {
+  return `${BASE}/realms/${realmID}/users/${userID}/avatar?v=${encodeURIComponent(sha256)}`;
+}
+
+/** Uploads or replaces a user's profile photo. The server detects the format from the bytes. */
+export async function uploadUserAvatar(
+  realmID: string,
+  userID: string,
+  expectedVersion: number,
+  file: Blob
+): Promise<User> {
+  return request<User>(`/realms/${realmID}/users/${userID}/avatar`, {
+    method: 'PUT',
+    expectedVersion,
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file
+  });
+}
+
+/** Removes a user's profile photo; the portal falls back to user initials. */
+export async function removeUserAvatar(
+  realmID: string,
+  userID: string,
+  expectedVersion: number
+): Promise<User> {
+  return request<User>(`/realms/${realmID}/users/${userID}/avatar`, {
     method: 'DELETE',
     expectedVersion
   });

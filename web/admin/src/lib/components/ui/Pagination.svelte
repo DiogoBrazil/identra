@@ -13,7 +13,7 @@
 
   let {
     page,
-    pageSize = 5,
+    pageSize = 10,
     totalItems,
     itemCount = 0,
     hasMore = false,
@@ -67,13 +67,13 @@
 {#if showBar}
   <nav
     aria-label="Paginação da tabela"
-    class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e3e2db] bg-white px-4 py-2.5 shadow-xs"
+    class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-edge bg-card px-4 py-2.5 shadow-xs"
   >
-    <p class="text-xs text-[#656b75] tabular-nums">
+    <p class="text-xs text-ink-muted tabular-nums">
       {#if isClientSide}
-        Mostrando <strong class="text-[#141619]">{rangeStart}–{rangeEnd}</strong> de <strong class="text-[#141619]">{totalItems}</strong> registros
+        Mostrando <strong class="text-ink">{rangeStart}–{rangeEnd}</strong> de <strong class="text-ink">{totalItems}</strong> registros
       {:else}
-        Página <strong class="text-[#141619]">{page}</strong> · Mostrando <strong class="text-[#141619]">{rangeStart}–{rangeEnd}</strong>
+        Página <strong class="text-ink">{page}</strong> · Mostrando <strong class="text-ink">{rangeStart}–{rangeEnd}</strong>
       {/if}
     </p>
 
@@ -101,19 +101,19 @@
                 onclick={() => onPageChange(token)}
                 class={`min-w-9 h-9 px-2.5 rounded-md text-xs font-semibold tabular-nums transition cursor-pointer border ${
                   token === page
-                    ? 'bg-[#0d5c63] text-white border-[#0d5c63]'
-                    : 'bg-white text-[#141619] border-[#c8c6bc] hover:bg-[#f1f0eb]'
+                    ? 'bg-brand text-[var(--brand-foreground)] border-brand'
+                    : 'bg-card text-ink border-edge-strong hover:bg-subtle'
                 }`}
               >
                 {token}
               </button>
             {:else}
-              <span class="px-1.5 text-xs text-[#656b75] select-none" aria-hidden="true">…</span>
+              <span class="px-1.5 text-xs text-ink-muted select-none" aria-hidden="true">…</span>
             {/if}
           {/each}
         </div>
       {:else}
-        <span class="px-2.5 text-xs font-medium text-[#4a4f57] tabular-nums">
+        <span class="px-2.5 text-xs font-medium text-ink-secondary tabular-nums">
           Página {page}
         </span>
       {/if}

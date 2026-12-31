@@ -11,11 +11,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
+	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
-var _ outbound.IdentityRepository = (*IdentityRepository)(nil)
+var (
+	_ outbound.IdentityRepository   = (*IdentityRepository)(nil)
+	_ outbound.UserAvatarRepository = (*IdentityRepository)(nil)
+)
 
 // IdentityRepository implements outbound.IdentityRepository using WithinRealmTx and PostgreSQL RLS.
 type IdentityRepository struct {
@@ -135,9 +139,15 @@ func (r *IdentityRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 			return err
 		}
 
+		if _, err := tx.Exec(ctx, `
+			UPDATE realms SET login_without_email = $2 WHERE id = $1 AND login_without_email <> $2
+		`, realmID, !current.Definition.SignsInWithEmail()); err != nil {
+			return fmt.Errorf("record login attribute: %w", err)
+		}
+
 		if reindex != nil {
 			rows, err := tx.Query(ctx, `
-				SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+				SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 				FROM users WHERE realm_id = $1 FOR UPDATE
 			`, realmID)
 			if err != nil {
@@ -147,7 +157,8 @@ func (r *IdentityRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 			for rows.Next() {
 				var u identityentity.User
 				var rawAttrs []byte
-				if err := rows.Scan(&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt); err != nil {
+				var avatarSHA, avatarPublicToken *string
+				if err := rows.Scan(&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt, &avatarSHA, &avatarPublicToken); err != nil {
 					rows.Close()
 					return err
 				}
@@ -155,6 +166,7 @@ func (r *IdentityRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 					rows.Close()
 					return fmt.Errorf("decode stored attributes: %w", err)
 				}
+				u.Avatar = avatarRef(avatarSHA, avatarPublicToken)
 				existing = append(existing, u)
 			}
 			rows.Close()
@@ -169,6 +181,17 @@ func (r *IdentityRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 				}
 				if err := identityentity.CheckRemovedAttributes(prev, current.Definition, existing); err != nil {
 					return err
+				}
+				// The e-mail attribute in use cannot be removed, so this only happens while none is
+				// configured. A later one must not inherit the verification of the removed address.
+				if identityentity.RemovesEmailAttribute(prev, current.Definition) {
+					if _, err := tx.Exec(ctx, `
+						UPDATE users SET email_verified_at = NULL
+						WHERE realm_id = $1 AND email_verified_at IS NOT NULL AND EXISTS (
+							SELECT 1 FROM realms WHERE id = $1 AND COALESCE(settings ->> 'recovery_email_attribute', '') = '')
+					`, realmID); err != nil {
+						return fmt.Errorf("clear e-mail verification: %w", err)
+					}
 				}
 			}
 			for _, u := range existing {
@@ -195,9 +218,22 @@ func (r *IdentityRepository) PublishSchema(ctx context.Context, realmID uuid.UUI
 }
 
 func (r *IdentityRepository) CreateUser(ctx context.Context, realmID uuid.UUID, user identityentity.User, uniqueEntries []identityentity.UniqueAttributeEntry, passwordHash string) (identityentity.User, error) {
+	return r.createUser(ctx, realmID, user, uniqueEntries, passwordHash, nil)
+}
+
+func (r *IdentityRepository) CreateUserWithAvatar(ctx context.Context, realmID uuid.UUID, user identityentity.User, uniqueEntries []identityentity.UniqueAttributeEntry, passwordHash string, avatar identityentity.Avatar) (identityentity.User, error) {
+	return r.createUser(ctx, realmID, user, uniqueEntries, passwordHash, &avatar)
+}
+
+func (r *IdentityRepository) createUser(ctx context.Context, realmID uuid.UUID, user identityentity.User, uniqueEntries []identityentity.UniqueAttributeEntry, passwordHash string, avatar *identityentity.Avatar) (identityentity.User, error) {
 	attrBytes, err := json.Marshal(user.Attributes)
 	if err != nil {
 		return identityentity.User{}, fmt.Errorf("marshal user attributes: %w", err)
+	}
+	var avatarSHAArg, avatarTokenArg *string
+	if avatar != nil {
+		avatarSHAArg = &avatar.SHA256
+		avatarTokenArg = &avatar.PublicToken
 	}
 
 	var created identityentity.User
@@ -206,21 +242,32 @@ func (r *IdentityRepository) CreateUser(ctx context.Context, realmID uuid.UUID, 
 			return err
 		}
 		var rawAttrs []byte
+		var avatarSHA, avatarPublicToken *string
 		err := tx.QueryRow(ctx, `
-			INSERT INTO users (id, realm_id, enabled, attributes, schema_version, email_verified_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
-		`, user.ID, realmID, user.Enabled, attrBytes, user.SchemaVersion, user.EmailVerifiedAt).Scan(
+			INSERT INTO users (id, realm_id, enabled, attributes, schema_version, email_verified_at, avatar_sha256, avatar_public_token)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
+		`, user.ID, realmID, user.Enabled, attrBytes, user.SchemaVersion, user.EmailVerifiedAt, avatarSHAArg, avatarTokenArg).Scan(
 			&created.ID, &created.RealmID, &created.Enabled, &created.LockedUntil,
-			&rawAttrs, &created.SchemaVersion, &created.Version, &created.CreatedAt, &created.UpdatedAt, &created.EmailVerifiedAt,
+			&rawAttrs, &created.SchemaVersion, &created.Version, &created.CreatedAt, &created.UpdatedAt, &created.EmailVerifiedAt, &avatarSHA, &avatarPublicToken,
 		)
 		if err != nil {
 			return fmt.Errorf("insert user: %w", err)
 		}
 		_ = json.Unmarshal(rawAttrs, &created.Attributes)
+		created.Avatar = avatarRef(avatarSHA, avatarPublicToken)
 
 		if err := insertUniqueEntries(ctx, tx, realmID, created.ID, uniqueEntries); err != nil {
 			return err
+		}
+
+		if avatar != nil {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO user_avatars (realm_id, user_id, content_type, data, sha256, public_token, width, height)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			`, realmID, created.ID, avatar.ContentType, avatar.Data, avatar.SHA256, avatar.PublicToken, avatar.Width, avatar.Height); err != nil {
+				return fmt.Errorf("insert user avatar: %w", err)
+			}
 		}
 
 		if passwordHash != "" {
@@ -243,7 +290,7 @@ func (r *IdentityRepository) GetUserByID(ctx context.Context, realmID, userID uu
 	var out identityentity.User
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return scanUser(tx.QueryRow(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 			FROM users WHERE realm_id = $1 AND id = $2
 		`, realmID, userID), &out)
 	})
@@ -254,7 +301,7 @@ func (r *IdentityRepository) ListUsers(ctx context.Context, realmID uuid.UUID, l
 	var out []identityentity.User
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 			FROM users
 			WHERE realm_id = $1
 			ORDER BY created_at DESC
@@ -269,13 +316,15 @@ func (r *IdentityRepository) ListUsers(ctx context.Context, realmID uuid.UUID, l
 		for rows.Next() {
 			var u identityentity.User
 			var rawAttrs []byte
+			var avatarSHA, avatarPublicToken *string
 			if err := rows.Scan(
 				&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil,
-				&rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt,
+				&rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt, &avatarSHA, &avatarPublicToken,
 			); err != nil {
 				return err
 			}
 			_ = json.Unmarshal(rawAttrs, &u.Attributes)
+			u.Avatar = avatarRef(avatarSHA, avatarPublicToken)
 			out = append(out, u)
 		}
 		return rows.Err()
@@ -296,7 +345,7 @@ func (r *IdentityRepository) UpdateUser(ctx context.Context, realmID, userID uui
 		}
 		var current identityentity.User
 		if err := scanUser(tx.QueryRow(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 			FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
 		`, realmID, userID), &current); err != nil {
 			return err
@@ -306,14 +355,15 @@ func (r *IdentityRepository) UpdateUser(ctx context.Context, realmID, userID uui
 		}
 
 		var rawAttrs []byte
+		var avatarSHA, avatarPublicToken *string
 		err := tx.QueryRow(ctx, `
 			UPDATE users
 			SET attributes = $1, schema_version = $2, version = version + 1, updated_at = NOW()
 			WHERE realm_id = $3 AND id = $4 AND version = $5
-			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 		`, attrBytes, schemaVersion, realmID, userID, expectedVersion).Scan(
 			&updated.ID, &updated.RealmID, &updated.Enabled, &updated.LockedUntil,
-			&rawAttrs, &updated.SchemaVersion, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt, &updated.EmailVerifiedAt,
+			&rawAttrs, &updated.SchemaVersion, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt, &updated.EmailVerifiedAt, &avatarSHA, &avatarPublicToken,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -322,11 +372,31 @@ func (r *IdentityRepository) UpdateUser(ctx context.Context, realmID, userID uui
 			return fmt.Errorf("update user: %w", err)
 		}
 		_ = json.Unmarshal(rawAttrs, &updated.Attributes)
+		updated.Avatar = avatarRef(avatarSHA, avatarPublicToken)
 
 		if _, err := tx.Exec(ctx, `DELETE FROM user_unique_attributes WHERE realm_id = $1 AND user_id = $2`, realmID, userID); err != nil {
 			return fmt.Errorf("clear unique attributes: %w", err)
 		}
-		return insertUniqueEntries(ctx, tx, realmID, userID, uniqueEntries)
+		if err := insertUniqueEntries(ctx, tx, realmID, userID, uniqueEntries); err != nil {
+			return err
+		}
+		// If an admin or management update changed the user's e-mail attribute directly, retire any
+		// stale pending self-service e-mail change request whose old_email no longer matches.
+		if _, err := tx.Exec(ctx, `
+			WITH superseded AS (
+				UPDATE email_change_requests
+				SET status = 'superseded', updated_at = clock_timestamp()
+				WHERE realm_id = $1 AND user_id = $2 AND status = 'pending'
+				  AND lower(btrim(COALESCE($3::jsonb ->> attribute_name, ''))) <> lower(btrim(old_email))
+				RETURNING id
+			)
+			UPDATE action_tokens
+			SET consumed_at = clock_timestamp()
+			WHERE realm_id = $1 AND request_id IN (SELECT id FROM superseded) AND consumed_at IS NULL
+		`, realmID, userID, attrBytes); err != nil {
+			return fmt.Errorf("retire stale email change requests: %w", err)
+		}
+		return nil
 	})
 	return updated, err
 }
@@ -338,7 +408,7 @@ func (r *IdentityRepository) SetEmailVerified(ctx context.Context, realmID, user
 			UPDATE users
 			SET email_verified_at = CASE WHEN $3 THEN COALESCE(email_verified_at, clock_timestamp()) END
 			WHERE realm_id = $1 AND id = $2
-			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 		`, realmID, userID, verified), &out)
 	})
 	return out, err
@@ -349,7 +419,7 @@ func (r *IdentityRepository) DisableUser(ctx context.Context, realmID, userID uu
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var current identityentity.User
 		if err := scanUser(tx.QueryRow(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 			FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
 		`, realmID, userID), &current); err != nil {
 			return err
@@ -359,20 +429,23 @@ func (r *IdentityRepository) DisableUser(ctx context.Context, realmID, userID uu
 		}
 
 		var rawAttrs []byte
+		var avatarSHA, avatarPublicToken *string
 		err := tx.QueryRow(ctx, `
 			UPDATE users
 			SET enabled = FALSE, version = version + 1, updated_at = NOW()
 			WHERE realm_id = $1 AND id = $2 AND version = $3
-			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 		`, realmID, userID, expectedVersion).Scan(
 			&updated.ID, &updated.RealmID, &updated.Enabled, &updated.LockedUntil,
-			&rawAttrs, &updated.SchemaVersion, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt, &updated.EmailVerifiedAt,
+			&rawAttrs, &updated.SchemaVersion, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt, &updated.EmailVerifiedAt, &avatarSHA, &avatarPublicToken,
 		)
 		if err != nil {
 			return err
 		}
 		_ = json.Unmarshal(rawAttrs, &updated.Attributes)
-		return nil
+		updated.Avatar = avatarRef(avatarSHA, avatarPublicToken)
+		_, err = cancelPendingEmailChangeTx(ctx, tx, realmID, userID, authentity.EmailChangeCancelledByAccountDisabled)
+		return err
 	})
 	return updated, err
 }
@@ -381,7 +454,7 @@ func (r *IdentityRepository) DeleteUser(ctx context.Context, realmID, userID uui
 	return database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var current identityentity.User
 		if err := scanUser(tx.QueryRow(ctx, `
-			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
 			FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
 		`, realmID, userID), &current); err != nil {
 			return err
@@ -401,6 +474,119 @@ func (r *IdentityRepository) DeleteUser(ctx context.Context, realmID, userID uui
 	})
 }
 
+func (r *IdentityRepository) GetAvatar(ctx context.Context, realmID, userID uuid.UUID) (identityentity.Avatar, error) {
+	var avatar identityentity.Avatar
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT content_type, data, sha256, public_token, width, height
+			FROM user_avatars
+			WHERE realm_id = $1 AND user_id = $2
+		`, realmID, userID).Scan(&avatar.ContentType, &avatar.Data, &avatar.SHA256, &avatar.PublicToken, &avatar.Width, &avatar.Height)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return identityentity.ErrAvatarNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("read user avatar: %w", err)
+		}
+		return nil
+	})
+	return avatar, err
+}
+
+func (r *IdentityRepository) GetAvatarByPublicToken(ctx context.Context, realmID uuid.UUID, publicToken string) (identityentity.Avatar, error) {
+	var avatar identityentity.Avatar
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT content_type, data, sha256, public_token, width, height
+			FROM user_avatars
+			WHERE realm_id = $1 AND public_token = $2
+		`, realmID, publicToken).Scan(&avatar.ContentType, &avatar.Data, &avatar.SHA256, &avatar.PublicToken, &avatar.Width, &avatar.Height)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return identityentity.ErrAvatarNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("read user avatar by public token: %w", err)
+		}
+		return nil
+	})
+	return avatar, err
+}
+
+func (r *IdentityRepository) SetAvatar(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int, avatar identityentity.Avatar) (identityentity.User, error) {
+	var updated identityentity.User
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var current identityentity.User
+		if err := scanUser(tx.QueryRow(ctx, `
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
+			FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
+		`, realmID, userID), &current); err != nil {
+			return err
+		}
+		if current.Version != expectedVersion {
+			return identityentity.ErrUserConflict
+		}
+		if err := scanUser(tx.QueryRow(ctx, `
+			UPDATE users
+			SET avatar_sha256 = $1, avatar_public_token = $2, version = version + 1, updated_at = NOW()
+			WHERE realm_id = $3 AND id = $4 AND version = $5
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
+		`, avatar.SHA256, avatar.PublicToken, realmID, userID, expectedVersion), &updated); err != nil {
+			if errors.Is(err, identityentity.ErrUserNotFound) {
+				return identityentity.ErrUserConflict
+			}
+			return fmt.Errorf("update user avatar digest: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO user_avatars (realm_id, user_id, content_type, data, sha256, public_token, width, height)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (realm_id, user_id) DO UPDATE
+			SET content_type = EXCLUDED.content_type, data = EXCLUDED.data, sha256 = EXCLUDED.sha256,
+			    public_token = EXCLUDED.public_token, width = EXCLUDED.width, height = EXCLUDED.height, updated_at = NOW()
+		`, realmID, userID, avatar.ContentType, avatar.Data, avatar.SHA256, avatar.PublicToken, avatar.Width, avatar.Height); err != nil {
+			return fmt.Errorf("store user avatar: %w", err)
+		}
+		return nil
+	})
+	return updated, err
+}
+
+func (r *IdentityRepository) RemoveAvatar(ctx context.Context, realmID, userID uuid.UUID, expectedVersion int) (identityentity.User, string, error) {
+	var updated identityentity.User
+	var previous string
+	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var current identityentity.User
+		if err := scanUser(tx.QueryRow(ctx, `
+			SELECT id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
+			FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE
+		`, realmID, userID), &current); err != nil {
+			return err
+		}
+		if current.Version != expectedVersion {
+			return identityentity.ErrUserConflict
+		}
+		if current.Avatar == nil {
+			return identityentity.ErrAvatarNotFound
+		}
+		previous = current.Avatar.SHA256
+		if _, err := tx.Exec(ctx, `DELETE FROM user_avatars WHERE realm_id = $1 AND user_id = $2`, realmID, userID); err != nil {
+			return fmt.Errorf("delete user avatar: %w", err)
+		}
+		if err := scanUser(tx.QueryRow(ctx, `
+			UPDATE users
+			SET avatar_sha256 = NULL, avatar_public_token = NULL, version = version + 1, updated_at = NOW()
+			WHERE realm_id = $1 AND id = $2 AND version = $3
+			RETURNING id, realm_id, enabled, locked_until, attributes, schema_version, version, created_at, updated_at, email_verified_at, avatar_sha256, avatar_public_token
+		`, realmID, userID, expectedVersion), &updated); err != nil {
+			if errors.Is(err, identityentity.ErrUserNotFound) {
+				return identityentity.ErrUserConflict
+			}
+			return fmt.Errorf("clear user avatar digest: %w", err)
+		}
+		return nil
+	})
+	return updated, previous, err
+}
+
 func (r *IdentityRepository) FindByLoginIdentifier(ctx context.Context, realmID uuid.UUID, version int, candidates []outbound.LoginCandidate) (identityentity.User, error) {
 	if len(candidates) == 0 {
 		return identityentity.User{}, identityentity.ErrUserNotFound
@@ -417,7 +603,7 @@ func (r *IdentityRepository) FindByLoginIdentifier(ctx context.Context, realmID 
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at, u.email_verified_at
+			SELECT u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at, u.email_verified_at, u.avatar_sha256, u.avatar_public_token
 			FROM (
 				SELECT DISTINCT a.user_id
 				FROM unnest($2::uuid[], $3::text[]) AS candidate(id, value)
@@ -474,7 +660,11 @@ func insertUniqueEntries(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UU
 		`, realmID, userID, entry.AttributeID, entry.NormalizedValue, entry.IsLoginIdentifier)
 		if err != nil {
 			if isUniqueViolation(err) {
-				return identityentity.ErrDuplicateAttribute
+				return &identityentity.DuplicateAttributeError{
+					AttributeID:    entry.AttributeID,
+					AttributeName:  entry.AttributeName,
+					AttributeLabel: entry.AttributeLabel,
+				}
 			}
 			return fmt.Errorf("insert unique attribute: %w", err)
 		}
@@ -502,9 +692,10 @@ func scanSchemaVersion(row pgx.Row, out *identityentity.SchemaVersion, notFoundE
 
 func scanUser(row pgx.Row, out *identityentity.User) error {
 	var rawAttrs []byte
+	var avatarSHA, avatarPublicToken *string
 	err := row.Scan(
 		&out.ID, &out.RealmID, &out.Enabled, &out.LockedUntil,
-		&rawAttrs, &out.SchemaVersion, &out.Version, &out.CreatedAt, &out.UpdatedAt, &out.EmailVerifiedAt,
+		&rawAttrs, &out.SchemaVersion, &out.Version, &out.CreatedAt, &out.UpdatedAt, &out.EmailVerifiedAt, &avatarSHA, &avatarPublicToken,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -515,5 +706,17 @@ func scanUser(row pgx.Row, out *identityentity.User) error {
 	if err := json.Unmarshal(rawAttrs, &out.Attributes); err != nil {
 		return fmt.Errorf("unmarshal user attributes: %w", err)
 	}
+	out.Avatar = avatarRef(avatarSHA, avatarPublicToken)
 	return nil
+}
+
+func avatarRef(sha, pubToken *string) *identityentity.AvatarRef {
+	if sha == nil || *sha == "" {
+		return nil
+	}
+	ref := &identityentity.AvatarRef{SHA256: *sha}
+	if pubToken != nil {
+		ref.PublicToken = *pubToken
+	}
+	return ref
 }

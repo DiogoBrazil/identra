@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ApiError, createSchemaDraft, getPublishedSchema, publishSchemaDraft } from '../api';
   import { formatDateTime } from '../format';
+  import { notifySuccess } from '../toast.svelte';
   import {
     MAX_ATTRIBUTES,
     attributeErrors,
@@ -27,7 +28,17 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
   import StatStrip from './ui/StatStrip.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
+
+  const schemaSkeletonCols: SkeletonColumn[] = [
+    { label: 'Ordem', kind: 'text', align: 'center' },
+    { label: 'Atributo', kind: 'text', align: 'start' },
+    { label: 'Tipo', kind: 'badge' },
+    { label: 'Regras', kind: 'badge' },
+    { label: 'Ações', kind: 'actions' }
+  ];
 
   interface Props {
     realmID: string;
@@ -35,7 +46,7 @@
 
   let { realmID }: Props = $props();
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let published = $state<SchemaVersion | null>(null);
   let attrs: EditableAttribute[] = $state([]);
@@ -46,12 +57,13 @@
   let currentPage = $state(1);
 
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh'>('auto');
+  let schemaRequestVersion = 0;
   let busy = $state(false);
   let errorMsg = $state('');
   let publishError = $state('');
   let publishConflict = $state(false);
   let pendingDraft = $state<{ version: number; definitionJSON: string } | null>(null);
-  let feedback = $state('');
   let lastImpact = $state<SchemaImpactReport | null>(null);
 
   let attrModal: SchemaAttributeModal | undefined = $state();
@@ -136,9 +148,9 @@
         meta: `${publishedCount} publicados · ${draftNewCount} novos`
       },
       {
-        label: 'Identificadores de login',
+        label: 'Identificador de login',
         value: loginAttrs.length,
-        meta: loginAttrs.length ? loginAttrs.map((a) => a.def.name || a.def.label).join(', ') : 'Defina ao menos 1'
+        meta: loginAttrs.length ? loginAttrs.map((a) => a.def.name || a.def.label).join(', ') : 'Defina 1'
       },
       {
         label: 'Obrigatórios e únicos',
@@ -154,22 +166,31 @@
     ];
   });
 
-  async function refresh() {
+  async function refresh(source: 'auto' | 'refresh' = 'auto') {
     if (!realmID) return;
+    const realm = realmID;
+    const version = ++schemaRequestVersion;
     loading = true;
+    loadingSource = source;
     errorMsg = '';
     published = null;
     try {
-      published = await getPublishedSchema(realmID);
+      const sv = await getPublishedSchema(realm);
+      if (version !== schemaRequestVersion || realm !== realmID) return;
+      published = sv;
       loadFrom(published);
     } catch (err) {
+      if (version !== schemaRequestVersion || realm !== realmID) return;
       if (err instanceof ApiError && err.status === 404) {
         loadFrom(null);
       } else {
         errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os atributos do usuário.';
       }
     } finally {
-      loading = false;
+      if (version === schemaRequestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
@@ -180,6 +201,11 @@
   });
 
   function handleSaveAttr(saved: EditableAttribute, isNew: boolean) {
+    if (saved.def.login_identifier) {
+      attrs = attrs.map((a) =>
+        a.key !== saved.key && a.def.login_identifier ? { ...a, def: { ...a.def, login_identifier: false } } : a
+      );
+    }
     if (isNew) {
       attrs = [...attrs, saved];
       const nextTotal = Math.max(1, Math.ceil(attrs.length / PAGE_SIZE));
@@ -221,7 +247,6 @@
     errorMsg = '';
     publishError = '';
     publishConflict = false;
-    feedback = '';
     lastImpact = null;
     try {
       let latest: SchemaVersion | null = null;
@@ -256,7 +281,7 @@
       published = res.schema;
       lastImpact = res.impact;
       loadFrom(published);
-      feedback = `Atributos do usuário v${res.schema.version_number} publicados com sucesso.`;
+      notifySuccess(`Atributos do usuário v${res.schema.version_number} publicados com sucesso.`);
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Não foi possível publicar os atributos do usuário.';
@@ -287,6 +312,12 @@
     {/snippet}
 
     {#snippet actions()}
+      <RefreshButton
+        onclick={() => void refresh('refresh')}
+        disabled={loading || busy || (isDirty && Boolean(published))}
+        refreshing={loading && loadingSource === 'refresh'}
+        title={isDirty && Boolean(published) ? 'Publique ou descarte as alterações pendentes antes de atualizar' : undefined}
+      />
       {#if !loading}
         <button
           type="button"
@@ -314,13 +345,8 @@
     {/snippet}
   </PageHeader>
 
-  {#if !loading}
-    <StatStrip items={stats} />
-  {/if}
+  <StatStrip items={stats} loading={loading} />
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" title="Publicação recusada" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
@@ -356,14 +382,34 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">Carregando atributos do usuário…</div>
+    <TableSkeleton
+      columns={schemaSkeletonCols}
+      rows={5}
+      labelledBy="schema-heading"
+      statusText="Carregando atributos do usuário…"
+    />
+    <div class="schema-tools-grid skeleton" aria-busy="true" inert aria-hidden="true">
+      {#each [0, 1, 2] as idx (idx)}
+        <article class="schema-tool-card">
+          <header>
+            <span class="skeleton-line skeleton-w-md"></span>
+            <span class="skeleton-pill"></span>
+          </header>
+          <span class="skeleton-line skeleton-w-full"></span>
+          <footer>
+            <span class="skeleton-line skeleton-w-xs"></span>
+            <span class="skeleton-block h-9 w-28"></span>
+          </footer>
+        </article>
+      {/each}
+    </div>
   {:else}
     <!-- Toolbar -->
     {#if attrs.length > 0}
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
           <div class="relative w-full sm:max-w-xs">
-            <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+            <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-ink-muted">
               <Icon name="search" size={15} />
             </span>
             <input
@@ -388,8 +434,8 @@
             <option value="errors">Com erro</option>
           </select>
         </div>
-        <p class="text-xs text-[#656b75] tabular-nums">
-          Exibindo <strong class="text-[#141619]">{filteredAttrs.length}</strong> de {attrs.length} atributo(s)
+        <p class="text-xs text-ink-muted tabular-nums">
+          Exibindo <strong class="text-ink">{filteredAttrs.length}</strong> de {attrs.length} atributo(s)
         </p>
       </div>
     {/if}
@@ -440,10 +486,10 @@
           <thead>
             <tr>
               <th scope="col">Ordem</th>
-              <th scope="col">Atributo</th>
+              <th scope="col" class="col-start">Atributo</th>
               <th scope="col">Tipo</th>
               <th scope="col">Regras</th>
-              <th scope="col">Ações</th>
+              <th scope="col" class="col-end">Ações</th>
             </tr>
           </thead>
           <tbody>
@@ -454,7 +500,7 @@
               <tr>
                 <td data-label="Ordem" class="whitespace-nowrap">
                   <div class="flex items-center justify-center gap-1.5">
-                    <span class="font-mono text-xs font-semibold text-[#4a4f57] tabular-nums w-6">#{idx + 1}</span>
+                    <span class="font-mono text-xs font-semibold text-ink-secondary tabular-nums w-6">#{idx + 1}</span>
                     <button
                       type="button"
                       class="order-btn"
@@ -477,9 +523,9 @@
                     </button>
                   </div>
                 </td>
-                <th scope="row">
-                  <div class="flex flex-wrap items-center justify-center gap-1.5">
-                    <span class="font-semibold text-[#141619]">{a.def.label || 'Sem rótulo'}</span>
+                <th scope="row" class="col-start">
+                  <div class="flex flex-wrap items-center justify-start gap-1.5 table-primary-row">
+                    <span class="font-semibold text-ink">{a.def.label || 'Sem rótulo'}</span>
                     {#if modified}
                       <Badge tone="warning" label="Editado" />
                     {/if}
@@ -507,13 +553,16 @@
                     {#if a.def.sensitive}
                       <Badge tone="warning" icon="lock" label="Sensível" />
                     {/if}
-                    {#if !errs.length && !a.def.login_identifier && !a.def.required && !a.def.unique && !a.def.sensitive}
-                      <span class="text-xs text-[#656b75]">Opcional</span>
+                    {#if a.def.type === 'avatar' && a.def.public_url}
+                      <Badge tone="brand" label="URL externa" />
+                    {/if}
+                    {#if !errs.length && !a.def.login_identifier && !a.def.required && !a.def.unique && !a.def.sensitive && !(a.def.type === 'avatar' && a.def.public_url)}
+                      <span class="text-xs text-ink-muted">Opcional</span>
                     {/if}
                   </div>
                 </td>
-                <td data-label="Ações" class="whitespace-nowrap">
-                  <div class="flex flex-wrap items-center justify-center gap-1.5">
+                <td data-label="Ações" class="col-end whitespace-nowrap">
+                  <div class="flex flex-wrap items-center justify-end gap-1.5 table-actions-row">
                     <IconAction
                       icon="edit"
                       variant="brand"
@@ -546,11 +595,11 @@
     <!-- Uniform Secondary Topic Cards (CSS subgrid) -->
     <section aria-labelledby="schema-tools-heading" class="space-y-3 pt-1">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="schema-tools-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 id="schema-tools-heading" class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           Simulações e contrato dos atributos
         </h2>
         {#if published?.published_at}
-          <span class="text-xs text-[#656b75] tabular-nums">
+          <span class="text-xs text-ink-muted tabular-nums">
             Última publicação: v{published.version_number} em {formatDateTime(published.published_at)}
           </span>
         {/if}
@@ -560,18 +609,18 @@
         <article class="schema-tool-card">
           <header>
             <div class="flex items-center gap-2 min-w-0">
-              <span class="flex items-center justify-center size-8 rounded-lg bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
+              <span class="flex items-center justify-center size-8 rounded-lg bg-brand-tint text-brand-ink border border-brand-edge shrink-0">
                 <Icon name="eye" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Prévia de cadastro</h3>
+              <h3 class="text-sm font-semibold text-ink">Prévia de cadastro</h3>
             </div>
             <Badge tone="neutral" label={`${registerCount} campo(s)`} />
           </header>
-          <p class="text-xs text-[#4a4f57] leading-relaxed">
+          <p class="text-xs text-ink-secondary leading-relaxed">
             Simule o formulário público de autocadastro (<code class="code-pill">/register</code>) com campos obrigatórios e opcionais visíveis.
           </p>
           <footer>
-            <span class="text-[11px] text-[#656b75]">Tela pública</span>
+            <span class="text-[11px] text-ink-muted">Tela pública</span>
             <button type="button" onclick={() => previewModal?.open('register')} class="btn btn-secondary btn-sm">
               <Icon name="eye" size={14} />
               <span>Abrir simulação</span>
@@ -582,18 +631,18 @@
         <article class="schema-tool-card">
           <header>
             <div class="flex items-center gap-2 min-w-0">
-              <span class="flex items-center justify-center size-8 rounded-lg bg-[#ebf5f5] text-[#0d5c63] border border-[#b6d8da] shrink-0">
+              <span class="flex items-center justify-center size-8 rounded-lg bg-brand-tint text-brand-ink border border-brand-edge shrink-0">
                 <Icon name="users" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Prévia de Minha conta</h3>
+              <h3 class="text-sm font-semibold text-ink">Prévia de Minha conta</h3>
             </div>
             <Badge tone="neutral" label={`${accountFields.length} campo(s)`} />
           </header>
-          <p class="text-xs text-[#4a4f57] leading-relaxed">
+          <p class="text-xs text-ink-secondary leading-relaxed">
             Visualize o perfil exibido em <code class="code-pill">/account</code>, incluindo {accountEditableCount} campo(s) editável(is) pelo usuário.
           </p>
           <footer>
-            <span class="text-[11px] text-[#656b75]">Área autenticada</span>
+            <span class="text-[11px] text-ink-muted">Área autenticada</span>
             <button type="button" onclick={() => previewModal?.open('account')} class="btn btn-secondary btn-sm">
               <Icon name="users" size={14} />
               <span>Abrir simulação</span>
@@ -604,18 +653,18 @@
         <article class="schema-tool-card">
           <header>
             <div class="flex items-center gap-2 min-w-0">
-              <span class="flex items-center justify-center size-8 rounded-lg bg-[#f1f0eb] text-[#141619] border border-[#d6d4cb] shrink-0">
+              <span class="flex items-center justify-center size-8 rounded-lg bg-subtle text-ink border border-edge-strong shrink-0">
                 <Icon name="braces" size={16} />
               </span>
-              <h3 class="text-sm font-semibold text-[#141619]">Definição JSON</h3>
+              <h3 class="text-sm font-semibold text-ink">Definição JSON</h3>
             </div>
             <Badge tone={isDirty ? 'brand' : 'neutral'} label={isDirty ? 'Rascunho' : `v${published?.version_number ?? 1}`} />
           </header>
-          <p class="text-xs text-[#4a4f57] leading-relaxed">
+          <p class="text-xs text-ink-secondary leading-relaxed">
             Inspecione ou copie o contrato JSON completo que será validado e publicado no servidor.
           </p>
           <footer>
-            <span class="text-[11px] text-[#656b75] tabular-nums">{attrs.length} atributo(s)</span>
+            <span class="text-[11px] text-ink-muted tabular-nums">{attrs.length} atributo(s)</span>
             <button type="button" onclick={() => previewModal?.open('json')} class="btn btn-secondary btn-sm">
               <Icon name="braces" size={14} />
               <span>Inspecionar JSON</span>
@@ -668,7 +717,9 @@
   <Alert
     tone="warning"
     title="Atributo já publicado"
-    message="Ao publicar a próxima versão sem este campo, a validação falhará caso algum usuário existente ainda possua valor salvo para este atributo."
+    message={removingAttr?.def.type === 'avatar'
+      ? 'Ao publicar sem este campo, o upload e a exibição de foto de perfil serão desabilitados nas telas de cadastro e Minha Conta.'
+      : 'Ao publicar a próxima versão sem este campo, a validação falhará caso algum usuário existente ainda possua valor salvo para este atributo.'}
   />
 
   {#snippet footer()}

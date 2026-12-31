@@ -2,6 +2,7 @@
 title: Chamando sua API
 description: "Enviar o token de acesso com uma prova DPoP por requisição, tratar 401 e 403 e renovar."
 ---
+import { Aside } from '@astrojs/starlight/components';
 import Shot from '../../../../components/Shot.astro';
 import Snippet from '../../../../components/Snippet.astro';
 import Diagram from '../../../../components/Diagram.astro';
@@ -29,12 +30,46 @@ DPoP: eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Li4ufX0...
 
 | Status | Significado | O que fazer |
 |---|---|---|
-| `401` com `WWW-Authenticate: DPoP error="invalid_token"` | Token ausente, expirado, revogado ou de outra audiência | Renovar uma vez e repetir com token e prova novos; se falhar, novo login |
-| `401` com `error="invalid_dpop_proof"` | Prova ausente, reutilizada, de outra chave, com `htu`/`htm`/`ath` errados ou relógio fora | Corrigir a prova (é erro da aplicação, não do usuário) |
-| `403` com `error="insufficient_scope"` | Usuário autenticado sem permissão para esta operação | Não repetir; informar o usuário |
+| `401` com `WWW-Authenticate: DPoP error="invalid_token"` | Token ausente, expirado, revogado ou de outra audiência | Renovar uma vez (se houver `refresh_token`) e repetir com token e prova novos; se falhar, novo login |
+| `401` com `error="invalid_dpop_proof"` | Prova ausente, reutilizada, de outra chave, com `htu`/`htm`/`ath` errados ou relógio fora | **Não renovar token**; corrigir a prova (é defeito técnico da aplicação, não sessão expirada) |
+| `401` com `error="insufficient_user_authentication"` *(padrão RFC 9470 adotado por APIs com base em `auth_time`)* | Autenticação antiga demais para operação sensível | **Não tentar refresh** (mantém `auth_time`); redirecionar ao `/authorize` com `max_age` ou `prompt=login` |
+| `403` com `error="insufficient_scope"` | Token válido sem o escopo exigido | Não repetir; informar o usuário |
+| `403` por autorização local | Usuário bloqueado por role/policy local da API | Não renovar nem fazer logout; informar acesso negado |
+
+<Aside type="note" title="Tratamento diferenciado de erros e idempotência">
+O `apiFetch` acima já inspeciona `WWW-Authenticate` para renovar apenas em `401 invalid_token`
+(quando houver `refresh_token` e o corpo não for um `ReadableStream`), nunca entrando em loop em
+`invalid_dpop_proof` ou `insufficient_user_authentication`, e preservando `Retry-After` em `429`.
+Para `429`, `503` ou timeouts de rede, **nunca** repita automaticamente mutações não idempotentes
+(`POST`/`PATCH`/`DELETE`).
+</Aside>
 
 As mensagens acima são as da [API de exemplo](/docs/integracao/backend/servidor-de-recursos/);
 a sua API pode usar outras, desde que siga o formato do desafio DPoP (RFC 9449, seção 7.1).
+
+## Construção do `htu` atrás de proxy reverso e proxy de desenvolvimento
+
+Conforme a RFC 9449 (§4.2 e §4.3), o campo `htu` da prova DPoP deve conter `scheme://host[:port]/path`
+(esquema e host em minúsculas, sem porta padrão `:443`/`:80`, **sem query string nem fragmento**),
+e precisa coincidir exatamente com a URL pública validada pela API.
+
+Diferencie sempre quatro URLs distintas em ambientes com Caddy, Nginx, Docker, API Gateway ou proxy
+de desenvolvimento:
+
+1. **URL pública do navegador:** o endereço efetivamente chamado pelo browser (resolvendo URLs
+   relativas via `new URL(input, window.location.origin)`).
+2. **URL interna dos containers:** ex. `http://api:8080/orders` (nunca usada no `htu`).
+3. **URL encaminhada pelo proxy:** requisição interna acompanhada de `X-Forwarded-*`.
+4. **URL de validação da API (`expectedHTU`):** reconstruída a partir de `API_PUBLIC_ORIGIN`
+   (+ `API_PUBLIC_BASE_PATH`, quando há reescrita de caminho) + `escapedPath`, **sem** confiar
+   indiscriminadamente em `Host` ou `X-Forwarded-*`.
+
+| Cenário | Navegador chama | Backend recebe | `htu` do frontend | Configuração na API (`expectedHTU`) |
+|---|---|---|---|---|
+| **A — Direto** | `https://api.example.com/orders?page=2` | `https://api.example.com/orders?page=2` | `https://api.example.com/orders` | `API_PUBLIC_ORIGIN=https://api.example.com` |
+| **B — Proxy reverso (TLS)** | `https://api.example.com/orders` | `http://api:8080/orders` | `https://api.example.com/orders` | `API_PUBLIC_ORIGIN=https://api.example.com` |
+| **C — Proxy com reescrita de caminho** | `https://app.example.com/api/orders` | `http://api:8080/orders` (prefixo `/api` removido) | `https://app.example.com/api/orders` | `API_PUBLIC_ORIGIN=https://app.example.com` + `API_PUBLIC_BASE_PATH=/api` |
+| **D — Proxy de desenvolvimento** (Vite/Webpack em `https://localhost:5173` → `http://localhost:38081`) | `fetch('/api/orders?page=1')` | `http://localhost:38081/api/orders?page=1` | **Opção 1 (RFC 9449):** `https://localhost:5173/api/orders`<br />**Opção 2 (API compartilhada com Insomnia em `38081`):** `http://localhost:38081/api/orders` via `VITE_API_PUBLIC_ORIGIN` | **Opção 1:** `API_PUBLIC_ORIGIN=https://localhost:5173`<br />**Opção 2:** `API_PUBLIC_ORIGIN=http://localhost:38081` |
 
 ## CORS
 

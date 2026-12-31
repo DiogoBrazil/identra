@@ -27,7 +27,7 @@ Todos usam ES256 (ECDSA P-256 com SHA-256).
 |---|---|
 | Gerar o par de chaves | A aplicação (ou a equipe que a opera), no ambiente onde a chave privada vai ficar |
 | Guardar a chave privada | A aplicação: cofre de segredos, HSM/KMS, ou `CryptoKey` não exportável no navegador |
-| Registrar a chave pública | Administrador do domínio, em **Gerenciar credenciais** (`client_auth` e `http_signature`) |
+| Registrar a chave pública | Administrador global (ou administrador do domínio com delegação), em **Gerenciar credenciais** (`Autenticação da aplicação (client_auth · private_key_jwt)` e `Assinatura HTTP (http_signature · RFC 9421)`) |
 | Chave DPoP | A aplicação gera e guarda; não é registrada |
 | Chaves de assinatura dos tokens | O Identra; publicadas no JWKS do domínio e gerenciadas em **Chaves de assinatura** |
 

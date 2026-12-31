@@ -106,11 +106,12 @@ func (r *AuthRepository) GetSessionByTokenHash(ctx context.Context, realmID uuid
 	var u identityentity.User
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		var rawAttrs []byte
+		var avatarSHA, avatarPublicToken *string
 		err := tx.QueryRow(ctx, `
 			SELECT s.id, s.realm_id, s.user_id, s.session_token_hash, s.csrf_token_hash,
 			       s.auth_time, s.amr, s.acr, s.user_agent_hash, s.expires_at, s.idle_expires_at,
 			       s.revoked_at, s.created_at,
-			       u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at, u.email_verified_at
+			       u.id, u.realm_id, u.enabled, u.locked_until, u.attributes, u.schema_version, u.version, u.created_at, u.updated_at, u.email_verified_at, u.avatar_sha256, u.avatar_public_token
 			FROM user_sessions s
 			JOIN users u ON u.realm_id = s.realm_id AND u.id = s.user_id
 			WHERE s.realm_id = $1 AND s.session_token_hash = $2
@@ -118,7 +119,7 @@ func (r *AuthRepository) GetSessionByTokenHash(ctx context.Context, realmID uuid
 			&s.ID, &s.RealmID, &s.UserID, &s.SessionTokenHash, &s.CSRFTokenHash,
 			&s.AuthTime, &s.AMR, &s.ACR, &s.UserAgentHash, &s.ExpiresAt, &s.IdleExpiresAt,
 			&s.RevokedAt, &s.CreatedAt,
-			&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt,
+			&u.ID, &u.RealmID, &u.Enabled, &u.LockedUntil, &rawAttrs, &u.SchemaVersion, &u.Version, &u.CreatedAt, &u.UpdatedAt, &u.EmailVerifiedAt, &avatarSHA, &avatarPublicToken,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -126,6 +127,7 @@ func (r *AuthRepository) GetSessionByTokenHash(ctx context.Context, realmID uuid
 			}
 			return fmt.Errorf("get user session: %w", err)
 		}
+		u.Avatar = avatarRef(avatarSHA, avatarPublicToken)
 		return json.Unmarshal(rawAttrs, &u.Attributes)
 	})
 	return s, u, err
@@ -186,8 +188,25 @@ func (r *AuthRepository) RevokeSession(ctx context.Context, realmID, sessionID, 
 func (r *AuthRepository) ChangePassword(ctx context.Context, realmID, userID, keepSessionID uuid.UUID, verifiedHash, newHash string) ([]authentity.LogoutTarget, error) {
 	var targets []authentity.LogoutTarget
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if _, _, err := lockUserTx(ctx, tx, realmID, userID); err != nil {
+			if errors.Is(err, identityentity.ErrUserNotFound) {
+				return authentity.ErrInvalidCredentials
+			}
+			return err
+		}
 		if err := lockVerifiedPassword(ctx, tx, realmID, userID, verifiedHash, newHash); err != nil {
 			return err
+		}
+		// Whoever knew the old password may have requested it.
+		if _, err := cancelPendingEmailChangeTx(ctx, tx, realmID, userID, authentity.EmailChangeCancelledByPasswordChange); err != nil {
+			return err
+		}
+		// A reset link issued before the change would otherwise overwrite the new password.
+		if _, err := tx.Exec(ctx, `
+			UPDATE action_tokens SET consumed_at = clock_timestamp()
+			WHERE realm_id = $1 AND user_id = $2 AND purpose = $3 AND consumed_at IS NULL`,
+			realmID, userID, authentity.PurposePasswordReset); err != nil {
+			return fmt.Errorf("retire password reset tokens: %w", err)
 		}
 		var id uuid.UUID
 		if err := tx.QueryRow(ctx, `
@@ -203,13 +222,6 @@ func (r *AuthRepository) ChangePassword(ctx context.Context, realmID, userID, ke
 		if err != nil {
 			return err
 		}
-		// A reset link issued before the change would otherwise overwrite the new password.
-		if _, err := tx.Exec(ctx, `
-			UPDATE action_tokens SET consumed_at = clock_timestamp()
-			WHERE realm_id = $1 AND user_id = $2 AND purpose = $3 AND consumed_at IS NULL`,
-			realmID, userID, authentity.PurposePasswordReset); err != nil {
-			return fmt.Errorf("retire password reset tokens: %w", err)
-		}
 		targets = t
 		return nil
 	})
@@ -219,6 +231,15 @@ func (r *AuthRepository) ChangePassword(ctx context.Context, realmID, userID, ke
 func (r *AuthRepository) RevokeAllUserSessions(ctx context.Context, realmID, userID uuid.UUID) ([]authentity.LogoutTarget, error) {
 	var targets []authentity.LogoutTarget
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if _, _, err := lockUserTx(ctx, tx, realmID, userID); err != nil {
+			if errors.Is(err, identityentity.ErrUserNotFound) {
+				return nil
+			}
+			return err
+		}
+		if _, err := cancelPendingEmailChangeTx(ctx, tx, realmID, userID, authentity.EmailChangeCancelledBySessionsRevoked); err != nil {
+			return err
+		}
 		_, t, err := revokeSessionsTx(ctx, tx, realmID, authentity.SessionScope{UserID: userID})
 		if err != nil {
 			return err
@@ -232,6 +253,12 @@ func (r *AuthRepository) RevokeAllUserSessions(ctx context.Context, realmID, use
 func (r *AuthRepository) DeleteUserAccount(ctx context.Context, realmID, userID, sessionID uuid.UUID, verifiedHash string) ([]authentity.LogoutTarget, error) {
 	var targets []authentity.LogoutTarget
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		if _, _, err := lockUserTx(ctx, tx, realmID, userID); err != nil {
+			if errors.Is(err, identityentity.ErrUserNotFound) {
+				return authentity.ErrInvalidCredentials
+			}
+			return err
+		}
 		if err := lockVerifiedPassword(ctx, tx, realmID, userID, verifiedHash, ""); err != nil {
 			return err
 		}

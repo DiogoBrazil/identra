@@ -11,6 +11,18 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
+  import Spinner from './ui/Spinner.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
+
+  const auditSkeletonCols: SkeletonColumn[] = [
+    { label: 'Evento', kind: 'code', align: 'start' },
+    { label: 'Resultado', kind: 'badge' },
+    { label: 'Autor', kind: 'text', align: 'start' },
+    { label: 'Recurso', kind: 'text', align: 'start' },
+    { label: 'Metadados', kind: 'actions', align: 'center' },
+    { label: 'Data e hora', kind: 'text' }
+  ];
 
   interface Props {
     actor: SessionActor;
@@ -20,7 +32,7 @@
 
   let { actor, realmID, realmName = '' }: Props = $props();
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let scope = $state<'realm' | 'global'>('realm');
   let eventType = $state('');
@@ -32,6 +44,8 @@
   let lastRealmID = '';
   let events: AuditEvent[] = $state([]);
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh' | 'filter'>('auto');
+  let pendingLoadSource: 'auto' | 'filter' = 'auto';
   let errorMsg = $state('');
   let detailModal: Modal | undefined = $state();
   let selectedEvent: AuditEvent | null = $state(null);
@@ -40,15 +54,17 @@
     appliedFilters.eventType !== '' || appliedFilters.outcome !== ''
   );
 
-  async function refresh() {
+  async function refresh(source: 'auto' | 'refresh' | 'filter' = 'auto') {
     const version = ++requestVersion;
     events = [];
     errorMsg = '';
     if (scope === 'realm' && !realmID) {
       loading = false;
+      loadingSource = 'auto';
       return;
     }
     loading = true;
+    loadingSource = source;
     try {
       const result = await listAuditEvents({
         realmID: scope === 'realm' ? realmID : undefined,
@@ -66,12 +82,16 @@
         errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar os registros de auditoria.';
       }
     } finally {
-      if (version === requestVersion) loading = false;
+      if (version === requestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
   function applyFilters(e: SubmitEvent) {
     e.preventDefault();
+    pendingLoadSource = 'filter';
     offset = 0;
     appliedFilters = { eventType: eventType.trim(), outcome };
   }
@@ -97,7 +117,9 @@
     void scope;
     void appliedFilters;
     void offset;
-    refresh();
+    const source = pendingLoadSource;
+    pendingLoadSource = 'auto';
+    refresh(source);
   });
 
   function hasMetadata(meta?: Record<string, unknown>): boolean {
@@ -120,10 +142,11 @@
       <Badge tone="neutral" icon="lock" label="Somente leitura" />
     {/snippet}
     {#snippet actions()}
-      <button type="button" onclick={refresh} disabled={loading} class="btn btn-secondary">
-        <Icon name="refresh" size={15} />
-        <span>Atualizar</span>
-      </button>
+      <RefreshButton
+        onclick={() => void refresh('refresh')}
+        disabled={loading}
+        refreshing={loading && loadingSource === 'refresh'}
+      />
     {/snippet}
   </PageHeader>
 
@@ -162,22 +185,32 @@
       </div>
 
       <div class="flex items-center gap-2">
-        <button type="submit" class="btn btn-primary flex-1 sm:flex-none">
-          <Icon name="filter" size={14} />
-          <span>Filtrar</span>
+        <button
+          type="submit"
+          disabled={loading}
+          aria-busy={loading && loadingSource === 'filter' ? 'true' : undefined}
+          class="btn btn-primary flex-1 sm:flex-none"
+        >
+          {#if loading && loadingSource === 'filter'}
+            <Spinner size="xs" tone="light" decorative />
+            <span>Filtrando…</span>
+          {:else}
+            <Icon name="filter" size={14} />
+            <span>Filtrar</span>
+          {/if}
         </button>
         {#if hasActiveFilters || eventType || outcome}
-          <button type="button" onclick={clearFilters} class="btn btn-secondary">
+          <button type="button" disabled={loading} onclick={clearFilters} class="btn btn-secondary">
             Limpar
           </button>
         {/if}
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#ecebe5] text-xs text-[#656b75]">
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-edge text-xs text-ink-muted">
       <span>
         Contexto:
-        <strong class="text-[#141619]">
+        <strong class="text-ink">
           {#if scope === 'global'}
             Plano de controle global
           {:else if realmID}
@@ -198,9 +231,12 @@
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando registros de auditoria…
-    </div>
+    <TableSkeleton
+      columns={auditSkeletonCols}
+      rows={5}
+      labelledBy="audit-heading"
+      statusText="Carregando registros de auditoria…"
+    />
   {:else if events.length === 0}
     <div class="surface-card">
       <EmptyState
@@ -240,10 +276,10 @@
         <caption class="visually-hidden">Registros de auditoria de segurança e administração</caption>
         <thead>
           <tr>
-            <th scope="col">Evento</th>
+            <th scope="col" class="col-start">Evento</th>
             <th scope="col">Resultado</th>
-            <th scope="col">Autor</th>
-            <th scope="col">Recurso</th>
+            <th scope="col" class="col-start">Autor</th>
+            <th scope="col" class="col-start">Recurso</th>
             <th scope="col">Metadados</th>
             <th scope="col">Data e hora</th>
           </tr>
@@ -251,8 +287,8 @@
         <tbody>
           {#each events as ev (ev.id)}
             <tr>
-              <th scope="row">
-                <div class="flex justify-center">
+              <th scope="row" class="col-start">
+                <div class="flex justify-start table-primary-row">
                   <span class="code-pill">{ev.event_type}</span>
                 </div>
               </th>
@@ -265,11 +301,11 @@
                   />
                 </div>
               </td>
-              <td data-label="Autor" class="font-mono text-xs text-[#141619]">
-                <span>{ev.actor_type}</span>{#if ev.actor_id}<span class="text-[#656b75]">:{ev.actor_id.slice(0, 8)}</span>{/if}
+              <td data-label="Autor" class="col-start font-mono text-xs text-ink">
+                <span>{ev.actor_type}</span>{#if ev.actor_id}<span class="text-ink-muted">:{ev.actor_id.slice(0, 8)}</span>{/if}
               </td>
-              <td data-label="Recurso" class="font-mono text-xs text-[#141619]">
-                <span>{ev.resource_type}</span>{#if ev.resource_id}<span class="text-[#656b75]">:{ev.resource_id.length > 14 ? `${ev.resource_id.slice(0, 12)}…` : ev.resource_id}</span>{/if}
+              <td data-label="Recurso" class="col-start font-mono text-xs text-ink">
+                <span>{ev.resource_type}</span>{#if ev.resource_id}<span class="text-ink-muted">:{ev.resource_id.length > 14 ? `${ev.resource_id.slice(0, 12)}…` : ev.resource_id}</span>{/if}
               </td>
               <td data-label="Metadados">
                 {#if hasMetadata(ev.metadata)}
@@ -282,10 +318,10 @@
                     />
                   </div>
                 {:else}
-                  <span class="text-xs text-[#8f96a3]">—</span>
+                  <span class="text-xs text-ink-muted">—</span>
                 {/if}
               </td>
-              <td data-label="Data e hora" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={ev.occurred_at}>
+              <td data-label="Data e hora" class="text-xs text-ink-muted tabular-nums whitespace-nowrap" title={ev.occurred_at}>
                 {formatDateTime(ev.occurred_at, true)}
               </td>
             </tr>
@@ -318,21 +354,21 @@
   {#if selectedEvent}
     {@const metaEntries = Object.entries(selectedEvent.metadata ?? {})}
     <div class="space-y-4">
-      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-4 text-xs">
+      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-edge bg-canvas p-4 text-xs">
         <div>
-          <dt class="font-medium text-[#656b75]">Autor</dt>
-          <dd class="mt-1 font-mono text-[#141619] break-all">
+          <dt class="font-medium text-ink-muted">Autor</dt>
+          <dd class="mt-1 font-mono text-ink break-all">
             {selectedEvent.actor_type}{selectedEvent.actor_id ? `:${selectedEvent.actor_id}` : ''}
           </dd>
         </div>
         <div>
-          <dt class="font-medium text-[#656b75]">Recurso</dt>
-          <dd class="mt-1 font-mono text-[#141619] break-all">
+          <dt class="font-medium text-ink-muted">Recurso</dt>
+          <dd class="mt-1 font-mono text-ink break-all">
             {selectedEvent.resource_type}{selectedEvent.resource_id ? `:${selectedEvent.resource_id}` : ''}
           </dd>
         </div>
         <div>
-          <dt class="font-medium text-[#656b75]">Resultado</dt>
+          <dt class="font-medium text-ink-muted">Resultado</dt>
           <dd class="mt-1">
             <Badge
               tone={selectedEvent.outcome === 'success' ? 'success' : selectedEvent.outcome === 'denied' ? 'warning' : 'danger'}
@@ -343,8 +379,8 @@
         </div>
         {#if selectedEvent.correlation_id}
           <div>
-            <dt class="font-medium text-[#656b75]">ID de correlação</dt>
-            <dd class="mt-1 flex items-center gap-1.5 font-mono text-[#141619] break-all">
+            <dt class="font-medium text-ink-muted">ID de correlação</dt>
+            <dd class="mt-1 flex items-center gap-1.5 font-mono text-ink break-all">
               <span>{selectedEvent.correlation_id}</span>
               <CopyButton value={selectedEvent.correlation_id} label="Copiar ID de correlação" />
             </dd>
@@ -353,18 +389,18 @@
       </dl>
 
       <section aria-labelledby="audit-meta-heading" class="space-y-2">
-        <h2 id="audit-meta-heading" class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 id="audit-meta-heading" class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           Metadados ({metaEntries.length})
         </h2>
         {#if metaEntries.length === 0}
-          <p class="text-xs text-[#656b75]">Nenhum metadado adicional registrado.</p>
+          <p class="text-xs text-ink-muted">Nenhum metadado adicional registrado.</p>
         {:else}
-          <dl class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <dl class="divide-y divide-edge rounded-lg border border-edge">
             {#each metaEntries as [mk, mv] (mk)}
               {@const valStr = typeof mv === 'object' ? JSON.stringify(mv) : String(mv)}
               <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
-                <dt class="font-mono font-semibold text-[#4a4f57]">{mk}</dt>
-                <dd class="flex items-center gap-1.5 font-mono text-[#141619] break-all">
+                <dt class="font-mono font-semibold text-ink-secondary">{mk}</dt>
+                <dd class="flex items-center gap-1.5 font-mono text-ink break-all">
                   <span>{valStr}</span>
                   <CopyButton value={valStr} label={`Copiar ${mk}`} />
                 </dd>

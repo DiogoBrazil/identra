@@ -22,7 +22,10 @@ import (
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
 
-const maxRequestBodyBytes int64 = 1 << 20 // 1 MiB
+const (
+	maxRequestBodyBytes       int64 = 1 << 20             // 1 MiB
+	maxAvatarRequestBodyBytes int64 = 2<<20 + (512 << 10) // 2.5 MiB (2 MiB image + multipart overhead)
+)
 
 // RequestDeadline bounds every request context below the server WriteTimeout (30s). Database
 // operations, pool acquisition, and outbound calls honor it, so no request waits indefinitely.
@@ -249,10 +252,31 @@ func deadlineMiddleware(d time.Duration, next http.Handler) http.Handler {
 func maxBodyMiddleware(limit int64, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			reqLimit := limit
+			if isAvatarUploadRoute(r.Method, r.URL.Path) && maxAvatarRequestBodyBytes > reqLimit {
+				reqLimit = maxAvatarRequestBodyBytes
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, reqLimit)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isAvatarUploadRoute(method, p string) bool {
+	if method == http.MethodPost && strings.HasPrefix(p, "/realms/") {
+		rest := strings.TrimPrefix(p, "/realms/")
+		idx := strings.IndexByte(rest, '/')
+		if idx > 0 {
+			sub := rest[idx:]
+			return sub == "/register" || sub == "/account/avatar"
+		}
+		return false
+	}
+	if method == http.MethodPut && strings.HasPrefix(p, "/api/v1/admin/realms/") && strings.HasSuffix(p, "/avatar") {
+		parts := strings.Split(strings.TrimPrefix(p, "/api/v1/admin/realms/"), "/")
+		return len(parts) == 4 && parts[0] != "" && parts[1] == "users" && parts[2] != "" && parts[3] == "avatar"
+	}
+	return false
 }
 
 type statusResponseWriter struct {

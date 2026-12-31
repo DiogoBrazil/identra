@@ -5,6 +5,7 @@
   import ClientEditor from './ClientEditor.svelte';
   import ClientKeysModal from './ClientKeysModal.svelte';
   import { MANAGEMENT_PERMISSIONS } from '../serviceAccount';
+  import { notifySuccess } from '../toast.svelte';
   import type { ManagementPermission } from '../types';
   import ClientIntegration from './ClientIntegration.svelte';
   import Alert from './ui/Alert.svelte';
@@ -16,19 +17,31 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
+  import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
   interface Props {
     globalAdmin: boolean;
     realmID: string;
     realmSlug?: string;
+    realmLogoSHA?: string;
   }
 
-  let { globalAdmin, realmID, realmSlug = '' }: Props = $props();
+  let { globalAdmin, realmID, realmSlug = '', realmLogoSHA = '' }: Props = $props();
+
+  const clientSkeletonCols: SkeletonColumn[] = [
+    { label: 'Nome', kind: 'primary' },
+    { label: 'Tipo', kind: 'badge' },
+    { label: 'Status', kind: 'badge' },
+    { label: 'Ações', kind: 'actions' }
+  ];
 
   let mayManageKeys = $state(false);
   let delegates: CredentialDelegate[] = $state([]);
   let changingDelegation = $state(false);
+  let delegatingAdminID = $state<string | null>(null);
 
   $effect(() => {
     const realm = realmID;
@@ -45,22 +58,28 @@
   async function changeDelegation(member: CredentialDelegate) {
     const realm = realmID;
     changingDelegation = true;
+    delegatingAdminID = member.administrator_id;
     try {
       await setCredentialDelegation(realm, member.administrator_id, !member.granted);
       const result = await credentialDelegates(realm);
       if (realm === realmID) delegates = result.items ?? [];
     } catch (err) { errorMsg = err instanceof Error ? err.message : 'Falha ao alterar a delegação.'; }
-    finally { changingDelegation = false; }
+    finally {
+      delegatingAdminID = null;
+      changingDelegation = false;
+    }
   }
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let items: Client[] = $state([]);
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh'>('auto');
+  let clientsRequestVersion = 0;
   let busy = $state(false);
+  let enablingClientID = $state<string | null>(null);
   let errorMsg = $state('');
   let modalError = $state('');
-  let feedback = $state('');
   let searchQuery = $state('');
   let typeFilter = $state<'all' | 'public' | 'confidential'>('all');
   let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
@@ -129,23 +148,35 @@
     }
   ]);
 
-  async function refresh() {
+  async function refresh(source: 'auto' | 'refresh' = 'auto') {
     if (!realmID) return;
+    const realm = realmID;
+    const version = ++clientsRequestVersion;
     loading = true;
+    loadingSource = source;
     errorMsg = '';
     try {
-      const [clients, schema, info] = await Promise.all([
-        listAllClients(realmID),
-        getPublishedSchema(realmID).catch(() => null),
-        getServerInfo().catch(() => null)
+      const [clients, schema, info, authority, members] = await Promise.all([
+        listAllClients(realm),
+        getPublishedSchema(realm).catch(() => null),
+        getServerInfo().catch(() => null),
+        source === 'refresh' ? credentialAuthority(realm).catch(() => null) : Promise.resolve(null),
+        source === 'refresh' && globalAdmin ? credentialDelegates(realm).catch(() => null) : Promise.resolve(null)
       ]);
+      if (version !== clientsRequestVersion || realm !== realmID) return;
       items = clients;
       schemaAttributes = schema?.definition.attributes ?? [];
       if (info?.public_base_url) publicBaseURL = info.public_base_url;
+      if (authority) mayManageKeys = authority.allowed;
+      if (members) delegates = members.items ?? [];
     } catch (err) {
+      if (version !== clientsRequestVersion || realm !== realmID) return;
       errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar as aplicações.';
     } finally {
-      loading = false;
+      if (version === clientsRequestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
@@ -210,7 +241,7 @@
         }
       });
       createModal?.close();
-      feedback = `Aplicação "${res.client.client_id}" cadastrada com sucesso.`;
+      notifySuccess(`Aplicação "${res.client.client_id}" cadastrada com sucesso.`);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível criar a aplicação.';
@@ -226,7 +257,7 @@
     try {
       await disableClient(realmID, disabling.id, disabling.version);
       disableModal?.close();
-      feedback = `Aplicação "${disabling.client_id}" desativada.`;
+      notifySuccess(`Aplicação "${disabling.client_id}" desativada.`);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível desativar a aplicação.';
@@ -237,14 +268,16 @@
 
   async function handleEnable(c: Client) {
     busy = true;
+    enablingClientID = c.id;
     errorMsg = '';
     try {
       await enableClient(realmID, c.id, c.version);
-      feedback = `Aplicação "${c.client_id}" reativada.`;
+      notifySuccess(`Aplicação "${c.client_id}" reativada.`);
       await refresh();
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar a aplicação.';
     } finally {
+      enablingClientID = null;
       busy = false;
     }
   }
@@ -257,7 +290,7 @@
       await deleteClient(realmID, deleting.id, deleting.version);
       const removedID = deleting.client_id;
       deleteModal?.close();
-      feedback = `Aplicação "${removedID}" excluída permanentemente.`;
+      notifySuccess(`Aplicação "${removedID}" excluída permanentemente.`);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível excluir a aplicação.';
@@ -279,6 +312,11 @@
       {/if}
     {/snippet}
     {#snippet actions()}
+      <RefreshButton
+        onclick={() => void refresh('refresh')}
+        disabled={loading || busy}
+        refreshing={loading && loadingSource === 'refresh'}
+      />
       <button type="button" onclick={openCreate} class="btn btn-primary">
         <Icon name="plus" size={16} />
         <span>Nova aplicação</span>
@@ -287,20 +325,31 @@
   </PageHeader>
   {#if globalAdmin && delegates.length}
     <section aria-label="Delegação de credenciais" class="surface-card p-4 space-y-3">
-      <h2 class="text-sm font-semibold text-[#141619]">Delegação de credenciais de aplicações</h2>
-      <div class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+      <h2 class="text-sm font-semibold text-ink">Delegação de credenciais de aplicações</h2>
+      <div class="divide-y divide-edge rounded-lg border border-edge">
         {#each delegates as member (member.administrator_id)}
           <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span class="font-medium text-[#141619] truncate">{member.email}</span>
+              <span class="font-medium text-ink truncate">{member.email}</span>
               <Badge
                 tone={member.granted ? 'success' : 'neutral'}
                 dot
                 label={member.granted ? 'Autorizado' : 'Sem delegação'}
               />
             </div>
-            <button type="button" class="btn btn-secondary btn-sm" disabled={changingDelegation} onclick={() => changeDelegation(member)}>
-              {member.granted ? 'Revogar autorização' : 'Conceder autorização'}
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              disabled={changingDelegation}
+              aria-busy={delegatingAdminID === member.administrator_id ? 'true' : undefined}
+              onclick={() => changeDelegation(member)}
+            >
+              {#if delegatingAdminID === member.administrator_id}
+                <Spinner size="xs" tone="current" decorative />
+                <span>Atualizando…</span>
+              {:else}
+                <span>{member.granted ? 'Revogar autorização' : 'Conceder autorização'}</span>
+              {/if}
             </button>
           </div>
         {/each}
@@ -308,11 +357,8 @@
     </section>
   {/if}
 
-  <StatStrip items={stats} />
+  <StatStrip items={stats} loading={loading && items.length === 0} />
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
@@ -321,7 +367,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
         <div class="relative w-full sm:max-w-xs">
-          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-[#656b75]">
+          <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-ink-muted">
             <Icon name="search" size={15} />
           </span>
           <input
@@ -354,16 +400,19 @@
           <option value="disabled">Desativadas</option>
         </select>
       </div>
-      <p class="text-xs text-[#656b75] tabular-nums">
-        Exibindo <strong class="text-[#141619]">{filteredItems.length}</strong> de {items.length}
+      <p class="text-xs text-ink-muted tabular-nums">
+        Exibindo <strong class="text-ink">{filteredItems.length}</strong> de {items.length}
       </p>
     </div>
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando aplicações…
-    </div>
+    <TableSkeleton
+      columns={clientSkeletonCols}
+      rows={5}
+      labelledBy="clients-heading"
+      statusText="Carregando aplicações do domínio de identidade…"
+    />
   {:else if items.length === 0}
     <div class="surface-card">
       <EmptyState
@@ -400,19 +449,19 @@
         <caption class="visually-hidden">Aplicações cadastradas no domínio de identidade</caption>
         <thead>
           <tr>
-            <th scope="col">Nome</th>
+            <th scope="col" class="col-start">Nome</th>
             <th scope="col">Tipo</th>
             <th scope="col">Status</th>
-            <th scope="col">Ações</th>
+            <th scope="col" class="col-end">Ações</th>
           </tr>
         </thead>
         <tbody>
           {#each pagedItems as c (c.id)}
             <tr>
-              <th scope="row">
-                <div class="flex flex-col items-center gap-1">
-                  <span class="font-semibold text-[#141619]">{c.name}</span>
-                  <div class="flex items-center justify-center gap-1">
+              <th scope="row" class="col-start">
+                <div class="flex flex-col items-start gap-1 table-primary-stack">
+                  <span class="font-semibold text-ink">{c.name}</span>
+                  <div class="flex items-center justify-start gap-1 table-primary-row">
                     <span class="code-pill">{c.client_id}</span>
                     <CopyButton value={c.client_id} label="Copiar client_id" />
                   </div>
@@ -439,8 +488,8 @@
                   />
                 </div>
               </td>
-              <td data-label="Ações" class="whitespace-nowrap">
-                <div class="flex flex-wrap items-center justify-center gap-1.5">
+              <td data-label="Ações" class="col-end whitespace-nowrap">
+                <div class="flex flex-wrap items-center justify-end gap-1.5 table-actions-row">
                   <IconAction
                     icon="link"
                     variant="brand"
@@ -480,7 +529,8 @@
                       icon="power"
                       variant="success"
                       disabled={busy}
-                      label="Reativar aplicação"
+                      loading={enablingClientID === c.id}
+                      label={enablingClientID === c.id ? 'Reativando aplicação…' : 'Reativar aplicação'}
                       onclick={() => handleEnable(c)}
                     />
                   {/if}
@@ -514,18 +564,19 @@
   {realmID}
   attributes={schemaAttributes}
   onSaved={(c) => {
-    feedback = `Aplicação "${c.client_id}" atualizada.`;
+    notifySuccess(`Aplicação "${c.client_id}" atualizada.`);
     void refresh();
   }}
 />
 
-<ClientIntegration bind:this={integration} {realmSlug} {publicBaseURL} />
+<ClientIntegration bind:this={integration} {realmSlug} {publicBaseURL} {realmLogoSHA} attributes={schemaAttributes} />
 
 <ClientKeysModal bind:this={keysModal} {realmID} mayManage={mayManageKeys} />
 
 <!-- Create Client Modal -->
 <Modal
   bind:this={createModal}
+  busy={busy}
   title="Cadastrar aplicação"
   subtitle="Configure o identificador, tipo de autenticação e URIs exatas de retorno."
   titleId="create-client-title"
@@ -533,7 +584,8 @@
   {#if modalError}
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
-  <form id="create-client-form" onsubmit={submitCreate} class="space-y-4">
+  <form id="create-client-form" onsubmit={submitCreate}>
+    <fieldset disabled={busy} class="space-y-4">
     <div>
       <label for="client-id" class="field-label">Identificador da aplicação (client_id)</label>
       <span class="field-hint">De 3 a 128 caracteres: letras, números, ponto, sublinhado e hífen.</span>
@@ -623,14 +675,20 @@
         {/if}
       </div>
     {/if}
+    </fieldset>
   </form>
 
   {#snippet footer()}
-    <button type="button" onclick={() => createModal?.close()} class="btn btn-secondary">
+    <button type="button" disabled={busy} onclick={() => createModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="submit" form="create-client-form" disabled={busy} class="btn btn-primary">
-      {busy ? 'Cadastrando…' : 'Cadastrar aplicação'}
+    <button type="submit" form="create-client-form" disabled={busy} aria-busy={busy ? 'true' : undefined} class="btn btn-primary">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+        <span>Cadastrando aplicação…</span>
+      {:else}
+        <span>Cadastrar aplicação</span>
+      {/if}
     </button>
   {/snippet}
 </Modal>
@@ -638,6 +696,7 @@
 <!-- Disable Client Confirmation Modal -->
 <Modal
   bind:this={disableModal}
+  busy={busy}
   title={`Desativar aplicação "${disabling?.client_id ?? ''}"?`}
   titleId="disable-client-title"
 >
@@ -652,12 +711,16 @@
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => disableModal?.close()} class="btn btn-secondary">
+    <button type="button" autofocus disabled={busy} onclick={() => disableModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="button" disabled={busy} onclick={confirmDisable} class="btn btn-danger">
-      <Icon name="ban" size={15} />
-      <span>{busy ? 'Desativando…' : 'Desativar aplicação'}</span>
+    <button type="button" disabled={busy} aria-busy={busy ? 'true' : undefined} onclick={confirmDisable} class="btn btn-danger">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name="ban" size={15} />
+      {/if}
+      <span>{busy ? 'Desativando aplicação…' : 'Desativar aplicação'}</span>
     </button>
   {/snippet}
 </Modal>
@@ -673,16 +736,16 @@
   {#if viewingURIs}
     <div class="space-y-4">
       <section class="space-y-2">
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           URIs de redirecionamento ({viewingURIs.redirect_uris.length})
         </h2>
         {#if viewingURIs.redirect_uris.length === 0}
-          <p class="text-xs text-[#656b75]">Nenhuma URI de redirecionamento configurada.</p>
+          <p class="text-xs text-ink-muted">Nenhuma URI de redirecionamento configurada.</p>
         {:else}
-          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <ul class="divide-y divide-edge rounded-lg border border-edge">
             {#each viewingURIs.redirect_uris as uri (uri)}
               <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                <span class="font-mono text-[#141619] break-all">{uri}</span>
+                <span class="font-mono text-ink break-all">{uri}</span>
                 <CopyButton value={uri} label="Copiar URI de redirecionamento" />
               </li>
             {/each}
@@ -691,16 +754,16 @@
       </section>
 
       <section class="space-y-2">
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           URIs após encerramento de sessão ({viewingURIs.post_logout_redirect_uris.length})
         </h2>
         {#if viewingURIs.post_logout_redirect_uris.length === 0}
-          <p class="text-xs text-[#656b75]">Nenhuma URI pós-encerramento configurada.</p>
+          <p class="text-xs text-ink-muted">Nenhuma URI pós-encerramento configurada.</p>
         {:else}
-          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <ul class="divide-y divide-edge rounded-lg border border-edge">
             {#each viewingURIs.post_logout_redirect_uris as uri (uri)}
               <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                <span class="font-mono text-[#141619] break-all">{uri}</span>
+                <span class="font-mono text-ink break-all">{uri}</span>
                 <CopyButton value={uri} label="Copiar URI pós-encerramento" />
               </li>
             {/each}
@@ -710,13 +773,13 @@
 
       {#if viewingURIs.allowed_origins.length > 0}
         <section class="space-y-2">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Origens CORS permitidas ({viewingURIs.allowed_origins.length})
           </h2>
-          <ul class="divide-y divide-[#e3e2db] rounded-lg border border-[#e3e2db]">
+          <ul class="divide-y divide-edge rounded-lg border border-edge">
             {#each viewingURIs.allowed_origins as origin (origin)}
               <li class="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                <span class="font-mono text-[#141619] break-all">{origin}</span>
+                <span class="font-mono text-ink break-all">{origin}</span>
                 <CopyButton value={origin} label="Copiar origem permitida" />
               </li>
             {/each}
@@ -726,11 +789,11 @@
 
       {#if viewingURIs.backchannel_logout_uri}
         <section class="space-y-2">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             URI de encerramento de sessão em segundo plano (back-channel logout)
           </h2>
-          <div class="flex items-center justify-between gap-2 rounded-lg border border-[#e3e2db] px-3 py-2 text-xs">
-            <span class="font-mono text-[#141619] break-all">{viewingURIs.backchannel_logout_uri}</span>
+          <div class="flex items-center justify-between gap-2 rounded-lg border border-edge px-3 py-2 text-xs">
+            <span class="font-mono text-ink break-all">{viewingURIs.backchannel_logout_uri}</span>
             <CopyButton value={viewingURIs.backchannel_logout_uri} label="Copiar URI de back-channel logout" />
           </div>
         </section>
@@ -746,6 +809,7 @@
 <!-- Delete Client Confirmation Modal -->
 <Modal
   bind:this={deleteModal}
+  busy={busy}
   title={`Excluir aplicação "${deleting?.client_id ?? ''}" permanentemente?`}
   titleId="delete-client-title"
 >
@@ -760,12 +824,16 @@
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => deleteModal?.close()} class="btn btn-secondary">
+    <button type="button" autofocus disabled={busy} onclick={() => deleteModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
-    <button type="button" disabled={busy} onclick={confirmDelete} class="btn btn-danger">
-      <Icon name="trash" size={15} />
-      <span>{busy ? 'Excluindo…' : 'Excluir aplicação'}</span>
+    <button type="button" disabled={busy} aria-busy={busy ? 'true' : undefined} onclick={confirmDelete} class="btn btn-danger">
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name="trash" size={15} />
+      {/if}
+      <span>{busy ? 'Excluindo aplicação…' : 'Excluir aplicação'}</span>
     </button>
   {/snippet}
 </Modal>

@@ -4,6 +4,12 @@ export interface ProblemDetail {
   status: number;
   detail?: string;
   instance?: string;
+  blocking_attributes?: string[];
+  attribute?: string;
+  attribute_label?: string;
+  validation_code?: string;
+  limit?: string;
+  min_length?: number;
   users_count?: number;
   clients_count?: number;
 }
@@ -33,6 +39,7 @@ export interface RealmSettings {
   standard_claims: Record<string, string> | null;
   password_reset_enabled: boolean;
   recovery_email_attribute?: string;
+  email_change_current_confirmation?: 'without_mfa' | 'never';
 }
 
 export interface StandardClaimInfo {
@@ -65,6 +72,7 @@ export interface RealmTheme {
 /** Identifies the realm's custom logo; the bytes are served by the logo endpoints. */
 export interface RealmLogo {
   sha256: string;
+  url?: string;
 }
 
 export interface Realm {
@@ -78,6 +86,8 @@ export interface Realm {
   theme: RealmTheme;
   /** null = default Identra mark. */
   logo: RealmLogo | null;
+  /** Derived from the published schema: an unverified e-mail does not block sign-in. */
+  login_without_email: boolean;
   version: number;
   created_at: string;
   updated_at: string;
@@ -100,7 +110,7 @@ export interface AttributeDefinition {
   name: string;
   label: string;
   description?: string;
-  type: 'string' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime' | 'email' | 'phone' | 'cpf' | 'enum' | 'array';
+  type: 'string' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime' | 'email' | 'phone' | 'cpf' | 'cnpj' | 'enum' | 'array' | 'avatar';
   required: boolean;
   unique: boolean;
   searchable: boolean;
@@ -109,6 +119,8 @@ export interface AttributeDefinition {
   visible_to_user: boolean;
   /** Absent means shown; required attributes are always shown on the registration page. */
   show_on_registration?: boolean;
+  /** Avatar attributes only: opt-in opaque revocable URL for applications and OIDC picture claim. */
+  public_url?: boolean;
   sensitive: boolean;
   verification_required: boolean;
   validation?: AttributeValidation;
@@ -140,6 +152,12 @@ export interface SchemaImpactReport {
   affected_users_count: number;
 }
 
+/** Identifies a user's stored profile photo; the bytes are served by the avatar endpoint. */
+export interface UserAvatar {
+  sha256: string;
+  url?: string;
+}
+
 export interface User {
   id: string;
   realm_id: string;
@@ -152,6 +170,8 @@ export interface User {
   updated_at: string;
   /** Set once the user confirmed the realm e-mail attribute; null while unverified. */
   email_verified_at?: string | null;
+  /** null = no profile photo (initials fallback). */
+  avatar?: UserAvatar | null;
 }
 
 export interface CreatedUser extends User {

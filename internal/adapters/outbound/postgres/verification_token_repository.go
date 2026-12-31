@@ -68,12 +68,17 @@ func (r *VerificationTokenRepository) PeekVerificationToken(ctx context.Context,
 func (r *VerificationTokenRepository) CompleteVerification(ctx context.Context, realmID uuid.UUID, tokenHash []byte, emailAttr, newHash string) (uuid.UUID, error) {
 	var userID uuid.UUID
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var err error
+		userID, _, _, err = lockActionTokenUserTx(ctx, tx, realmID, authentity.PurposeIdentifierVerification, tokenHash)
+		if err != nil {
+			return err
+		}
 		var target string
-		err := tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			UPDATE action_tokens SET consumed_at = clock_timestamp()
 			WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3
 			  AND consumed_at IS NULL AND expires_at > clock_timestamp()
-			RETURNING user_id, target_value`, realmID, authentity.PurposeIdentifierVerification, tokenHash).Scan(&userID, &target)
+			RETURNING target_value`, realmID, authentity.PurposeIdentifierVerification, tokenHash).Scan(&target)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return authentity.ErrActionTokenInvalid
 		}
@@ -84,7 +89,7 @@ func (r *VerificationTokenRepository) CompleteVerification(ctx context.Context, 
 		var current string
 		err = tx.QueryRow(ctx, `
 			SELECT COALESCE(attributes ->> $3, '') FROM users
-			WHERE realm_id = $1 AND id = $2 FOR UPDATE`, realmID, userID, emailAttr).Scan(&current)
+			WHERE realm_id = $1 AND id = $2`, realmID, userID, emailAttr).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return authentity.ErrActionTokenInvalid
 		}

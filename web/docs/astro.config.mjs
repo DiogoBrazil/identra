@@ -56,6 +56,7 @@ export default defineConfig({
 						{ label: 'Chaves e responsabilidades', slug: 'integracao/backend/credenciais' },
 					],
 				},
+				{ label: 'Migração de aplicações', slug: 'integracao/migracao' },
 				{ label: 'Configuração e variáveis', slug: 'configuracao' },
 				{ label: 'Segurança e protocolos', slug: 'seguranca' },
 				{

@@ -45,9 +45,10 @@ chave DPoP. As privadas nunca saem do seu ambiente.
 
    <Shot name="client-create-service-account" alt="Cadastro da aplicação acme-sync como confidencial, com conta de serviço e as permissões Ler usuários e Gerenciar usuários marcadas." />
 
-3. **Registre as chaves públicas** em **Gerenciar credenciais**, uma com a finalidade
-   **Autenticação da aplicação (client_auth)** e outra com **Assinatura HTTP (http_signature)**,
-   usando os `kid` impressos pelo `keygen`.
+3. **Registre as chaves públicas** em **Gerenciar credenciais** (**Cadastrar nova chave pública
+   P-256**), uma com a finalidade **Autenticação da aplicação (`client_auth · private_key_jwt`)** e
+   outra com **Assinatura HTTP (`http_signature · RFC 9421`)**, usando os `kid` impressos pelo
+   `keygen` nos campos **Identificador da chave (kid)** e **Chave pública JWK (JSON EC P-256)**.
 
    <Shot name="client-keys-register" alt="Diálogo Credenciais e chaves públicas com a finalidade client_auth, o identificador da chave e a JWK colada." />
 
@@ -92,7 +93,10 @@ Toda chamada à API de gerenciamento, inclusive `GET`, leva:
 Os componentes cobertos são sempre `@method`, `@scheme`, `@authority`, `@path`, `@query`,
 `authorization` e `dpop`, mais `idempotency-key` e `if-match` quando enviados e
 `content-type` e `content-digest` quando há corpo. `expires` vale no máximo 60 s depois de
-`created`; `nonce` é de uso único.
+`created`; `nonce` é de uso único. Rotas sem corpo (`GET`, `DELETE`, `POST .../disable`,
+`POST .../send-invite`, `POST .../sessions/revoke`) proíbem corpo, `Transfer-Encoding` e
+`Content-Digest`. A API de gerenciamento é exclusivamente server-to-server e não emite cabeçalhos
+CORS.
 
 <Snippet file="go-service-account/identra/httpsig.go" region="httpsig" />
 
@@ -122,10 +126,52 @@ Em uma nova tentativa depois de falha de rede, **reuse a mesma `Idempotency-Key`
 DPoP, `nonce` e assinatura novos.
 </Aside>
 
+## Operações de conta
+
+Para quem mantém o cadastro dos próprios usuários e usa o Identra só para identidade:
+
+| Operação | Permissão | Resposta |
+|---|---|---|
+| `GET /users?email=<e-mail>` | `identra:users:read` | `200` com `items` vazio ou com o usuário cujo e-mail é esse, sem diferenciar maiúsculas |
+| `POST /users/{user_id}/send-invite` | `identra:users:write` | `202` com `delivery`: `email_verification` (e-mail não verificado; o link vale 24 h e define a primeira senha) ou `password_reset` (já verificado; o link vale 15 min) |
+| `POST /users/{user_id}/sessions/revoke` | `identra:users:write` | `204`; encerra as sessões e os refresh tokens do usuário |
+
+- A busca exige que o atributo de e-mail de recuperação do domínio seja identificador de login;
+  sem isso, responde `412` `email_lookup_unavailable`. O e-mail vai na query string: não registre
+  queries nos logs do proxy.
+- `send-invite` e `sessions/revoke` não têm corpo. `send-invite` recusa conta desabilitada (`409`
+  `user_disabled`), domínio sem envio de e-mail ou sem redefinição de senha (`412`) e usuário sem
+  e-mail (`422`), e aplica o mesmo limite por usuário dos reenvios feitos pela tela de login.
+- Depois de `sessions/revoke`, um JWT de acesso já emitido vale até expirar.
+
+## Foto de perfil do usuário e logotipo do domínio
+
+Para exibir o logotipo do domínio e a foto de perfil do usuário nos frontends das aplicações (ou
+salvar as URLs nas tabelas locais do seu serviço):
+
+| Recurso | Endpoint / campo | Acesso |
+|---|---|---|
+| Logotipo do domínio | `logo.url` em `GET /realm` (`{emissor}/static/logo?v={sha256}`) | Público (`Cross-Origin-Resource-Policy: cross-origin`, cache `immutable` para `v` atual) |
+| Foto do usuário (download autenticado) | `GET /users/{user_id}/avatar` | Conta de serviço com `identra:users:read` (`image/png`, `ETag`/`304`, `Cache-Control: private, no-cache`); disponível mesmo com `public_url` desativada |
+| Foto do usuário (URL externa, opt-in) | `avatar.url` em `GET /users` e `GET /users/{user_id}` (`{emissor}/static/avatars/{token}`) | Público somente quando o atributo `avatar` do domínio habilita **Disponibilizar URL externa para aplicações** (`public_url: true`); `Cross-Origin-Resource-Policy: cross-origin` e cache `immutable` |
+
+- **Padrão seguro (`public_url: false`):** sem habilitar a opção no atributo `avatar` do domínio,
+  `avatar.url` é omitido (retornando apenas `avatar.sha256`), a claim OIDC `picture` não é emitida
+  e `/static/avatars/{token}` responde `404`.
+- **Rotação e revogação imediata:** o `{token}` é aleatório de 256 bits (não expõe `user_id`) e
+  muda a cada nova foto. Ao trocar ou remover a foto, ou desativar `public_url`, a URL anterior
+  passa a responder `404` imediatamente. Atualize a URL salva no banco local sempre que receber um
+  novo valor via `/userinfo` (claim `picture`) ou sincronização em `GET /users` (comparando
+  `avatar.sha256`).
+- **Somente leitura para contas de serviço:** o envio e a remoção de fotos de usuários acontecem
+  exclusivamente pelo próprio usuário (em `{emissor}/register` e `{emissor}/account`) ou por um
+  administrador no console.
+
 ## O que uma conta de serviço não pode fazer
 
-Gerenciar credenciais de aplicações, criar ou alterar contas de serviço, alterar a si mesma e
-trocar o logotipo do domínio são operações reservadas aos administradores no console. A cada
+Gerenciar credenciais de aplicações, criar ou alterar contas de serviço, alterar a si mesma,
+alterar ou remover fotos de perfil de usuários e trocar o logotipo do domínio são operações
+reservadas aos administradores no console (e ao próprio usuário, no caso da foto). A cada
 chamada o Identra confere de novo a aplicação, as chaves e as permissões: desativar a aplicação,
 revogar uma chave ou retirar uma permissão vale imediatamente.
 

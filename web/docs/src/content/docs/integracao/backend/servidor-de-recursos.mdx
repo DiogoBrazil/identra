@@ -15,7 +15,8 @@ só com a biblioteca padrão do Go, e foi validado com tokens reais emitidos par
 
 ## Configuração
 
-Validar tokens JWT não exige nenhum segredo: só as chaves **públicas** do domínio.
+Validar tokens JWT localmente **não exige nenhum segredo, client confidencial nem conta de serviço**:
+só o emissor e as chaves **públicas** (JWKS) do domínio.
 
 <Snippet file="go-resource-server/.env.example" />
 
@@ -30,7 +31,9 @@ aplicação que vai chamá-la. Sem isso, o token não traz a API no `aud` e deve
 
 O Identra assina com ES256 e identifica a chave pelo `kid`. Quando um `kid` desconhecido aparece
 (rotação de chaves), recarregue o JWKS, com um intervalo mínimo para não ser usado como
-amplificador.
+amplificador. Em produção, adicione também um **TTL máximo de cache** (por exemplo 5 a 15 minutos)
+para refletir chaves removidas/revogadas, faça o I/O fora do lock e responda `503` (não `401`) se
+o JWKS ficar indisponível sem cache válido.
 
 ## Validação do token e da prova
 
@@ -47,13 +50,14 @@ Checklist do que a API deve conferir:
 | `typ` | `at+jwt`; um ID token não é token de acesso |
 | `iss` | Exatamente o emissor configurado |
 | `aud` | Contém o identificador da sua API |
-| `exp` / `nbf` | Dentro da validade (tolerância de poucos segundos) |
-| `client_id` | Opcional: só as aplicações que você espera |
+| `exp` / `nbf` / `iat` | Dentro da validade (tolerância de poucos segundos); em produção, valide também `sub`, `jti` e `iat` não vazios (RFC 9068 §2.2) |
+| `client_id` | Presença obrigatória no token; restrição via lista branca (`API_ALLOWED_CLIENTS`) é opcional |
 | `cnf.jkt` | Presente; igual ao thumbprint da chave da prova |
-| Prova `htm` / `htu` | Método e URL **pública** desta requisição, sem query |
+| `auth_time` | Opcional: exija um login recente em operações sensíveis (ausente em tokens de conta de serviço) |
+| Prova `htm` / `htu` | Método e URL **pública** desta requisição, sem query nem fragmento (esquema/host em minúsculas, sem porta padrão `:443`/`:80`). Atrás de proxy reverso ou API Gateway que remova prefixo (ex.: `/api/orders` → `/orders`), configure `API_PUBLIC_ORIGIN` + `API_PUBLIC_BASE_PATH`; em proxy de desenvolvimento (ex.: Vite), alinhe `API_PUBLIC_ORIGIN` com o `htu` enviado pelo frontend. Nunca confie cegamente em `Host` ou `X-Forwarded-*`. |
 | Prova `iat` | Recente (o Identra usa 60 s de validade e 5 s de tolerância) |
 | Prova `ath` | SHA-256 do token, em base64url |
-| Prova `jti` | Nunca visto antes (cache compartilhado entre instâncias) |
+| Prova `jti` | Nunca visto antes (cache compartilhado atômico entre réplicas, operando em modo *fail-closed* -> `503` em indisponibilidade) |
 
 <Snippet file="go-resource-server/auth/validator.go" region="replay" />
 
@@ -69,6 +73,47 @@ Use o `sub` (UUID estável do usuário no domínio) como chave nos seus dados. O
 `scope`, `client_id`, `aud` e `cnf`; dados de perfil só aparecem nele se a aplicação ativar
 **Incluir declarações padrão no token de acesso** ou criar declarações personalizadas.
 
+O token de um usuário também traz `auth_time` (RFC 9068), o instante do login da sessão. Uma
+renovação mantém o valor original. O Identra não implementa RFC 9470 (`acr_values` /
+`insufficient_user_authentication`) nativamente, mas sua API pode comparar `auth_time` com o relógio
+e responder `401` com `WWW-Authenticate: DPoP error="insufficient_user_authentication", max_age="...", algs="ES256"`;
+o frontend então reautentica com `max_age` ou `prompt=login`. O token de uma conta de serviço não
+tem `auth_time`, e `amr`/`acr` não são incluídos no token de acesso.
+
+<Aside type="caution" title="Limitações didáticas do exemplo">
+O exemplo em `examples/go-resource-server` simplifica alguns detalhes para manter o código enxuto:
+usa `MemoryReplayStore` (apenas para 1 instância), inclui `ae.Description` diretamente no
+`WWW-Authenticate` e devolve `p.Claims` cru em `/api/me`. Em produção: use um replay store
+compartilhado e atômico (Redis, PostgreSQL ou equivalente, *fail-closed*), sanitize mensagens de
+erro e logs (sem vazar tokens nem erros internos) e exponha apenas os campos de contrato necessários
+ao frontend.
+</Aside>
+
+## Autorização local e vínculo de identidade
+
+O Identra centraliza a **autenticação** (quem é o usuário), mas cada aplicação consumidora mantém
+autonomia sobre sua **autorização de negócio** (o que esse usuário pode fazer):
+
+- **Escopos:** controle técnico via `scope` do token (ex.: `orders:read`).
+- **Roles e policies locais:** o token identifica o usuário externo, e a API consulta suas próprias
+  tabelas de usuários, perfis, tenants e permissões.
+- **Modelo híbrido:** escopos restringem o que a aplicação cliente pode solicitar; roles e policies
+  locais governam as regras de negócio.
+
+Ao vincular identidades externas a usuários locais já existentes:
+
+- use o par composto **`(iss, sub)`** como referência externa estável, preservando a chave primária
+  interna e os relacionamentos existentes;
+- **nunca vincule contas automaticamente apenas pela coincidência de e-mail** (risco de tomada de
+  conta, especialmente quando `email_verified` puder ser `false` ou em migrações);
+- verifique o status local do usuário (ativo/inativo) e responda `403` (autorização local, sem
+  `error="invalid_token"`) para contas desabilitadas ou pendentes de aprovação;
+- adote a política de primeiro acesso adequada ao domínio (provisionamento prévio, JIT com perfil
+  mínimo ou aprovação administrativa).
+
+Para migrar uma aplicação que já usa outro provedor ou login local, consulte
+[Migração de aplicações existentes](/docs/integracao/migracao/).
+
 Token de acesso real recebido pela API de exemplo (valores locais):
 
 ```json
@@ -79,6 +124,7 @@ Token de acesso real recebido pela API de exemplo (valores locais):
   "client_id": "acme-web",
   "scope": "openid profile email offline_access orders:read",
   "cnf": { "jkt": "7pfNMEXfzYybu9DhwOx3OHPAgiE9dqq2fu73D4YZLvg" },
+  "auth_time": 1797289650,
   "iat": 1797289690,
   "nbf": 1797289690,
   "exp": 1797289990,
@@ -131,6 +177,7 @@ Resposta real para o token da SPA, consultada como `acme-api`:
   "token_type": "DPoP",
   "cnf": { "jkt": "..." },
   "sub": "...",
+  "auth_time": 1797290100,
   "exp": 1797290421,
   "iat": 1797290121,
   "jti": "01a276d6-d811-73c7-82bc-267a49d6d256"

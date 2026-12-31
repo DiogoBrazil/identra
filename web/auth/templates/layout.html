@@ -3,55 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
+  <script src="/realms/{{.RealmSlug}}/static/theme-init.js?v={{.ThemeInitJSVersion}}"></script>
   <title>{{.PageTitle}} — {{.RealmName}}</title>
   <link rel="icon" type="image/png" href="/realms/{{.RealmSlug}}/static/logo-mark.png">
-  <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/auth.css">
+  <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/auth.css?v={{.CSSVersion}}">
   {{if .HasCustomTheme}}
   <link rel="stylesheet" href="/realms/{{.RealmSlug}}/static/theme.css">
   {{end}}
+  <script src="/realms/{{.RealmSlug}}/static/auth.js?v={{.JSVersion}}" defer></script>
 </head>
-<body>
+<body data-loading-default="{{.Msg.LoadingDefault}}" data-dismiss-label="{{.Msg.DismissAlertLabel}}" data-show-password="{{.Msg.ShowPasswordLabel}}" data-hide-password="{{.Msg.HidePasswordLabel}}" data-copied-label="{{.Msg.CopiedLabel}}" data-copy-failed-label="{{.Msg.CopyFailedLabel}}">
+  <progress class="top-progress-bar" aria-label="{{.Msg.LoadingAriaLabel}}"></progress>
+  <p id="auth-loading-status" class="visually-hidden" role="status"></p>
+  <p id="auth-toast-status" class="visually-hidden" role="status"></p>
+  <div id="auth-toast-region" class="toast-region" role="region" aria-label="{{.Msg.NotificationsLabel}}"></div>
   {{if .IsAccountPortal}}
   <div class="portal-shell">
     <a class="skip-link visually-hidden" href="#portal-main-heading">{{.Msg.SkipToContent}}</a>
-    <header class="portal-topbar">
-      <div class="portal-topbar-inner">
-        <a class="brand-identity brand-link" href="/realms/{{.RealmSlug}}/account">
-          {{if .HasLogo}}
-          <span class="brand-logo">
-            <img src="/realms/{{.RealmSlug}}/static/logo?v={{.LogoVersion}}" alt="">
-          </span>
-          {{else}}
-          <span class="brand-mark" aria-hidden="true">
-            <img src="/realms/{{.RealmSlug}}/static/logo-mark.png" alt="" width="24" height="24">
-          </span>
-          {{end}}
-          <div class="brand-meta">
-            <div class="brand-name">{{.RealmName}}</div>
-            {{if .RealmSubtitle}}<p class="brand-subtitle">{{.RealmSubtitle}}</p>{{end}}
-          </div>
-        </a>
-
-        <div class="portal-topbar-actions">
-          <div class="lang-switch" role="group" aria-label="Language">
-            <a class="lang-link {{if eq .Msg.Lang "pt-BR"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab={{.ActiveTab}}&lang=pt-BR" lang="pt-BR" {{if eq .Msg.Lang "pt-BR"}}aria-current="true"{{end}}>PT</a>
-            <a class="lang-link {{if eq .Msg.Lang "en"}}is-active{{end}}" href="/realms/{{.RealmSlug}}/account?tab={{.ActiveTab}}&lang=en" lang="en" {{if eq .Msg.Lang "en"}}aria-current="true"{{end}}>EN</a>
-          </div>
-          <form method="post" action="/realms/{{.RealmSlug}}/account/logout">
-            <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-            <button class="btn btn-secondary btn-small portal-logout-btn" type="submit" aria-label="{{.Msg.LogoutAriaLabel}}">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
-                <path d="m16 17 5-5-5-5"/>
-                <path d="M21 12H9"/>
-              </svg>
-              <span>{{.Msg.LogoutButton}}</span>
-            </button>
-          </form>
-        </div>
-      </div>
-    </header>
 
     <main class="portal-container">
       {{template "content" .}}
@@ -84,13 +53,30 @@
             {{if .RealmSubtitle}}<p class="brand-subtitle">{{.RealmSubtitle}}</p>{{end}}
           </div>
         </div>
-        <span class="brand-secure-pill" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="4" y="11" width="16" height="10" rx="2"/>
-            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
-          </svg>
-          OIDC
-        </span>
+        <div class="brand-actions">
+          <span class="brand-secure-pill" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="10" rx="2"/>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+            </svg>
+            OIDC
+          </span>
+          <button type="button" class="theme-toggle-btn" data-theme-toggle data-label-to-dark="{{.Msg.ThemeSwitchToDark}}" data-label-to-light="{{.Msg.ThemeSwitchToLight}}" title="{{.Msg.ThemeSwitchToDark}}">
+            <span class="theme-toggle-opt theme-opt-to-dark">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/>
+              </svg>
+              <span class="visually-hidden">{{.Msg.ThemeSwitchToDark}}</span>
+            </span>
+            <span class="theme-toggle-opt theme-opt-to-light">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+              </svg>
+              <span class="visually-hidden">{{.Msg.ThemeSwitchToLight}}</span>
+            </span>
+          </button>
+        </div>
       </header>
       {{template "content" .}}
     </main>

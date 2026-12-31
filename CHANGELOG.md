@@ -31,6 +31,13 @@ All notable changes to this project will be documented in this file.
 - Step-up re-authentication on `/account` and verified-only password recovery:
   - First-time TOTP enrollment requires the current password; changing a login identifier or recovery e-mail requires the current password plus an active TOTP or recovery code when MFA is enabled.
   - Password reset links are sent strictly to verified recovery e-mail addresses.
+- Verified self-service e-mail change (ADR-0015, migrations `00022` and `00023`):
+  - Accounts without MFA confirm through the current address as well as the new one. Realms can opt out with `email_change_current_confirmation: never`. A TOTP factor less than 7 days old does not count as MFA.
+  - A password change or reset, ending every session and disabling the account cancel a pending change.
+  - The previous address is told when a change completes, and the verified address when a TOTP factor is activated or replaced.
+  - Custom `claim_mappings` no longer release attributes users can edit, except the realm's verified e-mail attribute. Blocked mappings are logged.
+  - Internal, verification and privilege attribute names are refused for new attributes; published ones keep working.
+- The realm's `recovery_email_attribute` cannot move to another attribute while the published schema has several e-mail attributes, and a removed e-mail attribute leaves no verification behind (ADR-0016). Previously a never-confirmed address could count as verified.
 - HTTP transport & proxy hardening:
   - `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin` on all responses, plus `Cache-Control: no-store` on JSON and RFC 9457 problem responses.
   - `/logout/confirm` reflects `post_logout_redirect_uri` into CSP `form-action` only when registered for the client.
@@ -44,6 +51,16 @@ All notable changes to this project will be documented in this file.
   - Logos are kept in `realm_logos` under row-level security.
 
 ### Added
+- Account operations on the realm management API (ADR-0017):
+  - `GET /api/v1/users?email=` finds the user with that account e-mail (zero or one item);
+  - `POST /api/v1/users/{id}/send-invite` e-mails the verification link, or a password reset link once the e-mail is verified;
+  - `POST /api/v1/users/{id}/sessions/revoke` ends every session of the user, with its refresh tokens.
+- User access tokens and introspection responses carry `auth_time` (RFC 9068 §2.2.1), kept across refresh, so resource servers can require a recent sign-in.
+- Identity attributes (ADR-0016, migration `00024`):
+  - One attribute at most of each type `email`, `phone`, `cpf` and `cnpj`, always unique within the realm, and exactly one login identifier. Published schemas outside these rules keep working until the next publication.
+  - New `cnpj` type, numeric and alphanumeric. Integer, date and date-time attributes can be unique.
+  - Realms that sign in with another attribute no longer block unverified e-mails. `/account` shows the state and sends a new link (`POST /realms/{slug}/account/email/verify`), and completing an e-mail change keeps the sessions.
+  - Changing the sign-in e-mail on `/account` asks for confirmation first and explains what happens.
 - Optional per-realm account self-deletion (`self_deletion_enabled`, opt-in) on `/account` requiring current password + active MFA, atomically revoking sessions/tokens and dispatching Back-Channel Logout.
 - Offline Master Key rotation (`identra rotate-master-key --timeout`) atomically re-encrypting signing keys, active and pending TOTP secrets (users and administrators), encrypted outbox recipients/payloads, rebuilding sensitive HMAC unique/login indexes (`user_unique_attributes`), and clearing `rate_limit_buckets`.
 - Transactional outbox job leases (`migrations/00018_outbox_claims.sql`) and authorization-code lookup index (`migrations/00019_authorization_code_lookup.sql`).
@@ -170,6 +187,7 @@ All notable changes to this project will be documented in this file.
 - Security: the in-memory rate limiter is bounded by `RATE_LIMIT_MEMORY_MAX_BUCKETS` across 64 shards with penalty-aware admission control that evicts idle/expired buckets without dropping actively penalized ones under a key flood.
 - Security: zoned IPv6 addresses bypassed the SSRF prefix blocklist.
 - The notification worker could not claim or complete realm-scoped jobs under row-level security, so realm e-mails (password reset) stayed pending (migration `00010`).
+- Admin console: the "Nome completo" column joins `first_name` and `last_name` when the realm keeps them as separate attributes, as it already did for `given_name` and `family_name`. It showed only the first name.
 
 ## [1.0.0] - 2026-12-06
 

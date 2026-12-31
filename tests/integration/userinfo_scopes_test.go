@@ -39,6 +39,14 @@ import (
 //   - standard OpenID scopes outside the client's allowed scopes (here phone) are dropped at
 //     /authorize, so they are never stored, consented or granted.
 func TestPostgreSQL19UserInfoEmailVerifiedAndAllowedScopes(t *testing.T) {
+	t.Run("e-mail sign-in, verified", func(t *testing.T) { testUserInfo(t, false) })
+	// An unverified e-mail does not block a realm that signs in with another attribute, and clients
+	// are told about it.
+	t.Run("CPF sign-in, unverified", func(t *testing.T) { testUserInfo(t, true) })
+}
+
+func testUserInfo(t *testing.T, cpfLogin bool) {
+	t.Helper()
 	appDSN := os.Getenv("IDENTRA_TEST_DATABASE_URL")
 	migratorDSN := os.Getenv("IDENTRA_TEST_MIGRATOR_DATABASE_URL")
 	if appDSN == "" || migratorDSN == "" {
@@ -81,7 +89,8 @@ func TestPostgreSQL19UserInfoEmailVerifiedAndAllowedScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft, err := identities.CreateSchemaDraft(ctx, rl.ID, nil, identityentity.SchemaDefinition{Attributes: []identityentity.AttributeDefinition{
-		{Name: "email", Label: "Email", Type: identityentity.TypeEmail, Required: true, Unique: true, LoginIdentifier: true},
+		{Name: "email", Label: "Email", Type: identityentity.TypeEmail, Required: true, Unique: true, LoginIdentifier: !cpfLogin},
+		{Name: "cpf", Label: "CPF", Type: identityentity.TypeCPF, Unique: true, LoginIdentifier: cpfLogin},
 		{Name: "phone", Label: "Phone", Type: identityentity.TypeString},
 	}})
 	if err != nil {
@@ -92,9 +101,13 @@ func TestPostgreSQL19UserInfoEmailVerifiedAndAllowedScopes(t *testing.T) {
 	}
 	user, err := identities.CreateUserWithOptions(ctx, rl.ID, "administrator", nil, map[string]any{
 		"email": "verified.user@example.test", "phone": "+5511999990000",
-	}, "", inbound.CreateUserOptions{EmailVerified: true})
+	}, "", inbound.CreateUserOptions{EmailVerified: !cpfLogin})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if rl, err = realms.GetByID(ctx, rl.ID); err != nil || rl.LoginWithoutEmail != cpfLogin {
+		t.Fatalf("login_without_email = %v, %v", rl.LoginWithoutEmail, err)
 	}
 
 	const redirect = "https://spa.example.test/cb"
@@ -226,8 +239,25 @@ func TestPostgreSQL19UserInfoEmailVerifiedAndAllowedScopes(t *testing.T) {
 	if err := json.Unmarshal(uiRec.Body.Bytes(), &claims); err != nil {
 		t.Fatal(err)
 	}
-	if claims["email"] != "verified.user@example.test" || claims["email_verified"] != true {
-		t.Fatalf("verified user must get email_verified=true from /userinfo, got %v", claims)
+	if claims["email"] != "verified.user@example.test" || claims["email_verified"] != !cpfLogin {
+		t.Fatalf("/userinfo must tell whether the e-mail is verified, got %v", claims)
+	}
+	var info zoidc.IntrospectionResponse
+	at := jwtClaims(t, tokens.AccessToken)
+	if err := repo.SetIntrospectionFromToken(ctx, rl.ID, &info, at["jti"].(string), at["sub"].(string), registered.Client.ClientID); err != nil {
+		t.Fatalf("introspection: %v", err)
+	}
+	if cpfLogin {
+		// The same token dies as soon as the realm signs in with the e-mail.
+		if err := database.WithinRealmTx(ctx, pool, rl.ID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE realms SET login_without_email = false WHERE id = $1`, rl.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.SetIntrospectionFromToken(ctx, rl.ID, &info, at["jti"].(string), at["sub"].(string), registered.Client.ClientID); err == nil {
+			t.Fatal("unverified user of an e-mail realm must not have an active token")
+		}
 	}
 	if _, ok := claims["phone_number"]; ok {
 		t.Fatalf("phone_number must not be released without the phone scope, got %v", claims)

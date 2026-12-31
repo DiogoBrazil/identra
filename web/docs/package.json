@@ -8,6 +8,7 @@
     "build": "astro build && node scripts/csp-hashes.mjs && touch dist/.gitkeep",
     "preview": "astro preview",
     "check": "astro check",
+    "test": "node --test scripts/llm.test.mjs",
     "diagrams": "node scripts/diagrams.mjs"
   },
   "devDependencies": {

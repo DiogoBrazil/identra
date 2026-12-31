@@ -9,6 +9,8 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
+
 	cryptoadapter "github.com/DiogoBrazil/identra/internal/adapters/outbound/crypto"
 	"github.com/DiogoBrazil/identra/internal/adapters/outbound/postgres"
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
@@ -54,7 +56,7 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 		{Name: "nickname", Label: "Nickname", Type: identityentity.TypeString, Unique: true, EditableByUser: true},
 		{Name: "extra", Label: "Extra", Type: identityentity.TypeBoolean, EditableByUser: true},
 		{Name: "username", Label: "Username", Type: identityentity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
-		{Name: "registration", Label: "Registration", Type: identityentity.TypeString, Required: true, Unique: true, LoginIdentifier: true},
+		{Name: "registration", Label: "Registration", Type: identityentity.TypeString, Required: true, Unique: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +71,17 @@ func TestPostgreSQL19SchemaPublicationPreservesIdentityAndRejectsAmbiguity(t *te
 	if _, err := ids.CreateUser(ctx, r.ID, "test", nil, map[string]any{"username": "bob", "registration": "alice"}, ""); err != nil {
 		t.Fatal(err)
 	}
+	// Schemas published before ADR-0016 may have several login identifiers, and keep signing users in.
+	if err := database.WithinRealmTx(ctx, pool, r.ID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE user_unique_attributes SET is_login_identifier = true WHERE attribute_id = $1`, draft.Definition.Attributes[3].ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE user_schema_versions SET definition = jsonb_set(definition, '{attributes,3,login_identifier}', 'true') WHERE id = $1`, draft.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ids = identityusecase.NewService(postgres.NewIdentityRepository(pool), nil, indexHasher, txManager, auditor, nil, nil)
 	if _, err := ids.LookupByLoginIdentifier(ctx, r.ID, "alice"); !errors.Is(err, identityentity.ErrUserNotFound) {
 		t.Errorf("expected ambiguous identifier to be rejected, got %v", err)
 	}

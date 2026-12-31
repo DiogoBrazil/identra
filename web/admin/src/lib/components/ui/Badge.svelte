@@ -14,19 +14,19 @@
   let { tone = 'neutral', label, icon, dot = false, mono = false }: Props = $props();
 
   const toneStyles: Record<BadgeTone, string> = {
-    success: 'bg-[#ecfdf5] text-[#0c5d41] border-[#a7f3d0]',
-    warning: 'bg-[#fffbeb] text-[#854d0e] border-[#fcd34d]',
-    danger: 'bg-[#fef2f2] text-[#991b1b] border-[#fecaca]',
-    neutral: 'bg-[#f1f0eb] text-[#3f444c] border-[#d6d4cb]',
-    brand: 'bg-[#ebf5f5] text-[#0b4b50] border-[#b6d8da]'
+    success: 'bg-ok-bg text-ok-ink border-ok-edge',
+    warning: 'bg-warn-bg text-warn-ink border-warn-edge',
+    danger: 'bg-danger-bg text-danger-ink border-danger-edge',
+    neutral: 'bg-subtle text-ink-secondary border-edge-strong',
+    brand: 'bg-brand-tint text-brand-ink border-brand-edge'
   };
 
   const dotStyles: Record<BadgeTone, string> = {
-    success: 'bg-[#0f8a5f]',
-    warning: 'bg-[#d97706]',
-    danger: 'bg-[#dc2626]',
-    neutral: 'bg-[#717680]',
-    brand: 'bg-[#0d5c63]'
+    success: 'bg-ok-dot',
+    warning: 'bg-warn-dot',
+    danger: 'bg-danger-dot',
+    neutral: 'bg-ink-muted',
+    brand: 'bg-brand'
   };
 </script>
 

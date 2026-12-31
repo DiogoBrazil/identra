@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
 // AttributeType enumerates supported dynamic user profile attribute types.
@@ -27,8 +30,10 @@ const (
 	TypeEmail    AttributeType = "email"
 	TypePhone    AttributeType = "phone"
 	TypeCPF      AttributeType = "cpf"
+	TypeCNPJ     AttributeType = "cnpj"
 	TypeEnum     AttributeType = "enum"
 	TypeArray    AttributeType = "array"
+	TypeAvatar   AttributeType = "avatar"
 )
 
 const (
@@ -52,6 +57,15 @@ var (
 		"id", "realm_id", "enabled", "locked_until", "schema_version", "version",
 		"created_at", "updated_at", "password", "password_hash", "totp_secret",
 		"is_global_admin", "role", "roles",
+	}
+
+	// reservedNewAttributeNames are refused only for attributes added from now on (see
+	// CheckNewAttributeNames). PrepareAndCompile also loads schemas that are already published, and
+	// refusing one of these names there would lock every user of that realm out.
+	reservedNewAttributeNames = []string{
+		"totp_pending_secret", "mfa_enabled", "email_verified", "email_verified_at",
+		"phone_number_verified", "pending_email", "avatar_sha256", "avatar_public_token",
+		"is_admin", "permissions", "privileges", "authorities", "scopes",
 	}
 
 	ErrInvalidSchemaDefinition  = errors.New("invalid dynamic user schema definition")
@@ -96,6 +110,10 @@ type AttributeDefinition struct {
 	// ShowOnRegistration controls whether an optional attribute appears in self-registration.
 	// nil keeps the legacy behaviour (shown). Required attributes are always shown.
 	ShowOnRegistration *bool `json:"show_on_registration,omitempty"`
+	// PublicURL (avatar attributes only) opts into serving user profile photos at an opaque,
+	// revocable URL (/realms/{slug}/static/avatars/{token}), exposing avatar.url in the
+	// Management API and releasing the OIDC picture claim under the profile scope.
+	PublicURL bool `json:"public_url,omitempty"`
 }
 
 // OnRegistration reports whether the attribute is collected by the self-registration form.
@@ -188,13 +206,26 @@ func PrepareAndCompile(def SchemaDefinition) (*CompiledSchema, error) {
 		if attr.Label == "" || len(attr.Label) > 100 {
 			return nil, fmt.Errorf("%w: attribute %q label must be 1..100 characters", ErrInvalidSchemaDefinition, attr.Name)
 		}
+		if attr.Type == TypeAvatar {
+			if attr.Required || attr.Unique || attr.LoginIdentifier || attr.Searchable || attr.VerificationRequired {
+				return nil, fmt.Errorf("%w: avatar attribute %q must be optional and cannot be unique, searchable, verified or a login_identifier", ErrInvalidSchemaDefinition, attr.Name)
+			}
+			// Avatar bytes live in user_avatars (never inside users.attributes JSONB), so the JSON
+			// Schema omits this property and rejects arbitrary JSON payloads under its name.
+			byName[attr.Name] = *attr
+			continue
+		}
+		if attr.PublicURL {
+			return nil, fmt.Errorf("%w: public_url is only supported on avatar attributes", ErrInvalidSchemaDefinition)
+		}
+
 		if attr.LoginIdentifier {
 			hasLoginIdentifier = true
 			if !attr.Unique {
 				return nil, fmt.Errorf("%w: login_identifier %q must also have unique=true", ErrInvalidSchemaDefinition, attr.Name)
 			}
 			switch attr.Type {
-			case TypeString, TypeEmail, TypePhone, TypeCPF:
+			case TypeString, TypeEmail, TypePhone, TypeCPF, TypeCNPJ:
 			default:
 				return nil, fmt.Errorf("%w: attribute type %q cannot be a login_identifier", ErrInvalidSchemaDefinition, attr.Type)
 			}
@@ -273,7 +304,7 @@ func buildPropertySchema(attr AttributeDefinition) (map[string]any, *regexp.Rege
 	}
 
 	switch attr.Type {
-	case TypeString, TypeEmail, TypePhone, TypeCPF, TypeDate, TypeDateTime:
+	case TypeString, TypeEmail, TypePhone, TypeCPF, TypeCNPJ, TypeDate, TypeDateTime:
 		prop["type"] = "string"
 		maxLen := MaxStringValueLen
 		if attr.Validation.MaxLength != nil && *attr.Validation.MaxLength > 0 && *attr.Validation.MaxLength <= MaxStringValueLen {
@@ -356,13 +387,17 @@ func (cs *CompiledSchema) ValidateAttributes(attrs map[string]any) (json.RawMess
 		return nil, fmt.Errorf("%w: decode attributes: %v", ErrInvalidUserAttributes, err)
 	}
 	if err := cs.jsonSchema.Validate(inst); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidUserAttributes, err)
+		return nil, cs.wrapJSONSchemaError(err)
 	}
 
 	for name, val := range attrs {
 		attr, ok := cs.byName[name]
 		if !ok {
-			return nil, fmt.Errorf("%w: unknown attribute %q", ErrInvalidUserAttributes, name)
+			return nil, &AttributeValidationError{
+				AttributeName: name,
+				Code:          ValidationUnknownAttr,
+				Detail:        fmt.Sprintf("unknown attribute %q", name),
+			}
 		}
 		if err := cs.validateSpecializedValue(attr, val); err != nil {
 			return nil, err
@@ -372,6 +407,137 @@ func (cs *CompiledSchema) ValidateAttributes(attrs map[string]any) (json.RawMess
 	return raw, nil
 }
 
+func (cs *CompiledSchema) wrapJSONSchemaError(err error) error {
+	var ve *jsonschema.ValidationError
+	if !errors.As(err, &ve) {
+		return fmt.Errorf("%w: %v", ErrInvalidUserAttributes, err)
+	}
+	leaf := firstLeafValidationError(ve)
+	attrName := ""
+	if len(leaf.InstanceLocation) > 0 {
+		attrName = leaf.InstanceLocation[0]
+	}
+
+	lookupLabel := func(name string) string {
+		if a, ok := cs.byName[name]; ok && a.Label != "" {
+			return a.Label
+		}
+		return name
+	}
+
+	switch k := leaf.ErrorKind.(type) {
+	case *kind.Required:
+		if len(k.Missing) > 0 {
+			attrName = k.Missing[0]
+		}
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationRequired,
+			Detail:         fmt.Sprintf("missing required attribute %q", attrName),
+		}
+	case *kind.MinLength:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMinLength,
+			Limit:          strconv.Itoa(k.Want),
+			Detail:         fmt.Sprintf("attribute %q must be at least %d characters", attrName, k.Want),
+		}
+	case *kind.MaxLength:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMaxLength,
+			Limit:          strconv.Itoa(k.Want),
+			Detail:         fmt.Sprintf("attribute %q must be at most %d characters", attrName, k.Want),
+		}
+	case *kind.Minimum:
+		limit := formatBigRat(k.Want)
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMinValue,
+			Limit:          limit,
+			Detail:         fmt.Sprintf("attribute %q must be >= %s", attrName, limit),
+		}
+	case *kind.Maximum:
+		limit := formatBigRat(k.Want)
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMaxValue,
+			Limit:          limit,
+			Detail:         fmt.Sprintf("attribute %q must be <= %s", attrName, limit),
+		}
+	case *kind.MaxItems:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMaxItems,
+			Limit:          strconv.Itoa(k.Want),
+			Detail:         fmt.Sprintf("attribute %q allows at most %d items", attrName, k.Want),
+		}
+	case *kind.Enum:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationInvalidEnum,
+			Detail:         fmt.Sprintf("attribute %q must be one of the allowed options", attrName),
+		}
+	case *kind.AdditionalProperties:
+		if len(k.Properties) > 0 {
+			attrName = k.Properties[0]
+		}
+		return &AttributeValidationError{
+			AttributeName: attrName,
+			Code:          ValidationUnknownAttr,
+			Detail:        fmt.Sprintf("unknown attribute %q", attrName),
+		}
+	case *kind.Type:
+		code := ValidationInvalidType
+		if slices.Contains(k.Want, "integer") {
+			code = ValidationInvalidInteger
+		} else if slices.Contains(k.Want, "number") {
+			code = ValidationInvalidNumber
+		}
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           code,
+			Detail:         fmt.Sprintf("attribute %q has invalid type %q", attrName, k.Got),
+		}
+	case *kind.Pattern:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationPattern,
+			Detail:         fmt.Sprintf("attribute %q does not match pattern", attrName),
+		}
+	default:
+		return fmt.Errorf("%w: %v", ErrInvalidUserAttributes, err)
+	}
+}
+
+func firstLeafValidationError(ve *jsonschema.ValidationError) *jsonschema.ValidationError {
+	cur := ve
+	for len(cur.Causes) > 0 {
+		cur = cur.Causes[0]
+	}
+	return cur
+}
+
+func formatBigRat(r *big.Rat) string {
+	if r == nil {
+		return ""
+	}
+	if r.IsInt() {
+		return r.Num().String()
+	}
+	f, _ := r.Float64()
+	return strconv.FormatFloat(f, 'f', -1, 64)
+}
+
 func (cs *CompiledSchema) validateSpecializedValue(attr AttributeDefinition, val any) error {
 	if val == nil {
 		return nil
@@ -379,30 +545,69 @@ func (cs *CompiledSchema) validateSpecializedValue(attr AttributeDefinition, val
 	strVal, isStr := val.(string)
 	if isStr {
 		if re := cs.compiledRegex[attr.Name]; re != nil && !re.MatchString(strVal) {
-			return fmt.Errorf("%w: attribute %q does not match pattern", ErrInvalidUserAttributes, attr.Name)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationPattern,
+				Detail:         fmt.Sprintf("attribute %q does not match pattern", attr.Name),
+			}
 		}
 	}
 
 	switch attr.Type {
 	case TypeEmail:
 		if _, err := NormalizeEmail(strVal); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidEmail,
+				Detail:         fmt.Sprintf("%s: %v", attr.Name, err),
+			}
 		}
 	case TypeCPF:
 		if _, err := NormalizeCPF(strVal); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidCPF,
+				Detail:         fmt.Sprintf("%s: %v", attr.Name, err),
+			}
+		}
+	case TypeCNPJ:
+		if _, err := NormalizeCNPJ(strVal); err != nil {
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidCNPJ,
+				Detail:         fmt.Sprintf("%s: %v", attr.Name, err),
+			}
 		}
 	case TypePhone:
 		if _, err := NormalizePhone(strVal); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidPhone,
+				Detail:         fmt.Sprintf("%s: %v", attr.Name, err),
+			}
 		}
 	case TypeDate:
 		if _, err := time.Parse("2006-01-02", strVal); err != nil {
-			return fmt.Errorf("%w: %s must be YYYY-MM-DD", ErrInvalidUserAttributes, attr.Name)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidDate,
+				Detail:         fmt.Sprintf("%s must be YYYY-MM-DD", attr.Name),
+			}
 		}
 	case TypeDateTime:
 		if _, err := time.Parse(time.RFC3339, strVal); err != nil {
-			return fmt.Errorf("%w: %s must be RFC3339", ErrInvalidUserAttributes, attr.Name)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidDateTime,
+				Detail:         fmt.Sprintf("%s must be RFC3339", attr.Name),
+			}
 		}
 	}
 	return nil
@@ -416,19 +621,27 @@ func NormalizeUniqueValue(masterKey []byte, realmID uuid.UUID, attr AttributeDef
 
 // IndexValue shares canonicalization across login, profile writes and offline key rotation.
 func IndexValue(realmID uuid.UUID, attr AttributeDefinition, raw any, derive func(uuid.UUID, uuid.UUID, string) (string, error)) (string, error) {
-	strVal, ok := raw.(string)
-	if !ok {
-		return "", fmt.Errorf("%w: unique attribute %q must be a string", ErrInvalidUserAttributes, attr.Name)
-	}
 	var normalized string
 	var err error
+	strVal, isString := raw.(string)
+	if isString == (attr.Type == TypeInteger) {
+		return "", fmt.Errorf("%w: unique attribute %q has an unexpected value type", ErrInvalidUserAttributes, attr.Name)
+	}
 	switch attr.Type {
 	case TypeEmail:
 		normalized, err = NormalizeEmail(strVal)
 	case TypeCPF:
 		normalized, err = NormalizeCPF(strVal)
+	case TypeCNPJ:
+		normalized, err = NormalizeCNPJ(strVal)
 	case TypePhone:
 		normalized, err = NormalizePhone(strVal)
+	case TypeInteger:
+		normalized, err = normalizeInteger(raw)
+	case TypeDate:
+		normalized, err = normalizeTime(strVal, time.DateOnly)
+	case TypeDateTime:
+		normalized, err = normalizeTime(strVal, time.RFC3339Nano)
 	case TypeString:
 		caseSensitive := attr.Validation.CaseSensitive != nil && *attr.Validation.CaseSensitive
 		normalized, err = NormalizeStringIdentifier(strVal, caseSensitive)
@@ -445,6 +658,32 @@ func IndexValue(realmID uuid.UUID, attr AttributeDefinition, raw any, derive fun
 		return derive(realmID, attr.ID, normalized)
 	}
 	return normalized, nil
+}
+
+// normalizeInteger renders an integer as it reads back from the stored JSON profile, where every
+// number is a float64, so that indexing on write and reindexing on publish agree.
+func normalizeInteger(raw any) (string, error) {
+	var v float64
+	switch n := raw.(type) {
+	case float64:
+		v = n
+	case int64:
+		v = float64(n)
+	case int:
+		v = float64(n)
+	default:
+		return "", ErrInvalidIdentifier
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64), nil
+}
+
+// normalizeTime renders the same instant the same way, whatever offset it was written with.
+func normalizeTime(raw, layout string) (string, error) {
+	t, err := time.Parse(layout, raw)
+	if err != nil {
+		return "", ErrInvalidIdentifier
+	}
+	return t.UTC().Format(layout), nil
 }
 
 // BlockingAttributesError contains schema names only, never stored values or user IDs.
@@ -509,12 +748,129 @@ func ValidateSchemaTransition(prev, next SchemaDefinition) (SchemaImpactReport, 
 	return report, nil
 }
 
-// ClaimSource resolves attrName as the source of a token claim. Sensitive attributes are never
-// released, and the attribute type must be one of allowedTypes when that list is not empty.
+// CheckNewAttributeNames refuses verification, security and privilege names on attributes that next
+// introduces. An attribute already in published (same ID and name) keeps its name; published is nil
+// when the realm has no published schema.
+func CheckNewAttributeNames(published *SchemaDefinition, next SchemaDefinition) error {
+	for _, a := range next.Attributes {
+		if !slices.Contains(reservedNewAttributeNames, a.Name) {
+			continue
+		}
+		if published != nil && slices.ContainsFunc(published.Attributes, func(old AttributeDefinition) bool {
+			return old.ID == a.ID && old.Name == a.Name
+		}) {
+			continue
+		}
+		return fmt.Errorf("%w: %q cannot be used as an attribute name", ErrReservedAttributeName, a.Name)
+	}
+	return nil
+}
+
+// identityTypes identify a person or company: a user has at most one value of each, and the value
+// belongs to a single user of the realm.
+var identityTypes = []AttributeType{TypeEmail, TypePhone, TypeCPF, TypeCNPJ}
+
+// NormalizeIdentityAttributes makes every identity attribute unique, so that callers need not say so.
+func NormalizeIdentityAttributes(def SchemaDefinition) SchemaDefinition {
+	def.Attributes = slices.Clone(def.Attributes)
+	for i := range def.Attributes {
+		if slices.Contains(identityTypes, def.Attributes[i].Type) {
+			def.Attributes[i].Unique = true
+		}
+	}
+	return def
+}
+
+// CheckIdentityRules enforces what a schema needs to be published: at most one attribute of each
+// identity type, always unique; exactly one login identifier; and uniqueness only on types with a
+// canonical form. PrepareAndCompile does not check it, because schemas published before these rules
+// must keep loading.
+func CheckIdentityRules(def SchemaDefinition) error {
+	byType := make(map[AttributeType]string, len(identityTypes))
+	login := ""
+	avatarAttr := ""
+	for _, a := range def.Attributes {
+		if a.Type == TypeAvatar {
+			if avatarAttr != "" {
+				return fmt.Errorf("%w: only one attribute of type %s is allowed, found %q and %q", ErrInvalidSchemaDefinition, TypeAvatar, avatarAttr, a.Name)
+			}
+			avatarAttr = a.Name
+			if a.Required || a.Unique || a.LoginIdentifier || a.Searchable || a.VerificationRequired {
+				return fmt.Errorf("%w: avatar attribute %q must be optional and cannot be unique, searchable, verified or a login_identifier", ErrInvalidSchemaDefinition, a.Name)
+			}
+			continue
+		}
+		if slices.Contains(identityTypes, a.Type) {
+			if first, dup := byType[a.Type]; dup {
+				return fmt.Errorf("%w: only one attribute of type %s is allowed, found %q and %q", ErrInvalidSchemaDefinition, a.Type, first, a.Name)
+			}
+			byType[a.Type] = a.Name
+			if !a.Unique {
+				return fmt.Errorf("%w: attribute %q of type %s must be unique", ErrInvalidSchemaDefinition, a.Name, a.Type)
+			}
+		}
+		if a.LoginIdentifier {
+			if login != "" {
+				return fmt.Errorf("%w: only one login_identifier is allowed, found %q and %q", ErrInvalidSchemaDefinition, login, a.Name)
+			}
+			login = a.Name
+		}
+		switch a.Type {
+		case TypeDecimal, TypeBoolean, TypeEnum, TypeArray:
+			if a.Unique {
+				return fmt.Errorf("%w: attribute %q of type %s cannot be unique", ErrInvalidSchemaDefinition, a.Name, a.Type)
+			}
+		}
+	}
+	return nil
+}
+
+// AvatarAttribute returns the realm's profile photo attribute definition when enabled.
+func (d SchemaDefinition) AvatarAttribute() (AttributeDefinition, bool) {
+	for _, a := range d.Attributes {
+		if a.Type == TypeAvatar {
+			return a, true
+		}
+	}
+	return AttributeDefinition{}, false
+}
+
+// SignsInWithEmail reports whether an e-mail attribute is a login identifier.
+func (d SchemaDefinition) SignsInWithEmail() bool {
+	return slices.ContainsFunc(d.Attributes, func(a AttributeDefinition) bool {
+		return a.LoginIdentifier && a.Type == TypeEmail
+	})
+}
+
+// EmailAttributes lists the names of the e-mail attributes.
+func (d SchemaDefinition) EmailAttributes() []string {
+	var names []string
+	for _, a := range d.Attributes {
+		if a.Type == TypeEmail {
+			names = append(names, a.Name)
+		}
+	}
+	return names
+}
+
+// RemovesEmailAttribute reports whether next drops an e-mail attribute of prev.
+func RemovesEmailAttribute(prev, next SchemaDefinition) bool {
+	kept := make(map[uuid.UUID]bool, len(next.Attributes))
+	for _, a := range next.Attributes {
+		kept[a.ID] = true
+	}
+	return slices.ContainsFunc(prev.Attributes, func(a AttributeDefinition) bool { return a.Type == TypeEmail && !kept[a.ID] })
+}
+
+// ClaimSource resolves attrName as the source of a standard OIDC token claim. Sensitive attributes
+// are never released, and the attribute type must be one of allowedTypes when that list is not empty.
 func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (AttributeDefinition, error) {
 	for _, a := range d.Attributes {
 		if a.Name != attrName {
 			continue
+		}
+		if a.Type == TypeAvatar {
+			return AttributeDefinition{}, fmt.Errorf("%w: attribute %q of type %s cannot be released as a claim", ErrInvalidClaimSource, attrName, a.Type)
 		}
 		if a.Sensitive {
 			return AttributeDefinition{}, fmt.Errorf("%w: attribute %q is sensitive and cannot be released as a claim", ErrInvalidClaimSource, attrName)
@@ -525,6 +881,21 @@ func (d SchemaDefinition) ClaimSource(attrName string, allowedTypes []string) (A
 		return a, nil
 	}
 	return AttributeDefinition{}, fmt.Errorf("%w: attribute %q does not exist in the published schema", ErrInvalidClaimSource, attrName)
+}
+
+// CustomClaimSource resolves attrName for a client's custom ClaimMapping. In addition to ClaimSource
+// checks, it refuses user-editable attributes so end users cannot self-assign values into custom
+// authorization or organizational claims. The exception is verifiedEmailAttr, the realm's e-mail
+// attribute: users can change it, but only to an address they proved to control.
+func (d SchemaDefinition) CustomClaimSource(attrName, verifiedEmailAttr string) (AttributeDefinition, error) {
+	a, err := d.ClaimSource(attrName, nil)
+	if err != nil {
+		return AttributeDefinition{}, err
+	}
+	if a.EditableByUser && (a.Type != TypeEmail || a.Name != verifiedEmailAttr) {
+		return AttributeDefinition{}, fmt.Errorf("%w: attribute %q is editable by user and cannot be mapped to a custom claim", ErrInvalidClaimSource, attrName)
+	}
+	return a, nil
 }
 
 // CheckRemovedAttributes runs against the locked profiles during publication.

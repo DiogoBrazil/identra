@@ -1,9 +1,12 @@
 <script lang="ts">
   import { ApiError, login } from '../api';
+  import { createStatusAnnouncer } from '../loading.svelte';
   import type { SessionActor } from '../types';
   import Alert from './ui/Alert.svelte';
   import BrandMark from './ui/BrandMark.svelte';
   import Icon from './ui/Icon.svelte';
+  import Spinner from './ui/Spinner.svelte';
+  import ThemeToggle from './ui/ThemeToggle.svelte';
 
   interface Props {
     onSuccess: (actor: SessionActor) => void;
@@ -18,15 +21,22 @@
   let mfaRequired = $state(false);
   let loading = $state(false);
   let errorMsg = $state('');
+  const announcer = createStatusAnnouncer();
+
+  const verifyingMFA = $derived(mfaRequired || totpCode.trim() !== '');
+  const loadingLabel = $derived(verifyingMFA ? 'Verificando código 2FA…' : 'Verificando credenciais…');
 
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
     errorMsg = '';
     loading = true;
+    announcer.announce(loadingLabel, 0);
     try {
       const actor = await login(email, password, totpCode);
+      announcer.clear();
       onSuccess(actor);
     } catch (err) {
+      announcer.clear();
       if (err instanceof ApiError && err.problem?.type.endsWith('/mfa_required')) {
         mfaRequired = true;
         errorMsg = 'Digite o código TOTP de 6 dígitos do seu aplicativo autenticador para concluir o acesso.';
@@ -109,23 +119,28 @@
   </aside>
 
   <section class="login-form-pane">
-    <div class="login-card">
+    <div class="flex w-full items-center justify-between gap-3 mb-6 min-[960px]:justify-end">
       <!-- Compact brand header on mobile/tablet where side panel is hidden -->
-      <div class="flex items-center gap-2.5 mb-8 min-[960px]:hidden">
+      <div class="flex items-center gap-2.5 min-w-0 min-[960px]:hidden">
         <div class="flex items-center justify-center size-10 rounded-xl bg-[#111315] border border-[#262a30] p-1.5 shrink-0">
           <BrandMark size={26} />
         </div>
-        <div>
-          <span class="text-sm font-semibold text-[#141619] block leading-tight">Identra</span>
-          <span class="text-xs text-[#656b75]">Painel administrativo</span>
+        <div class="min-w-0">
+          <span class="text-sm font-semibold text-ink block leading-tight">Identra</span>
+          <span class="text-xs text-ink-muted block truncate">Painel administrativo</span>
         </div>
       </div>
 
+      <ThemeToggle showLabel />
+    </div>
+
+    <div class="my-auto flex w-full justify-center py-2">
+    <div class="login-card">
       <div class="mb-7">
-        <h1 class="text-[1.625rem] font-semibold tracking-[-0.03em] text-[#141619] leading-tight">
+        <h1 class="text-[1.625rem] font-semibold tracking-[-0.03em] text-ink leading-tight">
           Acessar o painel administrativo
         </h1>
-        <p class="mt-2 text-sm text-[#4a4f57]">
+        <p class="mt-2 text-sm text-ink-secondary">
           Informe suas credenciais para acessar e gerenciar o Identra.
         </p>
       </div>
@@ -136,8 +151,14 @@
         </div>
       {/if}
 
-      <div class="surface-card p-6 sm:p-7">
-        <form onsubmit={handleSubmit} class="space-y-4">
+      <p class="visually-hidden" role="status">{announcer.message}</p>
+
+      <div class="surface-card surface-card-progress p-6 sm:p-7">
+        {#if loading}
+          <progress class="modal-progress-bar" aria-label={loadingLabel}></progress>
+        {/if}
+        <form onsubmit={handleSubmit} aria-busy={loading ? 'true' : undefined}>
+          <fieldset disabled={loading} class="space-y-4">
           <div>
             <label for="admin-email" class="field-label">E-mail</label>
             <input
@@ -169,7 +190,7 @@
                 onclick={() => { showPassword = !showPassword; }}
                 aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
                 aria-pressed={showPassword}
-                class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-[#656b75] hover:text-[#141619] cursor-pointer rounded-r-md"
+                class="absolute inset-y-0 right-0 flex items-center justify-center w-10 text-ink-muted hover:text-ink cursor-pointer rounded-r-md"
               >
                 <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />
               </button>
@@ -178,8 +199,8 @@
           </div>
 
           {#if mfaRequired || totpCode !== ''}
-            <div class="rounded-lg border border-[#b6d8da] bg-[#ebf5f5]/60 p-3.5 space-y-1.5">
-              <label for="admin-totp" class="field-label text-[#0b4b50]">
+            <div class="rounded-lg border border-brand-edge bg-brand-tint p-3.5 space-y-1.5">
+              <label for="admin-totp" class="field-label text-brand-ink">
                 Código do aplicativo autenticador (TOTP)
               </label>
               <span id="admin-totp-hint" class="field-hint">
@@ -202,18 +223,24 @@
           {/if}
 
           <div class="pt-1">
-            <button type="submit" disabled={loading} class="btn btn-primary w-full">
-              <Icon name="lock" size={15} />
-              <span>{loading ? 'Verificando credenciais…' : 'Entrar'}</span>
+            <button type="submit" disabled={loading} aria-busy={loading ? 'true' : undefined} class="btn btn-primary w-full">
+              {#if loading}
+                <Spinner size="sm" tone="light" decorative />
+              {:else}
+                <Icon name="lock" size={15} />
+              {/if}
+              <span>{loading ? loadingLabel : verifyingMFA ? 'Verificar e entrar' : 'Entrar'}</span>
             </button>
           </div>
+          </fieldset>
         </form>
       </div>
 
-      <p class="mt-5 flex items-center justify-center gap-1.5 text-xs text-[#656b75]">
-        <Icon name="shield" size={13} class="text-[#0d5c63]" />
+      <p class="mt-5 flex items-center justify-center gap-1.5 text-xs text-ink-muted">
+        <Icon name="shield" size={13} class="text-brand-ink" />
         <span>Acesso administrativo protegido</span>
       </p>
+    </div>
     </div>
   </section>
 </main>

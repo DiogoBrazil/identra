@@ -1,6 +1,6 @@
 ---
 // Starlight's page title, plus "Copiar para LLM" on the pages of an integration flow: it copies the
-// flow's Markdown bundle (/docs/llm/<flow>.md, built by src/lib/llm.ts) to the clipboard.
+// flow's self-contained Markdown playbook (/docs/llm/<flow>.md, built by src/lib/llm.ts) to the clipboard.
 import Default from '@astrojs/starlight/components/PageTitle.astro';
 import { flowForPage, flowMarkdownUrl } from '../lib/flows';
 
@@ -12,19 +12,35 @@ const href = flow && flowMarkdownUrl(flow);
 {
 	flow && (
 		<div class="idt-llm">
-			<button type="button" class="idt-llm-copy" data-llm-href={href} title={`Copia um Markdown com todo o fluxo ${flow.title}: guia, código dos exemplos e referência`}>
+			<button
+				type="button"
+				class="idt-llm-copy"
+				data-llm-href={href}
+				aria-label={`Copiar para LLM o guia completo de ${flow.title}`}
+				title={`Copia um Markdown autossuficiente de integração (${flow.title}) pronto para colar em um agente de código`}
+			>
 				Copiar para LLM
 			</button>
-			<a href={href} target="_blank" rel="noopener">Ver .md</a>
+			<a href={href} target="_blank" rel="noopener">Ver .md ({flow.shortTitle})</a>
 			<span class="idt-llm-status" role="status" aria-live="polite"></span>
 		</div>
 	)
 }
 
 <script>
+	const timers = new WeakMap<HTMLButtonElement, number>();
+
 	async function copy(button: HTMLButtonElement) {
-		const status = button.parentElement?.querySelector('.idt-llm-status');
-		const href = button.dataset.llmHref!;
+		const status = button.parentElement?.querySelector<HTMLElement>('.idt-llm-status');
+		const href = button.dataset.llmHref;
+		if (!href) return;
+
+		const prevTimer = timers.get(button);
+		if (prevTimer) window.clearTimeout(prevTimer);
+
+		button.disabled = true;
+		if (status) status.textContent = 'Copiando…';
+
 		const text = async () => {
 			const res = await fetch(href);
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -38,13 +54,24 @@ const href = flow && flowMarkdownUrl(flow);
 			} else {
 				await navigator.clipboard.writeText(await text());
 			}
-			if (status) status.textContent = 'Copiado.';
+			if (status) {
+				status.textContent = 'Copiado — cole no seu agente de código.';
+				timers.set(
+					button,
+					window.setTimeout(() => {
+						status.textContent = '';
+					}, 4000),
+				);
+			}
 		} catch {
-			if (status) status.textContent = 'Não foi possível copiar. Abra o .md e copie de lá.';
+			if (status) status.textContent = 'Não foi possível copiar. Abra o link Ver .md e copie de lá.';
+		} finally {
+			button.disabled = false;
 		}
 	}
+
 	for (const button of document.querySelectorAll<HTMLButtonElement>('.idt-llm-copy')) {
-		button.addEventListener('click', () => copy(button));
+		button.addEventListener('click', () => void copy(button));
 	}
 </script>
 
@@ -67,9 +94,13 @@ const href = flow && flowMarkdownUrl(flow);
 		color: var(--sl-color-white);
 		cursor: pointer;
 	}
-	.idt-llm-copy:hover {
+	.idt-llm-copy:hover:not(:disabled) {
 		background: var(--sl-color-accent);
 		color: var(--sl-color-black);
+	}
+	.idt-llm-copy:disabled {
+		opacity: 0.65;
+		cursor: wait;
 	}
 	.idt-llm-copy:focus-visible {
 		outline: 2px solid var(--sl-color-accent-high);

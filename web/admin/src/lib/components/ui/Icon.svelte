@@ -39,7 +39,11 @@
     | 'monitor'
     | 'mail'
     | 'upload'
-    | 'image';
+    | 'image'
+    | 'sun'
+    | 'moon'
+    | 'panel-left-close'
+    | 'panel-left-open';
 
   interface Props {
     name: IconName;
@@ -191,5 +195,18 @@
   {:else if name === 'mail'}
     <rect x="3" y="5" width="18" height="14" rx="2" />
     <path d="m3.5 6.5 8.5 6.5 8.5-6.5" />
+  {:else if name === 'sun'}
+    <circle cx="12" cy="12" r="4" />
+    <path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+  {:else if name === 'moon'}
+    <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z" />
+  {:else if name === 'panel-left-close'}
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M9 4v16" />
+    <path d="m16 9.5-2.5 2.5 2.5 2.5" />
+  {:else if name === 'panel-left-open'}
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M9 4v16" />
+    <path d="m13.5 9.5 2.5 2.5-2.5 2.5" />
   {/if}
 </svg>

@@ -97,6 +97,13 @@ func signAccessTokenJWT(ctx context.Context, issuer string, request op.TokenRequ
 		return "", errors.New("access token requires a DPoP binding")
 	}
 	claims := zoidc.NewAccessTokenClaims(issuer, request.GetSubject(), request.GetAudience(), exp, id, client.GetID(), client.ClockSkew())
+	// auth_time (RFC 9068 §2.2.1) is when the user signed in to the session behind the grant. A
+	// refresh keeps the original value, so a resource server can demand a recent sign-in.
+	if authenticated, ok := request.(interface{ GetAuthTime() time.Time }); ok {
+		if at := authenticated.GetAuthTime(); !at.IsZero() {
+			claims.AuthTime = zoidc.FromTime(at)
+		}
+	}
 	scopes := client.RestrictAdditionalAccessTokenScopes()(request.GetScopes())
 	claims.Scopes = scopes
 	var (

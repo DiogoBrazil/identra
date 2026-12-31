@@ -32,8 +32,8 @@
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   <input type="hidden" name="auth_request_id" value="{{.AuthRequestID}}">
   <div class="consent-actions">
-    <button class="btn btn-allow" type="submit" name="decision" value="allow">{{.Msg.ConsentAllowButton}}</button>
-    <button class="btn btn-secondary btn-deny" type="submit" name="decision" value="deny">{{.Msg.ConsentDenyButton}}</button>
+    <button class="btn btn-allow" type="submit" name="decision" value="allow" data-loading-text="{{.Msg.LoadingConsentAllow}}">{{.Msg.ConsentAllowButton}}</button>
+    <button class="btn btn-secondary btn-deny" type="submit" name="decision" value="deny" data-loading-text="{{.Msg.LoadingConsentDeny}}">{{.Msg.ConsentDenyButton}}</button>
   </div>
 </form>
 {{end}}

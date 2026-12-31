@@ -42,7 +42,7 @@ A prova é um JWT assinado pela chave DPoP. O Identra aceita exatamente estes ca
 
 | Parte | Campos |
 |---|---|
-| Cabeçalho | `typ: "dpop+jwt"`, `alg: "ES256"` e `jwk` com só `kty`, `crv`, `x`, `y` (a chave pública; nada de `kid`, `jku`, `x5c`) |
+| Cabeçalho | `typ: "dpop+jwt"`, `alg: "ES256"` e `jwk` contendo apenas `kty`, `crv`, `x`, `y` (o Identra recusa `ext`, `d`, `jku`, `x5u`, `x5c`, `crit` e `kid` no cabeçalho JWS externo; enviar só `kty`, `crv`, `x`, `y` evita rejeições com chaves exportadas pelo WebCrypto) |
 | Corpo | `jti` (aleatório, até 256 caracteres, uso único), `htm` (método), `htu` (URL sem query nem fragmento), `iat`, e, quando aplicável, `nonce` e `ath` (hash SHA-256 do token de acesso, base64url) |
 
 A prova vale por 60 segundos (com 5 s de tolerância de relógio) e não pode ser reutilizada.
@@ -92,19 +92,26 @@ Um ID token real do exemplo (valores locais e fictícios):
 }
 ```
 
-<Aside type="note" title="Onde estão o nome e o e-mail?">
+<Aside type="note" title="Onde estão o nome e o e-mail? E o que muda na renovação?">
 Por padrão, as declarações padrão (`name`, `email`...) ficam só no `/userinfo`. Para recebê-las no
 ID token, ative **Incluir declarações padrão no ID token** na aplicação.
+
+Em renovações (`grant_type=refresh_token`), o ID token emitido omite `nonce`, `acr` e `c_hash`
+(mantendo `iss`, `sub`, `aud`, `exp`, `iat`, `auth_time`, `azp`, `client_id`, `at_hash`, `sid` e
+`amr`). O exemplo `verifyIdToken()` já valida `alg: "ES256"`, `typ: "JWT"`, `kid`, `sub`, `iat`,
+`nbf`, `auth_time` (quando `max_age`), cache de JWKS com TTL/cooldown e consistência de `sub` na
+renovação.
 </Aside>
 
 <Shot name="client-edit-claims" alt="Seção Declarações do token da aplicação, com as caixas Incluir declarações padrão no ID token e Incluir declarações padrão no token de acesso, e o botão Adicionar declaração." />
 
 ## Dados do usuário: `/userinfo`
 
-`/userinfo` é um recurso protegido como qualquer API: exige `Authorization: DPoP` e uma prova com
-`ath`, assinada pela chave do token. Não exige nonce. Se `/userinfo` responder `401`, o exemplo
-tenta renovar o token e repete a chamada **uma vez**; se a renovação falhar, limpa a sessão local e
-sinaliza `login_required`.
+`/userinfo` é um recurso protegido como qualquer API: aceita `GET` ou `POST` com
+`Authorization: DPoP` e uma prova com `ath`, assinada pela chave do token (não exige nonce e recusa
+`?access_token=` na query). O exemplo inspeciona `WWW-Authenticate` em `401` (nunca renovando em
+`invalid_dpop_proof` ou `insufficient_user_authentication`) e confirma que `profile.sub` coincide
+com o `sub` do ID token da sessão (OIDC Core §5.3.4).
 
 <Snippet file="spa-typescript/src/oidc/client.ts" region="userinfo" />
 
@@ -119,7 +126,8 @@ sinaliza `login_required`.
 
 `email_verified` diz se o usuário confirmou o e-mail escolhido em
 **Atributo de e-mail** do domínio. Só aparece junto com `email`, e é `false` quando a declaração `email`
-vem de outro atributo.
+vem de outro atributo. Em domínios cujo login não é o e-mail, usuários podem entrar com
+`email_verified: false`: cheque a declaração antes de confiar no endereço.
 
 ## Onde guardar os tokens
 
@@ -144,6 +152,14 @@ proteja a página com CSP e sem scripts de terceiros desnecessários.
 - Guarde sempre o **novo** `refresh_token`. Reusar o anterior responde `invalid_grant` e revoga
   toda a família, encerrando a sessão desta aplicação (comportamento verificado).
 - Evite renovações simultâneas: o exemplo compartilha uma única requisição entre chamadas
-  concorrentes.
-- Sem refresh token, a sessão local expirada é descartada automaticamente ao pedir um token novo.
+  concorrentes e descarta respostas tardias caso um logout tenha começado durante o `refresh()`
+  (`sessionEpoch`).
+- Sem refresh token, `getAccessToken()` continua usando o access token enquanto ele não tiver
+  expirado (`expiresAt > Date.now()`) e só descarta a sessão local ao expirar (ou se detectar a
+  ausência da chave DPoP em IndexedDB).
 - `invalid_grant` significa que é preciso entrar de novo (sessão encerrada, expirada ou revogada).
+  Isso também acontece nas outras sessões quando o usuário troca a senha ou o e-mail de login.
+- **Múltiplas abas e IndexedDB:** o IndexedDB é compartilhado por origem. O exemplo isola a chave
+  DPoP por aba (`identra.dpop_key_id` em `sessionStorage`) com fallback em memória; em origens com
+  múltiplos emissores/`client_id`, inclua `(issuer, client_id)` no prefixo das chaves e sincronize
+  o logout entre abas via `BroadcastChannel` se desejar encerramento coordenado.

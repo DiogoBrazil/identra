@@ -3,7 +3,7 @@
 <p class="subtitle">{{.Msg.SignInSubtitle}}</p>
 
 {{if .Error}}
-<div class="alert alert-error" role="alert">
+<div class="alert alert-error" role="alert" data-dismissible="true">
   <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
     <path d="M12 9.5v4"/>
@@ -14,12 +14,12 @@
 {{if .EmailUnverified}}
 <form method="post" action="/realms/{{.RealmSlug}}/verify-email/resend" class="inline-form">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-  <button class="btn btn-secondary" type="submit">{{.Msg.VerifyResendButton}}</button>
+  <button class="btn btn-secondary" type="submit" data-loading-text="{{.Msg.LoadingResendVerify}}">{{.Msg.VerifyResendButton}}</button>
 </form>
 {{end}}
 {{end}}
 {{if .Success}}
-<div class="alert alert-success" role="status">
+<div class="alert alert-success" role="status" data-toast="true" data-toast-duration="3000">
   <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <circle cx="12" cy="12" r="9"/>
     <path d="m8.8 12.3 2.2 2.2 4.3-4.6"/>
@@ -43,12 +43,17 @@
     {{if .PasswordResetAvailable}}<a class="field-link" href="/realms/{{.RealmSlug}}/forgot-password{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.ForgotLink}}</a>{{end}}
   </div>
 
-  <button class="btn" type="submit">{{.Msg.SignInButton}}</button>
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingSignIn}}">{{.Msg.SignInButton}}</button>
 </form>
 
 {{if .SelfRegistrationEnabled}}
 <div class="footer-link">
   {{.Msg.NoAccountPrompt}} <a href="/realms/{{.RealmSlug}}/register{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.RegisterLink}}</a>
+</div>
+{{end}}
+{{if .VerificationResendAvailable}}
+<div class="footer-link login-aux-link">
+  <a href="/realms/{{.RealmSlug}}/resend-verification{{if .AuthRequestID}}?authRequestID={{.AuthRequestID}}{{end}}">{{.Msg.ResendVerifyLink}}</a>
 </div>
 {{end}}
 {{end}}

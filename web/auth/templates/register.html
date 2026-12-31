@@ -3,7 +3,7 @@
 <p class="subtitle">{{.Msg.SignInSubtitle}}</p>
 
 {{if .Error}}
-<div class="alert alert-error" role="alert">
+<div class="alert alert-error" role="alert" data-dismissible="true">
   <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
     <path d="M12 9.5v4"/>
@@ -13,9 +13,64 @@
 </div>
 {{end}}
 
-<form method="post" action="/realms/{{.RealmSlug}}/register">
+<form method="post" action="/realms/{{.RealmSlug}}/register"{{if .AvatarField}} enctype="multipart/form-data"{{end}}>
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   {{if .AuthRequestID}}<input type="hidden" name="auth_request_id" value="{{.AuthRequestID}}">{{end}}
+
+  {{if .AvatarField}}
+  <div class="field">
+    <div class="field-label-row">
+      <span class="field-label-text" id="label_register_avatar">{{.AvatarField.Label}}</span>
+      <span class="status-pill status-pill-neutral status-pill-xs">{{.Msg.AvatarOptionalBadge}}</span>
+    </div>
+    <div
+      class="avatar-picker avatar-picker-compact"
+      data-avatar-picker="register"
+      data-err-type="{{.Msg.AvatarUnsupportedFormatError}}"
+      data-err-size="{{.Msg.AvatarTooLargeError}}"
+      data-err-dims="{{.Msg.AvatarDimensionsError}}"
+      data-err-ratio="{{.Msg.AvatarRatioError}}"
+      data-err-invalid="{{.Msg.AvatarInvalidError}}"
+      data-status-selected="{{.Msg.AvatarSelectedStatus}}"
+    >
+      <div class="avatar-preview avatar-preview-sm" data-avatar-preview aria-hidden="true">
+        <img class="avatar-preview-img" data-avatar-img alt="" width="44" height="44" hidden>
+        <span class="avatar-preview-fallback" data-avatar-fallback>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M19 20v-1.5a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4V20"/>
+            <circle cx="12" cy="8" r="3.5"/>
+          </svg>
+        </span>
+      </div>
+      <div class="avatar-picker-body">
+        <div class="avatar-picker-controls">
+          <input
+            id="register_avatar"
+            name="avatar"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            class="avatar-file-input"
+            aria-labelledby="label_register_avatar"
+            aria-describedby="hint_register_avatar err_register_avatar"
+            data-avatar-input
+          >
+          <label for="register_avatar" class="btn btn-secondary btn-sm avatar-btn avatar-file-label">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            <span data-avatar-choose-text data-label-choose="{{.Msg.AvatarChooseButton}}" data-label-change="{{.Msg.AvatarChangeButton}}">{{.Msg.AvatarChooseButton}}</span>
+          </label>
+          <button type="button" class="btn btn-secondary btn-sm avatar-btn avatar-clear-btn" data-avatar-clear hidden>{{.Msg.AvatarClearSelectionButton}}</button>
+        </div>
+        <p class="hint avatar-status" data-avatar-status aria-live="polite" hidden></p>
+        <p class="avatar-error" id="err_register_avatar" data-avatar-error role="alert" hidden></p>
+      </div>
+    </div>
+    <span class="hint" id="hint_register_avatar">{{if .AvatarField.Description}}{{.AvatarField.Description}} {{end}}{{.Msg.AvatarFormatHint}}</span>
+  </div>
+  {{end}}
 
   {{range .Fields}}
   <div class="field">
@@ -43,7 +98,7 @@
   </div>
   {{end}}
 
-  <button class="btn" type="submit">{{.Msg.RegisterButton}}</button>
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingRegister}}">{{.Msg.RegisterButton}}</button>
 </form>
 
 <div class="footer-link">

@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -26,6 +28,7 @@ import (
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
 	cliententity "github.com/DiogoBrazil/identra/internal/domain/entities/client"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	oidcentity "github.com/DiogoBrazil/identra/internal/domain/entities/oidc"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
@@ -56,6 +59,8 @@ type OIDCRepository struct {
 	audit         inbound.AuditUseCase
 	dispatcher    outbound.BackChannelLogoutDispatcher
 	publicBaseURL string
+	// warnedClaims remembers which client and attribute pairs were already reported by warnBlockedClaims.
+	warnedClaims sync.Map
 }
 
 // NewOIDCRepository constructs a full PostgreSQL-backed OIDC repository.
@@ -718,12 +723,14 @@ func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID 
 	}
 
 	var scopes, audiences []string
-	var expiresAt, createdAt time.Time
+	var expiresAt, createdAt, authTime time.Time
 	var ownerClientID, dpopJKT string
 
+	// The session's auth_time never changes, and every token issued from the session (including
+	// through refresh) carries it, so it is the token's auth_time.
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, c.client_id, COALESCE(t.dpop_jkt, '')`+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID, &dpopJKT)
+			SELECT t.scopes, t.audiences, t.expires_at, t.created_at, c.client_id, COALESCE(t.dpop_jkt, ''), us.auth_time`+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(&scopes, &audiences, &expiresAt, &createdAt, &ownerClientID, &dpopJKT, &authTime)
 	})
 	if err != nil {
 		return errors.New("token inactive")
@@ -745,6 +752,7 @@ func (r *OIDCRepository) SetIntrospectionFromToken(ctx context.Context, realmID 
 	resp.Audience = audiences
 	resp.Expiration = zoidc.Time(expiresAt.Unix())
 	resp.IssuedAt = zoidc.Time(createdAt.Unix())
+	resp.AuthTime = zoidc.Time(authTime.Unix())
 	resp.JWTID = tokenID
 	resp.Claims = map[string]any{"cnf": map[string]string{"jkt": dpopJKT}}
 	return nil
@@ -874,10 +882,12 @@ func (r *OIDCRepository) TerminateSessionFromRequest(ctx context.Context, realmI
 	return redirectURI, nil
 }
 
-// activeSessionSQL is the SQL form of a usable sign-in: the user enabled and not locked, the session
-// neither revoked, expired nor idle, and a second factor in its AMR when the realm requires MFA. It
-// expects the aliases u (users), us (user_sessions) and rl (realms).
+// activeSessionSQL is the SQL form of a usable sign-in: the user enabled and not locked, verified
+// when the realm signs in with the e-mail, the session neither revoked, expired nor idle, and
+// a second factor in its AMR when the realm requires MFA. It expects the aliases u (users),
+// us (user_sessions) and rl (realms).
 const activeSessionSQL = `u.enabled AND (u.locked_until IS NULL OR u.locked_until <= clock_timestamp())
+			  AND (COALESCE(rl.settings->>'recovery_email_attribute', '') = '' OR rl.login_without_email OR u.email_verified_at IS NOT NULL)
 			  AND us.revoked_at IS NULL AND us.expires_at > clock_timestamp() AND us.idle_expires_at > clock_timestamp()
 			  AND (rl.settings->>'mfa_policy' IS DISTINCT FROM 'required' OR 'otp' = ANY(us.amr))`
 
@@ -988,14 +998,16 @@ func (r *OIDCRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.
 	var grantedScopes []string
 	var rawAttrs, rawSchema, rawRealm, rawClientSettings []byte
 	var emailVerified bool
+	var avatarPublicToken *string
+	var realmSlug string
 
 	err = database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		// The query also loads the (active) client, so token and client come from one snapshot.
-		dest := append([]any{&grantedScopes, &rawAttrs, &rawSchema, &rawRealm, &emailVerified}, clientScanTargets(&c, &rawClientSettings)...)
+		dest := append([]any{&grantedScopes, &rawAttrs, &rawSchema, &rawRealm, &emailVerified, &avatarPublicToken, &realmSlug}, clientScanTargets(&c, &rawClientSettings)...)
 		return tx.QueryRow(ctx, `
 			SELECT t.scopes, u.attributes,
 			       (SELECT s.definition FROM user_schema_versions s WHERE s.realm_id = u.realm_id AND s.status = 'published'),
-			       rl.settings, u.email_verified_at IS NOT NULL, `+clientColumnsC+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(dest...)
+			       rl.settings, u.email_verified_at IS NOT NULL, u.avatar_public_token, rl.slug, `+clientColumnsC+activeAccessTokenSQL, realmID, tokUUID, subUUID).Scan(dest...)
 	})
 	if err != nil {
 		return errors.New("access token inactive or user disabled")
@@ -1008,6 +1020,8 @@ func (r *OIDCRepository) SetUserinfoFromToken(ctx context.Context, realmID uuid.
 		return err
 	}
 	sub.EmailVerified = emailVerified
+	r.populateAvatarPublicURL(ctx, realmID, realmSlug, avatarPublicToken, &sub)
+	r.warnBlockedClaims(ctx, realmID, sub, c)
 	populateUserInfo(userinfo, sub, c, grantedScopes, cliententity.DestinationUserInfo)
 	return nil
 }
@@ -1047,21 +1061,57 @@ func (r *OIDCRepository) loadClaimSubject(ctx context.Context, realmID uuid.UUID
 	sub, err := reqmemo.Do(ctx, claimSubjectKey{realmID, subUUID}, func() (oidcentity.ClaimSubject, error) {
 		var rawAttrs, rawSchema, rawRealm []byte
 		var emailVerified bool
+		var avatarPublicToken *string
+		var realmSlug string
 		err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `
-			SELECT u.attributes, s.definition, rl.settings, u.email_verified_at IS NOT NULL FROM users u
+			SELECT u.attributes, s.definition, rl.settings, u.email_verified_at IS NOT NULL, u.avatar_public_token, rl.slug FROM users u
 			JOIN realms rl ON rl.id = u.realm_id
 			LEFT JOIN user_schema_versions s ON s.realm_id = u.realm_id AND s.status = 'published'
-			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema, &rawRealm, &emailVerified)
+			WHERE u.realm_id = $1 AND u.id = $2`, realmID, subUUID).Scan(&rawAttrs, &rawSchema, &rawRealm, &emailVerified, &avatarPublicToken, &realmSlug)
 		})
 		if err != nil {
 			return oidcentity.ClaimSubject{}, err
 		}
 		sub, err := oidcentity.DecodeClaimSubject(subUUID, rawAttrs, rawSchema, rawRealm)
 		sub.EmailVerified = emailVerified
+		if err == nil {
+			r.populateAvatarPublicURL(ctx, realmID, realmSlug, avatarPublicToken, &sub)
+		}
 		return sub, err
 	})
+	if err == nil {
+		r.warnBlockedClaims(ctx, realmID, sub, c)
+	}
 	return sub, c, err
+}
+
+func (r *OIDCRepository) populateAvatarPublicURL(ctx context.Context, realmID uuid.UUID, realmSlug string, avatarPublicToken *string, sub *oidcentity.ClaimSubject) {
+	if avatarPublicToken == nil || *avatarPublicToken == "" || sub.Schema == nil {
+		return
+	}
+	attr, ok := sub.Schema.AvatarAttribute()
+	if !ok || !attr.PublicURL {
+		return
+	}
+	issuer := ""
+	if rc, ok := oidcentity.RealmFromContext(ctx); ok && rc.ID == realmID && rc.Issuer != "" {
+		issuer = rc.Issuer
+	} else if r.publicBaseURL != "" && realmSlug != "" {
+		issuer = r.publicBaseURL + "/realms/" + realmSlug
+	}
+	sub.AvatarPublicURL = identityentity.AvatarPublicURL(issuer, *avatarPublicToken)
+}
+
+// warnBlockedClaims reports, once per process for each client and attribute, the mapped claims that are
+// withheld because users can edit their source. The value is never logged.
+func (r *OIDCRepository) warnBlockedClaims(ctx context.Context, realmID uuid.UUID, sub oidcentity.ClaimSubject, c cliententity.Client) {
+	for _, attr := range oidcentity.BlockedClaimSources(sub, c) {
+		if _, seen := r.warnedClaims.LoadOrStore(blockedClaimKey{realmID, c.ClientID, attr}, struct{}{}); !seen {
+			slog.WarnContext(ctx, "custom claim withheld: its source attribute is editable by users",
+				"realm_id", realmID, "client_id", c.ClientID, "attribute", attr)
+		}
+	}
 }
 
 // Memo keys for lookups repeated while one token response is built (see reqmemo).
@@ -1074,6 +1124,11 @@ type (
 	claimSubjectKey  struct{ realmID, userID uuid.UUID }
 	activeSigningKey struct{ realmID uuid.UUID }
 )
+
+type blockedClaimKey struct {
+	realmID             uuid.UUID
+	clientID, attribute string
+}
 
 func (r *OIDCRepository) clientByClientID(ctx context.Context, realmID uuid.UUID, clientID string) (cliententity.Client, error) {
 	return reqmemo.Do(ctx, clientIDKey{realmID, clientID}, func() (cliententity.Client, error) {

@@ -56,6 +56,11 @@ export function extractUserPrimaryLabel(user: User): { primary: string; secondar
   return { primary: shortID(user.id, 12) };
 }
 
+const NAME_PARTS: ReadonlyArray<readonly [string, string]> = [
+  ['given_name', 'family_name'],
+  ['first_name', 'last_name']
+];
+
 export function extractUserFullName(user: User, schemaAttrs: AttributeDefinition[] = []): string {
   const attrs = user.attributes ?? {};
   const candidates = ['full_name', 'name', 'display_name', 'nome_completo', 'nome'];
@@ -65,10 +70,15 @@ export function extractUserFullName(user: User, schemaAttrs: AttributeDefinition
       return val.trim();
     }
   }
-  const given = typeof attrs.given_name === 'string' ? attrs.given_name.trim() : '';
-  const family = typeof attrs.family_name === 'string' ? attrs.family_name.trim() : '';
-  if (given || family) {
-    return [given, family].filter(Boolean).join(' ');
+  // First and last name kept as separate attributes: join them (the first filled pair wins).
+  for (const [firstKey, lastKey] of NAME_PARTS) {
+    const firstVal = attrs[firstKey];
+    const lastVal = attrs[lastKey];
+    const first = typeof firstVal === 'string' ? firstVal.trim() : '';
+    const last = typeof lastVal === 'string' ? lastVal.trim() : '';
+    if (first || last) {
+      return [first, last].filter(Boolean).join(' ');
+    }
   }
   for (const a of schemaAttrs) {
     if (a.type === 'string' && !a.sensitive && /name|nome/i.test(a.name)) {

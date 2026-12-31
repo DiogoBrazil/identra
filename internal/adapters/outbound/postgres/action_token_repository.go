@@ -12,6 +12,7 @@ import (
 
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	"github.com/DiogoBrazil/identra/internal/infrastructure/database"
 )
 
@@ -79,6 +80,26 @@ func (r *ActionTokenRepository) ActionTokenValid(ctx context.Context, realmID uu
 	return ok, err
 }
 
+// lockActionTokenUserTx finds the user of a live token and locks them. The token itself is neither
+// locked nor consumed, so the caller checks it again when consuming it (see lockUserTx for the order).
+func lockActionTokenUserTx(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, purpose string, tokenHash []byte) (userID uuid.UUID, enabled bool, rawAttrs []byte, err error) {
+	err = tx.QueryRow(ctx, `
+		SELECT user_id FROM action_tokens
+		WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3
+		  AND consumed_at IS NULL AND expires_at > clock_timestamp()`, realmID, purpose, tokenHash).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return userID, false, nil, authentity.ErrActionTokenInvalid
+	}
+	if err != nil {
+		return userID, false, nil, err
+	}
+	enabled, rawAttrs, err = lockUserTx(ctx, tx, realmID, userID)
+	if errors.Is(err, identityentity.ErrUserNotFound) {
+		err = authentity.ErrActionTokenInvalid
+	}
+	return userID, enabled, rawAttrs, err
+}
+
 // ResetPassword consumes a reset token, replaces the password and ends every session. A token whose
 // recipient is no longer the user's recovery address (emailAttr) is refused: changing the address
 // retires links mailed to the old one. The e-mail is then marked verified, as the link proved it.
@@ -86,12 +107,21 @@ func (r *ActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.
 	var userID uuid.UUID
 	var targets []authentity.LogoutTarget
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
+		var err error
+		userID, _, _, err = lockActionTokenUserTx(ctx, tx, realmID, authentity.PurposePasswordReset, tokenHash)
+		if err != nil {
+			return err
+		}
+		// Whoever knew the old password may have requested it.
+		if _, err := cancelPendingEmailChangeTx(ctx, tx, realmID, userID, authentity.EmailChangeCancelledByPasswordReset); err != nil {
+			return err
+		}
 		var target *string
-		err := tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			UPDATE action_tokens SET consumed_at = clock_timestamp()
 			WHERE realm_id = $1 AND purpose = $2 AND token_hash = $3
 			  AND consumed_at IS NULL AND expires_at > clock_timestamp()
-			RETURNING user_id, target_value`, realmID, authentity.PurposePasswordReset, tokenHash).Scan(&userID, &target)
+			RETURNING target_value`, realmID, authentity.PurposePasswordReset, tokenHash).Scan(&target)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return authentity.ErrActionTokenInvalid
 		}
@@ -103,7 +133,7 @@ func (r *ActionTokenRepository) ResetPassword(ctx context.Context, realmID uuid.
 			var stillRecipient bool
 			err := tx.QueryRow(ctx, `
 				SELECT lower(btrim(COALESCE(attributes ->> $3, ''))) = lower($4)
-				FROM users WHERE realm_id = $1 AND id = $2 FOR UPDATE`,
+				FROM users WHERE realm_id = $1 AND id = $2`,
 				realmID, userID, emailAttr, *target).Scan(&stillRecipient)
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && !stillRecipient {
 				return authentity.ErrActionTokenInvalid

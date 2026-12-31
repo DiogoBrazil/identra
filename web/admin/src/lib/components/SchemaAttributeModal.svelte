@@ -1,14 +1,17 @@
 <script lang="ts">
   import {
+    IDENTITY_TYPES,
     LOGIN_TYPES,
     MAX_ARRAY,
     MAX_STRING,
     PRESETS,
     TEXT_TYPES,
     TYPE_OPTIONS,
+    UNIQUE_TYPES,
     attributeErrorDetails,
     blankAttribute,
     cloneEditable,
+    identityTypeOwner,
     toEditable,
     type AttrType,
     type EditableAttribute
@@ -45,6 +48,9 @@
   );
   const errors = $derived(attributeErrorDetails(draft, [...others, draft]));
   const hasErrors = $derived(errors.all.length > 0);
+  const currentLogin = $derived(others.find((a) => a.def.login_identifier));
+  const isIdentityType = $derived(IDENTITY_TYPES.includes(draft.def.type));
+  const isAvatarType = $derived(draft.def.type === 'avatar');
   const existingNames = $derived(new Set(existingAttrs.map((a) => a.def.name)));
 
   export function openCreate(newKey: number, nextOrder: number) {
@@ -63,14 +69,27 @@
 
   function applyPreset(partial: Partial<AttributeDefinition> & { name: string; label: string; type: AttrType }) {
     const base = { ...blankAttribute(draft.def.display_order), ...partial };
+    // Presets never take the login over from an attribute that already has it.
+    if (currentLogin) base.login_identifier = false;
     draft = toEditable(base, false, draft.key);
   }
 
   function setType(t: AttrType) {
     draft.def.type = t;
+    if (t === 'avatar') {
+      draft.def.required = false;
+      draft.def.unique = false;
+      draft.def.login_identifier = false;
+      draft.def.searchable = false;
+      draft.def.sensitive = false;
+      draft.def.verification_required = false;
+      return;
+    }
     if (!LOGIN_TYPES.includes(t)) draft.def.login_identifier = false;
-    if (!TEXT_TYPES.includes(t)) draft.def.unique = false;
+    if (IDENTITY_TYPES.includes(t)) draft.def.unique = true;
+    else if (!UNIQUE_TYPES.includes(t)) draft.def.unique = false;
     if (t !== 'email' && t !== 'phone') draft.def.verification_required = false;
+    delete draft.def.public_url;
   }
 
   function setLoginIdentifier(on: boolean) {
@@ -128,21 +147,22 @@
 >
   <form id="schema-attr-form" onsubmit={handleSubmit} class="space-y-4">
     {#if isNew}
-      <div class="rounded-lg border border-[#e3e2db] bg-[#f6f6f3] p-3 space-y-2">
+      <div class="rounded-lg border border-edge bg-canvas p-3 space-y-2">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-[#4a4f57]">Modelos rápidos</span>
-          <span class="text-[11px] text-[#656b75]">Preenche os campos automaticamente</span>
+          <span class="text-xs font-semibold text-ink-secondary">Modelos rápidos</span>
+          <span class="text-[11px] text-ink-muted">Preenche os campos automaticamente</span>
         </div>
         <div class="flex flex-wrap gap-1.5">
           {#each PRESETS as preset (preset.id)}
-            {@const alreadyUsed = existingNames.has(preset.def.name)}
+            {@const typeOwner = identityTypeOwner(preset.def.type, others)}
+            {@const alreadyUsed = existingNames.has(preset.def.name) || Boolean(typeOwner)}
             <button
               type="button"
               disabled={alreadyUsed}
               onclick={() => applyPreset(preset.def)}
-              title={alreadyUsed ? `"${preset.def.name}" já está definido` : `Aplicar modelo ${preset.def.label}`}
-              class={`btn btn-sm min-block-size-8 py-1 px-2.5 text-xs ${
-                alreadyUsed ? 'btn-ghost text-[#656b75]' : 'btn-secondary'
+              title={typeOwner ? `"${typeOwner.def.name}" já é do tipo ${preset.def.label}` : alreadyUsed ? `"${preset.def.name}" já está definido` : `Aplicar modelo ${preset.def.label}`}
+              class={`btn btn-sm min-h-8 py-1 px-2.5 text-xs ${
+                alreadyUsed ? 'btn-ghost text-ink-muted' : 'btn-secondary'
               }`}
             >
               <span>{preset.buttonLabel}</span>
@@ -253,7 +273,8 @@
               onchange={(e) => setType((e.currentTarget as HTMLSelectElement).value as AttrType)}
             >
               {#each TYPE_OPTIONS as opt (opt.value)}
-                <option value={opt.value}>{opt.label}</option>
+                {@const owner = identityTypeOwner(opt.value, others)}
+                <option value={opt.value} disabled={Boolean(owner)}>{opt.label}{owner ? ` (já usado em ${owner.def.name || owner.def.label})` : ''}</option>
               {/each}
             </select>
             {#if draft.published}<span class="field-hint mt-1">Imutável após publicação.</span>{/if}
@@ -276,39 +297,53 @@
     <!-- Tab 2: Rules & Visibility -->
     <div role="tabpanel" aria-labelledby="attr-tab-rules" hidden={activeTab !== 'rules'}>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-        <fieldset class="rounded-lg border border-[#e3e2db] p-3.5 space-y-1">
-          <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <fieldset class="rounded-lg border border-edge p-3.5 space-y-1">
+          <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Regras de negócio e segurança
           </legend>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.required} disabled={draft.def.login_identifier} />
-            <span>Obrigatório</span>
+            <input type="checkbox" bind:checked={draft.def.required} disabled={draft.def.login_identifier || isAvatarType} />
+            <span>Obrigatório{isAvatarType ? ' (foto de perfil é sempre opcional)' : ''}</span>
           </label>
           <label class="check-option">
             <input
               type="checkbox"
-              bind:checked={draft.def.unique}
-              disabled={draft.def.login_identifier || !TEXT_TYPES.includes(draft.def.type)}
+              checked={draft.def.unique || isIdentityType}
+              onchange={(e) => { draft.def.unique = (e.currentTarget as HTMLInputElement).checked; }}
+              disabled={draft.def.login_identifier || isIdentityType || isAvatarType || !UNIQUE_TYPES.includes(draft.def.type)}
             />
-            <span>Valor único no domínio de identidade</span>
+            <span>Valor único no domínio de identidade{isIdentityType ? ' (sempre, neste tipo)' : ''}</span>
           </label>
           <label class="check-option">
             <input
               type="checkbox"
               checked={draft.def.login_identifier}
-              disabled={!LOGIN_TYPES.includes(draft.def.type)}
+              disabled={!LOGIN_TYPES.includes(draft.def.type) || isAvatarType}
               onchange={(e) => setLoginIdentifier((e.currentTarget as HTMLInputElement).checked)}
             />
             <span>Identificador de login</span>
           </label>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.searchable} />
+            <input type="checkbox" bind:checked={draft.def.searchable} disabled={isAvatarType} />
             <span>Pesquisável na administração</span>
           </label>
           <label class="check-option">
-            <input type="checkbox" bind:checked={draft.def.sensitive} />
-            <span>Sensível (nunca exportado em tokens)</span>
+            <input type="checkbox" bind:checked={draft.def.sensitive} disabled={isAvatarType} />
+            <span>Sensível (nunca exportado em tokens){isAvatarType ? ' — controlado pela opção de URL externa abaixo' : ''}</span>
           </label>
+          {#if isAvatarType}
+            <label class="check-option">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.def.public_url)}
+                onchange={(e) => { draft.def.public_url = (e.currentTarget as HTMLInputElement).checked; }}
+              />
+              <span>Disponibilizar URL externa para aplicações (<code class="code-pill">avatar.url</code> e claim OIDC <code class="code-pill">picture</code>)</span>
+            </label>
+            <p class="pt-1 text-xs text-ink-muted leading-relaxed">
+              Gera uma URL com token aleatório de 256 bits (sem expor o ID do usuário) para uso em <code class="code-pill">&lt;img src&gt;</code>. A URL rotaciona a cada nova foto e é revogada imediatamente ao remover a foto ou desmarcar esta opção.
+            </p>
+          {/if}
           {#if draft.def.type === 'email' || draft.def.type === 'phone'}
             <label class="check-option">
               <input type="checkbox" bind:checked={draft.def.verification_required} />
@@ -317,8 +352,8 @@
           {/if}
         </fieldset>
 
-        <fieldset class="rounded-lg border border-[#e3e2db] p-3.5 space-y-1">
-          <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-[#656b75]">
+        <fieldset class="rounded-lg border border-edge p-3.5 space-y-1">
+          <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Visibilidade nas páginas do usuário
           </legend>
           <label class="check-option">
@@ -350,8 +385,11 @@
             />
             <span>Usuário pode editar</span>
           </label>
-          <p class="pt-2 text-xs text-[#656b75] leading-relaxed">
-            Campos marcados como identificadores de login tornam-se automaticamente obrigatórios e únicos no domínio de identidade.
+          <p class="pt-2 text-xs text-ink-muted leading-relaxed">
+            O domínio tem um único identificador de login, sempre obrigatório e único.
+            {#if currentLogin}
+              Hoje é "{currentLogin.def.name || currentLogin.def.label}"; marcar este atributo o substitui.
+            {/if}
           </p>
         </fieldset>
       </div>
@@ -464,6 +502,12 @@
               />
             </div>
           </div>
+        {:else if draft.def.type === 'avatar'}
+          <Alert
+            tone="info"
+            title="Validação e enquadramento automáticos"
+            message="Aceita PNG, JPEG ou WebP de até 2 MiB (detectado pela assinatura do arquivo), com lados entre 64 e 4096 px e proporção máxima de 3:1. O servidor corrige a orientação EXIF, faz recorte quadrado centralizado, redimensiona para até 256×256 px e regrava como PNG limpo."
+          />
         {:else}
           <Alert
             tone="info"

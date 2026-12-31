@@ -259,3 +259,59 @@ func TestDocsPortalIsPublicOnBothHostsAndKeepsItsOwnCSP(t *testing.T) {
 		}
 	}
 }
+
+func TestAvatarRoutesBodyLimitIsolation(t *testing.T) {
+	echoRead := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf [64 * 1024]byte
+		for {
+			_, err := r.Body.Read(buf[:])
+			if err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					return
+				}
+				break
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	router := NewRouter(Dependencies{
+		OIDCHandler: echoRead,
+		RegisterAPI: func(mux *http.ServeMux) {
+			mux.Handle("/api/v1/admin/", echoRead)
+		},
+	})
+
+	payload15MiB := make([]byte, 1536*1024)
+	payload3MiB := make([]byte, 3*1024*1024)
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   []byte
+		want   int
+	}{
+		{"register accepts 1.5 MiB", http.MethodPost, "/realms/acme/register", payload15MiB, http.StatusOK},
+		{"register rejects 3 MiB", http.MethodPost, "/realms/acme/register", payload3MiB, http.StatusRequestEntityTooLarge},
+		{"account avatar accepts 1.5 MiB", http.MethodPost, "/realms/acme/account/avatar", payload15MiB, http.StatusOK},
+		{"account avatar rejects 3 MiB", http.MethodPost, "/realms/acme/account/avatar", payload3MiB, http.StatusRequestEntityTooLarge},
+		{"admin user avatar accepts 1.5 MiB", http.MethodPut, "/api/v1/admin/realms/r1/users/u1/avatar", payload15MiB, http.StatusOK},
+		{"admin user avatar rejects 3 MiB", http.MethodPut, "/api/v1/admin/realms/r1/users/u1/avatar", payload3MiB, http.StatusRequestEntityTooLarge},
+		{"login stays capped at 1 MiB", http.MethodPost, "/realms/acme/login", payload15MiB, http.StatusRequestEntityTooLarge},
+		{"account profile stays capped at 1 MiB", http.MethodPost, "/realms/acme/account/profile", payload15MiB, http.StatusRequestEntityTooLarge},
+		{"admin realm logo stays capped at 1 MiB", http.MethodPut, "/api/v1/admin/realms/r1/logo", payload15MiB, http.StatusRequestEntityTooLarge},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, bytes.NewReader(tc.body))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("%s %s returned %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+			}
+		})
+	}
+}

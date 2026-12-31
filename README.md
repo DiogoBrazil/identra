@@ -22,10 +22,11 @@ Identra handles centralized authentication, Single Sign-On, dynamic realm user d
   - Service accounts: `client_credentials` grant for confidential clients with admin-granted permissions, used to call the per-realm management API (`/realms/{slug}/api/v1`, documented in [api/management-openapi.yaml](api/management-openapi.yaml)). See the [application integration guide](docs/INTEGRACAO-OIDC.md) and "Integrating an external API" in [docs/OPERATIONS.md](docs/OPERATIONS.md).
   - Per-session RP-Initiated Logout that revokes the session's tokens across clients, explicit "end all sessions", and SSRF-safe Back-Channel Logout
 - **Adaptive Identity & MFA**:
+  - One attribute at most of each identity type per realm (e-mail, phone, CPF, numeric or alphanumeric CNPJ), always unique within it, and a single login identifier
   - Dynamic per-realm user profiles validated with compiled JSON Schema Draft 2020-12 (`additionalProperties: false`), NFKC normalization, RE2 patterns, and atomic uniqueness enforcement
   - Argon2id password hashing + constant-time dummy verification
   - TOTP MFA (`last_timestep` anti-replay protection), single-use SHA-256 recovery codes, and step-up re-authentication on `/account` (current password for first TOTP enrollment; current password plus an active TOTP or recovery code when changing login identifiers, recovery e-mail, or TOTP)
-  - Mandatory e-mail verification before sign-in (self-registration sets the password through the verification link; administrators can create users already verified)
+  - Mandatory e-mail verification before sign-in in realms that sign in with the e-mail (self-registration sets the password through the verification link; administrators can create users already verified)
   - Self-service password reset by e-mail—sent only to verified recovery addresses (instance SMTP, see [docs/OPERATIONS.md](docs/OPERATIONS.md)) via an encrypted transactional outbox with TLS delivery and exponential backoff
   - Optional per-realm account self-deletion (`self_deletion_enabled`, opt-in) requiring password + MFA, revoking sessions/tokens, and dispatching Back-Channel Logout
   - Hybrid Token Bucket / GCRA rate limiting (`golang.org/x/time/rate` in 64-shard memory + PostgreSQL `rate_limit_buckets` shared across instances for critical auth/MFA/SMTP flows, fail-closed `503` on store outage)

@@ -25,7 +25,10 @@ import (
 	"github.com/DiogoBrazil/identra/internal/shared/correlation"
 )
 
-var _ inbound.AuthUseCase = (*Service)(nil)
+var (
+	_ inbound.AuthUseCase                = (*Service)(nil)
+	_ inbound.SelfRegistrationWithAvatar = (*Service)(nil)
+)
 
 // ServiceDeps groups explicit dependencies for constructing an auth Service without setters.
 type ServiceDeps struct {
@@ -194,6 +197,10 @@ func (s *Service) AuthenticatePassword(ctx context.Context, rl realmentity.Realm
 }
 
 func (s *Service) RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs map[string]any, clientIP, authRequestID string) (identityentity.User, error) {
+	return s.RegisterSelfWithAvatar(ctx, rl, attrs, nil, clientIP, authRequestID)
+}
+
+func (s *Service) RegisterSelfWithAvatar(ctx context.Context, rl realmentity.Realm, attrs map[string]any, rawAvatar []byte, clientIP, authRequestID string) (identityentity.User, error) {
 	if !rl.Settings.SelfRegistrationEnabled || s.verify == nil || !s.verify.CanSend(rl) {
 		return identityentity.User{}, authentity.ErrRegistrationDisabled
 	}
@@ -211,7 +218,7 @@ func (s *Service) RegisterSelf(ctx context.Context, rl realmentity.Realm, attrs 
 		return identityentity.User{}, authentity.ErrNoEmailAddress
 	}
 
-	user, err := s.identity.CreateUser(ctx, rl.ID, "self_registration", nil, attrs, "")
+	user, err := s.identity.CreateUserWithOptions(ctx, rl.ID, "self_registration", nil, attrs, "", inbound.CreateUserOptions{RawAvatar: rawAvatar})
 	if err != nil {
 		return identityentity.User{}, err
 	}
@@ -228,6 +235,9 @@ func (s *Service) CompleteMFALogin(ctx context.Context, rl realmentity.Realm, us
 	}
 	if !user.CanSignInAt(s.now()) {
 		return authentity.AuthResult{}, authentity.ErrInvalidCredentials
+	}
+	if authentity.EmailVerificationRequired(rl) && !user.EmailVerified() {
+		return authentity.AuthResult{User: user}, authentity.ErrEmailNotVerified
 	}
 	return s.issueSessionWithAMR(ctx, rl, user, userAgent, "", "", []string{"pwd", "otp"}, "urn:identra:acr:mfa")
 }
@@ -266,20 +276,26 @@ func (s *Service) ChallengeBinding(ctx context.Context, realmID, userID uuid.UUI
 }
 
 func (s *Service) VerifyCurrentPassword(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, password string) error {
+	_, err := s.verifiedPasswordHash(ctx, rl, userID, password)
+	return err
+}
+
+// verifiedPasswordHash checks the current password and returns the stored hash it matched.
+func (s *Service) verifiedPasswordHash(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, password string) (string, error) {
 	lease, err := s.allowPasswordCheck(ctx, rl.ID, userID, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	storedHash, err := s.repo.GetPasswordCredential(ctx, rl.ID, userID)
 	if err != nil {
-		return authentity.ErrInvalidCredentials
+		return "", authentity.ErrInvalidCredentials
 	}
 	ok, err := s.hasher.Verify(ctx, password, storedHash)
 	if err != nil || !ok {
-		return authentity.ErrInvalidCredentials
+		return "", authentity.ErrInvalidCredentials
 	}
 	_ = lease.Refund(ctx)
-	return nil
+	return storedHash, nil
 }
 
 func (s *Service) EnrollAccountTOTP(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, accountName, currentPassword, code string) error {
@@ -328,13 +344,27 @@ func (s *Service) proveFactorOwner(ctx context.Context, rl realmentity.Realm, us
 // ReauthenticateForSensitiveChange enforces step-up before a self-service change that could let a
 // stolen session permanently take over the account (V-2): changing the login identifier / recovery
 // e-mail. It requires the account password, plus a current TOTP code when a second factor is active.
-func (s *Service) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) error {
+//
+// It fails when the second-factor state cannot be read: falling back to the password alone would drop
+// the factor exactly when it cannot be checked.
+func (s *Service) ReauthenticateForSensitiveChange(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, currentPassword, code string) (authentity.ReauthProof, error) {
+	var totp authentity.TOTPStatus
 	if s.mfa != nil {
-		if st, err := s.mfa.Status(ctx, rl.ID, userID); err == nil && st.Enabled {
-			return s.proveFactorOwner(ctx, rl, userID, currentPassword, code)
+		var err error
+		if totp, err = s.mfa.Status(ctx, rl.ID, userID); err != nil {
+			return authentity.ReauthProof{}, fmt.Errorf("read second factor status: %w", err)
 		}
 	}
-	return s.VerifyCurrentPassword(ctx, rl, userID, currentPassword)
+	hash, err := s.verifiedPasswordHash(ctx, rl, userID, currentPassword)
+	if err != nil {
+		return authentity.ReauthProof{}, err
+	}
+	if totp.Enabled {
+		if err := s.mfa.VerifySecondFactor(ctx, rl.ID, userID, code); err != nil {
+			return authentity.ReauthProof{}, err
+		}
+	}
+	return authentity.ReauthProof{PasswordHash: hash, TOTP: totp}, nil
 }
 
 func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, rawSessionToken string) (authentity.Session, identityentity.User, error) {
@@ -347,6 +377,9 @@ func (s *Service) ValidateSession(ctx context.Context, rl realmentity.Realm, raw
 	}
 	now := s.now()
 	if sess.RevokedAt != nil || now.After(sess.ExpiresAt) || now.After(sess.IdleExpiresAt) || !user.CanSignInAt(now) {
+		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
+	}
+	if authentity.EmailVerificationRequired(rl) && !user.EmailVerified() {
 		return authentity.Session{}, identityentity.User{}, authentity.ErrSessionInvalid
 	}
 	if rl.Settings.MFARequired() && !slices.Contains(sess.AMR, "otp") {

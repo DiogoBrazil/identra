@@ -55,8 +55,13 @@ distintas: o Identra recusa o mesmo material em duas finalidades.
 6. A resposta traz `token_type=DPoP`. Valide o ID token: assinatura ES256 pelo JWKS, `iss`,
    `aud = client_id`, `nonce`, `exp`.
 
-Para browsers, `oidc-client-ts` 3.x com `dpop: { bind_authorization_code: true, store: new
-IndexedDbDPoPStore() }` implementa os passos 1–6 (ver `api-to-test/web/src/auth/oidcConfig.ts`).
+Para browsers, `oidc-client-ts` (verificada da `v3.1.0` à `v3.5.0`) com
+`dpop: { bind_authorization_code: true, store: new IndexedDbDPoPStore() }` tem **compatibilidade
+parcial**: cobre os passos 1–5 (PKCE, `dpop_jkt`, `DPoP-Nonce` e refresh), mas até a `v3.5.0`
+exige `loadUserInfo: false` (o `UserInfoService` envia `Bearer`, issue `#2182`), normalização manual
+de `htu`/`htm` antes de `userManager.dpopProof()` e validação complementar de assinatura `ES256` do
+ID token via JWKS quando exigida. Para uma referência completa sem lacunas, veja
+`examples/spa-typescript/` ou `oauth4webapi` + `jose`.
 A origem da SPA precisa estar em **Origens permitidas (CORS)** do client. O Identra expõe
 `DPoP-Nonce` e `WWW-Authenticate` ao JavaScript.
 
@@ -101,7 +106,8 @@ DPoP: <proof nova: htm, htu (sem query), iat, jti, ath = base64url(SHA-256(acces
 O resource server deve:
 
 1. validar o token: assinatura ES256 pelo JWKS (ou introspecção), `typ at+jwt`, `iss`, `aud`
-   contendo o identificador da API, `exp` e `nbf`, `client_id` permitido;
+   contendo o identificador da API, `exp` e `nbf`, `client_id` permitido; `auth_time`, quando a
+   operação exige login recente (ausente em tokens de conta de serviço; a renovação mantém o valor);
 2. exigir `cnf.jkt` e verificar a proof: assinatura, chave igual a `cnf.jkt`, `htm`, `htu`
    calculado a partir da **origem pública configurada da API** (nunca de `Host` ou
    `X-Forwarded-*`), `iat`, `ath` e `jti` não usado, num armazenamento compartilhado pelas
@@ -154,3 +160,11 @@ O api-to-test implementa este fluxo em `internal/adapters/identra/management.go`
 | `400` em caminho com `//`, `%2F`, `..` | Alvo ambíguo: o Identra não normaliza caminhos. |
 | `429` | Limite de taxa excedido (políticas por endpoint combinando `ip_prefix` e dimensões individualizadas como `client_id` ou `sub`, com separação leitura/escrita na API de gestão e contadores compartilhados em PostgreSQL nos fluxos críticos de login/MFA/SMTP). Respeite o header dinâmico `Retry-After`. |
 | `503` | Banco indisponível, prazo de 20 s excedido ou indisponibilidade do store fail-closed de rate limiting em PostgreSQL (`temporarily_unavailable`). Tente de novo com credenciais novas. |
+
+### Alteração de e-mail pelo usuário e impacto em claims/sessões
+
+- A claim permanente `sub` (`user.id`) **nunca muda** quando o usuário altera seu e-mail no portal `/account`.
+- Enquanto a alteração está pendente de confirmação, `/userinfo`, ID tokens e novos access tokens continuam emitindo o e-mail atual, com o `email_verified` que ele já tinha.
+- Após a confirmação atômica do novo e-mail, `/userinfo` e novos tokens emitem imediatamente o novo endereço com `email_verified: true`. Em domínios com login por e-mail, todas as sessões e refresh tokens de outros dispositivos (ou todas as sessões, caso confirmado em outro navegador) são revogados atomicamente com envio de **OIDC Back-Channel Logout** aos clientes cadastrados; tokens de acesso opacos e `/introspect` refletem a revogação na hora (JWTs `at+jwt` validados localmente expiram ao fim do TTL curto).
+- Quando o domínio usa outro campo de login (por exemplo, CPF), a troca de e-mail não encerra sessões nem tokens, e um usuário **pode autenticar com `email_verified: false`**. Não use `email` para autorizar ou vincular contas sem checar essa claim. Em domínios com login por e-mail, só entra quem já verificou o endereço.
+- `claim_mappings` personalizados não emitem atributos que o próprio usuário edita, para que ele não escolha valores usados em autorização. A exceção é o atributo de e-mail do domínio, emitido só quando verificado. Se uma claim personalizada deixou de aparecer após a atualização, procure no log o aviso com o client e o atributo e desmarque a edição pelo usuário.

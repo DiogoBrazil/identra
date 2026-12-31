@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon, { type IconName } from './Icon.svelte';
+  import Spinner from './Spinner.svelte';
 
   export type IconActionVariant = 'default' | 'brand' | 'warning' | 'success' | 'danger';
 
@@ -8,6 +9,7 @@
     label: string;
     variant?: IconActionVariant;
     disabled?: boolean;
+    loading?: boolean;
     href?: string;
     target?: string;
     onclick?: (e: MouseEvent) => void;
@@ -18,10 +20,13 @@
     label,
     variant = 'default',
     disabled = false,
+    loading = false,
     href,
     target,
     onclick
   }: Props = $props();
+
+  const effectiveDisabled = $derived(disabled || loading);
 
   const uid = $props.id();
   const tooltipId = `tt-${uid}`;
@@ -55,7 +60,7 @@
     clearTimeout(hideTimer);
     wrapEl?.removeAttribute('data-dismissed');
     if (!hasPopoverSupport() || !hasAnchorPositioning() || hasNativeInterestFor() || !tooltipEl || !triggerEl) return;
-    if (disabled) return;
+    if (effectiveDisabled) return;
     try {
       if (!tooltipEl.matches(':popover-open')) {
         (tooltipEl as HTMLElement & { showPopover: (opts?: { source?: Element }) => void }).showPopover({
@@ -115,7 +120,7 @@
 </script>
 
 <span bind:this={wrapEl} class="icon-action-wrap">
-  {#if href && !disabled}
+  {#if href && !effectiveDisabled}
     <a
       bind:this={triggerEl}
       {href}
@@ -137,7 +142,8 @@
     <button
       bind:this={triggerEl}
       type="button"
-      {disabled}
+      disabled={effectiveDisabled}
+      aria-busy={loading ? 'true' : undefined}
       aria-label={label}
       {...({ interestfor: tooltipId } as Record<string, string>)}
       onmouseenter={showTooltip}
@@ -148,7 +154,11 @@
       {onclick}
       class={`icon-action-btn ${variantClasses[variant]}`}
     >
-      <Icon name={icon} size={15} />
+      {#if loading}
+        <Spinner size="xs" tone="current" decorative />
+      {:else}
+        <Icon name={icon} size={15} />
+      {/if}
     </button>
   {/if}
 

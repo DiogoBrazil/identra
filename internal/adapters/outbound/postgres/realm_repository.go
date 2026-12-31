@@ -48,10 +48,10 @@ func (r *RealmRepository) CreateWithKey(ctx context.Context, realm realmentity.R
 		err := tx.QueryRow(ctx, `
 			INSERT INTO realms (id, slug, display_name, subtitle, status, settings, theme)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
-			RETURNING id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+			RETURNING id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 		`, realm.ID, realm.Slug, realm.DisplayName, realm.Subtitle, string(realm.Status), settingsJSON, themeJSON).Scan(
 			&created.ID, &created.Slug, &created.DisplayName, &created.Subtitle, &created.Status,
-			&rawSettings, &rawTheme, &logoSHA, &created.Version, &created.CreatedAt, &created.UpdatedAt,
+			&rawSettings, &rawTheme, &logoSHA, &created.LoginWithoutEmail, &created.Version, &created.CreatedAt, &created.UpdatedAt,
 		)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -93,14 +93,14 @@ func (r *RealmRepository) CreateWithKey(ctx context.Context, realm realmentity.R
 
 func (r *RealmRepository) GetByID(ctx context.Context, id uuid.UUID) (realmentity.Realm, error) {
 	return scanRealm(database.Reader(ctx, r.pool).QueryRow(ctx, `
-		SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+		SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 		FROM realms WHERE id = $1
 	`, id))
 }
 
 func (r *RealmRepository) GetBySlug(ctx context.Context, slug string) (realmentity.Realm, error) {
 	return scanRealm(database.Reader(ctx, r.pool).QueryRow(ctx, `
-		SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+		SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 		FROM realms WHERE slug = $1
 	`, slug))
 }
@@ -126,7 +126,7 @@ func (r *RealmRepository) GetActiveBySlug(ctx context.Context, slug string) (oid
 
 func (r *RealmRepository) List(ctx context.Context, limit, offset int) ([]realmentity.Realm, error) {
 	rows, err := database.Reader(ctx, r.pool).Query(ctx, `
-		SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+		SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 		FROM realms ORDER BY created_at DESC LIMIT $1 OFFSET $2
 	`, limit, offset)
 	if err != nil {
@@ -141,7 +141,7 @@ func (r *RealmRepository) ListByIDs(ctx context.Context, ids []uuid.UUID, limit,
 		return []realmentity.Realm{}, nil
 	}
 	rows, err := database.Reader(ctx, r.pool).Query(ctx, `
-		SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+		SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 		FROM realms WHERE id = ANY($1) ORDER BY created_at DESC LIMIT $2 OFFSET $3
 	`, ids, limit, offset)
 	if err != nil {
@@ -155,7 +155,7 @@ func (r *RealmRepository) Update(ctx context.Context, params outbound.RealmUpdat
 	var updated realmentity.Realm
 	err := database.WithinRealmTx(ctx, r.pool, params.ID, func(tx pgx.Tx) error {
 		cur, err := scanRealm(tx.QueryRow(ctx, `
-			SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+			SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 			FROM realms WHERE id = $1 FOR UPDATE
 		`, params.ID))
 		if err != nil {
@@ -196,10 +196,10 @@ func (r *RealmRepository) Update(ctx context.Context, params outbound.RealmUpdat
 			UPDATE realms
 			SET display_name = $1, subtitle = $2, status = $3, settings = $4, theme = $5, version = version + 1, updated_at = NOW()
 			WHERE id = $6 AND version = $7
-			RETURNING id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+			RETURNING id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 		`, cur.DisplayName, cur.Subtitle, string(cur.Status), settingsJSON, themeJSON, params.ID, params.ExpectedVersion).Scan(
 			&updated.ID, &updated.Slug, &updated.DisplayName, &updated.Subtitle, &updated.Status,
-			&rawSettings, &rawTheme, &logoSHA, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt,
+			&rawSettings, &rawTheme, &logoSHA, &updated.LoginWithoutEmail, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -232,7 +232,7 @@ func (r *RealmRepository) Disable(ctx context.Context, id uuid.UUID, expectedVer
 func (r *RealmRepository) Delete(ctx context.Context, id uuid.UUID, expectedVersion int, auditEvent auditentity.Event) error {
 	return database.WithinRealmTx(ctx, r.pool, id, func(tx pgx.Tx) error {
 		cur, err := scanRealm(tx.QueryRow(ctx, `
-			SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+			SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 			FROM realms WHERE id = $1 FOR UPDATE
 		`, id))
 		if err != nil {
@@ -295,7 +295,7 @@ func scanRealm(row pgx.Row) (realmentity.Realm, error) {
 	var logoSHA *string
 	err := row.Scan(
 		&out.ID, &out.Slug, &out.DisplayName, &out.Subtitle, &out.Status,
-		&rawSettings, &rawTheme, &logoSHA, &out.Version, &out.CreatedAt, &out.UpdatedAt,
+		&rawSettings, &rawTheme, &logoSHA, &out.LoginWithoutEmail, &out.Version, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -317,7 +317,7 @@ func collectRealms(rows pgx.Rows) ([]realmentity.Realm, error) {
 		var logoSHA *string
 		if err := rows.Scan(
 			&item.ID, &item.Slug, &item.DisplayName, &item.Subtitle, &item.Status,
-			&rawSettings, &rawTheme, &logoSHA, &item.Version, &item.CreatedAt, &item.UpdatedAt,
+			&rawSettings, &rawTheme, &logoSHA, &item.LoginWithoutEmail, &item.Version, &item.CreatedAt, &item.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan realm row: %w", err)
 		}
@@ -373,7 +373,7 @@ func (r *RealmRepository) RemoveLogo(ctx context.Context, realmID uuid.UUID, exp
 	var previous string
 	err := database.WithinRealmTx(ctx, r.pool, realmID, func(tx pgx.Tx) error {
 		cur, err := scanRealm(tx.QueryRow(ctx, `
-			SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+			SELECT id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 			FROM realms WHERE id = $1 FOR UPDATE
 		`, realmID))
 		if err != nil {
@@ -425,7 +425,7 @@ func bumpLogoDigest(ctx context.Context, tx pgx.Tx, realmID uuid.UUID, expectedV
 	updated, err := scanRealm(tx.QueryRow(ctx, `
 		UPDATE realms SET logo_sha256 = $1, version = version + 1, updated_at = NOW()
 		WHERE id = $2 AND version = $3
-		RETURNING id, slug, display_name, subtitle, status, settings, theme, logo_sha256, version, created_at, updated_at
+		RETURNING id, slug, display_name, subtitle, status, settings, theme, logo_sha256, login_without_email, version, created_at, updated_at
 	`, sha, realmID, expectedVersion))
 	if errors.Is(err, realmentity.ErrRealmNotFound) {
 		// The realm exists (the RLS-scoped transaction was opened for it) unless it was deleted:

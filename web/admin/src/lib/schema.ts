@@ -22,28 +22,35 @@ export const NAME_RE = /^[a-z][a-z0-9_]{1,48}$/;
 export const RESERVED = new Set([
   'iss', 'sub', 'aud', 'exp', 'iat', 'nbf', 'nonce', 'azp', 'auth_time', 'acr', 'amr', 'sid', 'jti', 'at_hash', 'c_hash',
   'id', 'realm_id', 'enabled', 'locked_until', 'schema_version', 'version', 'created_at', 'updated_at',
-  'password', 'password_hash', 'totp_secret', 'is_global_admin', 'role', 'roles'
+  'password', 'password_hash', 'totp_secret', 'totp_pending_secret', 'mfa_enabled',
+  'email_verified', 'email_verified_at', 'phone_number_verified', 'pending_email', 'avatar_sha256', 'avatar_public_token',
+  'is_global_admin', 'is_admin', 'role', 'roles', 'permissions', 'privileges', 'authorities', 'scopes'
 ]);
 
 export const MAX_ATTRIBUTES = 50;
 export const MAX_STRING = 2048;
 export const MAX_ENUM = 100;
 export const MAX_ARRAY = 50;
-export const LOGIN_TYPES: AttrType[] = ['string', 'email', 'phone', 'cpf'];
-export const TEXT_TYPES: AttrType[] = ['string', 'email', 'phone', 'cpf'];
+export const LOGIN_TYPES: AttrType[] = ['string', 'email', 'phone', 'cpf', 'cnpj'];
+export const TEXT_TYPES: AttrType[] = ['string', 'email', 'phone', 'cpf', 'cnpj'];
+/** One attribute of each per realm, always unique. */
+export const IDENTITY_TYPES: AttrType[] = ['email', 'phone', 'cpf', 'cnpj'];
+export const UNIQUE_TYPES: AttrType[] = [...TEXT_TYPES, 'integer', 'date', 'datetime'];
 
 export const TYPE_OPTIONS: { value: AttrType; label: string }[] = [
   { value: 'string', label: 'Texto' },
   { value: 'email', label: 'E-mail' },
   { value: 'phone', label: 'Telefone (E.164)' },
   { value: 'cpf', label: 'CPF' },
+  { value: 'cnpj', label: 'CNPJ' },
   { value: 'integer', label: 'Número inteiro' },
   { value: 'decimal', label: 'Número decimal' },
   { value: 'boolean', label: 'Sim / não' },
   { value: 'date', label: 'Data' },
   { value: 'datetime', label: 'Data e hora' },
   { value: 'enum', label: 'Lista de opções' },
-  { value: 'array', label: 'Lista de valores' }
+  { value: 'array', label: 'Lista de valores' },
+  { value: 'avatar', label: 'Foto de perfil' }
 ];
 
 export const PRESETS: {
@@ -62,7 +69,7 @@ export const PRESETS: {
       unique: true,
       searchable: true,
       login_identifier: true,
-      editable_by_user: false,
+      editable_by_user: true,
       description: 'Seu endereço de e-mail principal.'
     }
   },
@@ -92,12 +99,26 @@ export const PRESETS: {
     }
   },
   {
+    id: 'cnpj',
+    buttonLabel: '+ CNPJ',
+    def: {
+      name: 'cnpj',
+      label: 'CNPJ',
+      type: 'cnpj',
+      unique: true,
+      searchable: true,
+      editable_by_user: false,
+      description: 'Com ou sem pontuação. Aceita o formato com letras.'
+    }
+  },
+  {
     id: 'phone_number',
     buttonLabel: '+ Telefone',
     def: {
       name: 'phone_number',
       label: 'Telefone',
       type: 'phone',
+      unique: true,
       searchable: true,
       editable_by_user: true,
       description: 'Formato internacional E.164 (ex.: +5511999998888).'
@@ -123,8 +144,29 @@ export const PRESETS: {
       searchable: true,
       editable_by_user: false
     }
+  },
+  {
+    id: 'avatar',
+    buttonLabel: '+ Foto de perfil',
+    def: {
+      name: 'avatar',
+      label: 'Foto de perfil',
+      type: 'avatar',
+      required: false,
+      unique: false,
+      searchable: false,
+      login_identifier: false,
+      visible_to_user: true,
+      editable_by_user: true,
+      description: 'Foto exibida na página de perfil do usuário.'
+    }
   }
 ];
+
+/** The attribute that already takes a singleton type (identity types or avatar), if any. */
+export function identityTypeOwner(t: AttrType, others: EditableAttribute[]): EditableAttribute | undefined {
+  return IDENTITY_TYPES.includes(t) || t === 'avatar' ? others.find((o) => o.def.type === t) : undefined;
+}
 
 export function typeLabel(t: AttrType): string {
   return TYPE_OPTIONS.find((o) => o.value === t)?.label ?? t;
@@ -181,7 +223,7 @@ export function starterAttributes(allocKey: () => number): EditableAttribute[] {
         unique: true,
         searchable: true,
         login_identifier: true,
-        editable_by_user: false
+        editable_by_user: true
       },
       false,
       allocKey()
@@ -223,19 +265,29 @@ export function normalizeSingleAttribute(a: EditableAttribute, displayOrder: num
     if (v.max_items != null) validation.max_items = v.max_items;
   }
 
+  const isAvatar = d.type === 'avatar';
   const out: AttributeDefinition = {
     ...d,
     name: d.name.trim(),
     label: d.label.trim(),
     description: d.description?.trim() || undefined,
-    unique: TEXT_TYPES.includes(d.type) && (d.unique || d.login_identifier),
+    required: isAvatar ? false : d.required,
+    unique: isAvatar ? false : IDENTITY_TYPES.includes(d.type) || (UNIQUE_TYPES.includes(d.type) && (d.unique || d.login_identifier)),
+    searchable: isAvatar ? false : d.searchable,
+    login_identifier: isAvatar ? false : d.login_identifier,
+    sensitive: isAvatar ? false : d.sensitive,
     editable_by_user: d.visible_to_user && d.editable_by_user,
-    verification_required: d.verification_required && (d.type === 'email' || d.type === 'phone'),
+    verification_required: !isAvatar && d.verification_required && (d.type === 'email' || d.type === 'phone'),
     display_order: displayOrder,
-    validation: Object.keys(validation).length ? validation : undefined
+    validation: !isAvatar && Object.keys(validation).length ? validation : undefined
   };
   if (out.required || out.show_on_registration !== false) {
     delete out.show_on_registration;
+  }
+  if (isAvatar && d.public_url) {
+    out.public_url = true;
+  } else {
+    delete out.public_url;
   }
   return out;
 }
@@ -263,7 +315,8 @@ export function attributeErrorDetails(a: EditableAttribute, all: EditableAttribu
   const name = d.name.trim();
   if (!NAME_RE.test(name)) {
     identity.push('Identificador: 2 a 49 caracteres, letras minúsculas, números e "_", começando por letra.');
-  } else if (RESERVED.has(name)) {
+  } else if (!a.published && RESERVED.has(name)) {
+    // An attribute published before a name became reserved keeps it; its name is immutable anyway.
     identity.push(`"${name}" é um nome reservado pelo protocolo ou pelo sistema.`);
   } else if (all.some((o) => o !== a && o.def.name.trim() === name)) {
     identity.push(`O identificador "${name}" já está em uso.`);
@@ -273,11 +326,24 @@ export function attributeErrorDetails(a: EditableAttribute, all: EditableAttribu
     identity.push('Rótulo: obrigatório, até 100 caracteres.');
   }
 
-  if (d.login_identifier && !LOGIN_TYPES.includes(d.type)) {
-    rules.push('Somente texto, e-mail, telefone ou CPF podem ser identificador de login.');
+  const owner = identityTypeOwner(d.type, all.filter((o) => o !== a));
+  if (owner) {
+    identity.push(`Só pode haver um atributo do tipo ${typeLabel(d.type)}, e "${owner.def.name || owner.def.label}" já é desse tipo.`);
   }
-  if (d.unique && !TEXT_TYPES.includes(d.type)) {
-    rules.push('Somente texto, e-mail, telefone ou CPF podem ser marcados como únicos.');
+
+  if (d.type === 'avatar') {
+    if (d.required) {
+      rules.push('A foto de perfil é sempre opcional e não pode ser obrigatória.');
+    }
+    if (d.unique || d.login_identifier || d.searchable || d.verification_required) {
+      rules.push('A foto de perfil não pode ser única, pesquisável, verificável ou identificador de login.');
+    }
+  }
+  if (d.login_identifier && !LOGIN_TYPES.includes(d.type)) {
+    rules.push('Somente texto, e-mail, telefone, CPF ou CNPJ podem ser identificador de login.');
+  }
+  if (d.unique && !UNIQUE_TYPES.includes(d.type)) {
+    rules.push('Este tipo de dado não pode ser marcado como único.');
   }
 
   if (TEXT_TYPES.includes(d.type)) {
@@ -337,8 +403,10 @@ export function computeGlobalErrors(attrs: EditableAttribute[]): string[] {
   const errs: string[] = [];
   if (attrs.length === 0) errs.push('Defina ao menos um atributo.');
   if (attrs.length > MAX_ATTRIBUTES) errs.push(`Máximo de ${MAX_ATTRIBUTES} atributos por domínio de identidade.`);
-  if (!attrs.some((a) => a.def.login_identifier)) {
-    errs.push('Marque ao menos um atributo como identificador de login.');
+  const logins = attrs.filter((a) => a.def.login_identifier);
+  if (logins.length === 0) errs.push('Marque um atributo como identificador de login.');
+  if (logins.length > 1) {
+    errs.push(`Escolha um único identificador de login. Marcados: ${logins.map((a) => a.def.name || a.def.label).join(', ')}.`);
   }
   return errs;
 }
@@ -347,10 +415,22 @@ export function computePendingImpact(published: SchemaVersion | null, attrs: Edi
   const notes: string[] = [];
   if (!published) return notes;
   const prev = new Map(published.definition.attributes.map((a) => [a.id, a]));
+  const wasEmail = published.definition.attributes.some((a) => a.login_identifier && a.type === 'email');
+  const isEmail = attrs.some((a) => a.def.login_identifier && a.def.type === 'email');
+  if (!wasEmail && isEmail) {
+    notes.push('O login passa a ser por e-mail: quem ainda não verificou o e-mail perde o acesso até confirmar.');
+  }
+  if (wasEmail && !isEmail) {
+    notes.push('O login deixa de ser por e-mail: usuários com e-mail não verificado passam a poder entrar, e os tokens deles trazem email_verified = false.');
+  }
   const current = new Set(attrs.map((a) => a.def.id).filter(Boolean));
   for (const old of published.definition.attributes) {
     if (!current.has(old.id)) {
-      notes.push(`"${old.name}" será removido: a publicação falha se algum usuário tiver valor nesse campo.`);
+      if (old.type === 'avatar') {
+        notes.push(`"${old.name}" (Foto de perfil) será desabilitada nas telas de cadastro e Minha Conta.`);
+      } else {
+        notes.push(`"${old.name}" será removido: a publicação falha se algum usuário tiver valor nesse campo.`);
+      }
     }
   }
   for (const a of attrs) {
@@ -364,11 +444,18 @@ export function computePendingImpact(published: SchemaVersion | null, attrs: Edi
     if (!old.required && a.def.required) {
       notes.push(`"${a.def.name}" passa a ser obrigatório: todos os usuários precisam ter esse valor.`);
     }
-    if (!old.unique && (a.def.unique || a.def.login_identifier)) {
+    if (!old.unique && normalizeSingleAttribute(a, 0).unique) {
       notes.push(`"${a.def.name}" passa a ser único: valores repetidos impedem a publicação.`);
     }
     if (!old.sensitive && a.def.sensitive) {
       notes.push(`"${a.def.name}" passa a ser sensível: deixa de poder ser enviado em tokens.`);
+    }
+    if (a.def.type === 'avatar') {
+      if (!old.public_url && a.def.public_url) {
+        notes.push(`"${a.def.name}" passará a disponibilizar URL externa revogável (avatar.url e claim OIDC picture) para aplicações.`);
+      } else if (old.public_url && !a.def.public_url) {
+        notes.push(`"${a.def.name}" deixará de disponibilizar URL externa: links públicos anteriores retornam 404 imediatamente.`);
+      }
     }
   }
   return notes;

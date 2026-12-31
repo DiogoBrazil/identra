@@ -100,8 +100,12 @@ services:
       SMTP_TLS: ${SMTP_TLS:-starttls}
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      # Takes precedence over SMTP_PASSWORD, e.g. /run/secrets/smtp_password (./run/secrets on the host).
+      SMTP_PASSWORD_FILE: ${SMTP_PASSWORD_FILE:-}
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_ALLOW_PRIVATE_HOST: ${SMTP_ALLOW_PRIVATE_HOST:-false}
+    volumes:
+      - ./run/secrets:/run/secrets:ro
     healthcheck:
       test: ["CMD", "/identra", "healthcheck"]
       interval: 10s

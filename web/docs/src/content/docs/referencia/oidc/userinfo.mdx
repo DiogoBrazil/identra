@@ -9,7 +9,12 @@ Authorization: DPoP <token de acesso>
 DPoP: <prova com htm=GET, htu={emissor}/userinfo e ath>
 ```
 
-Não exige nonce. A chave da prova precisa ser a do `cnf.jkt` do token.
+Aceita `GET` e `POST`, mas sempre com `Authorization: DPoP` (parâmetro `?access_token=` na query
+string é recusado com `401 invalid_request`). Não exige nonce. A chave da prova precisa ser a do
+`cnf.jkt` do token. Aceita apenas tokens de acesso de **usuário** (tokens de conta de serviço são
+recusados).
+
+Ao consumir a resposta, valide que o `sub` retornado coincide com o `sub` do ID token da sessão.
 
 Resposta real (escopos `openid profile email`, declarações padrão mapeadas para `name` e `email`):
 
@@ -24,11 +29,21 @@ Resposta real (escopos `openid profile email`, declarações padrão mapeadas pa
 
 `email_verified` diz se o usuário confirmou o e-mail escolhido em
 **Atributo de e-mail** do domínio. Só aparece junto com `email`, e é `false` quando a declaração `email`
-vem de outro atributo.
+vem de outro atributo. Em domínios cujo login não é o e-mail, usuários podem entrar com
+`email_verified: false`: cheque a declaração antes de confiar no endereço.
 
 O conteúdo depende dos escopos concedidos, do mapeamento de **Declarações padrão do token** do
 domínio e das declarações personalizadas da aplicação com destino userinfo. Atributos sensíveis
 nunca aparecem.
+
+Quando o domínio possui o atributo de foto de perfil (`avatar`) com **Disponibilizar URL externa
+para aplicações** (`public_url: true`), o usuário cadastrou uma foto e o escopo `profile` foi
+concedido, o Identra emite automaticamente a declaração padrão `picture` apontando para
+`{emissor}/static/avatars/{token}` (com `Cross-Origin-Resource-Policy: cross-origin`, pronta para
+uso direto em `<img src>` e para sincronização local). A URL rotaciona a cada troca de foto e
+passa a responder `404` imediatamente ao remover a foto ou desativar `public_url`. Se o domínio
+mapear explicitamente um atributo de texto para `picture`, esse mapeamento tem precedência; se
+**Declarações padrão do token** estiver explicitamente desativado (`{}`), `picture` não é emitida.
 
 Sem token válido ou com prova inválida, a resposta é `401` com `WWW-Authenticate: DPoP` e
 `error="invalid_token"` ou `error="invalid_dpop_proof"`.

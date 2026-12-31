@@ -5,7 +5,7 @@
 <form method="post" action="/realms/{{.RealmSlug}}/logout">
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   {{range .LogoutParams}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
-  {{end}}<button class="btn" type="submit" autofocus>{{.Msg.LogoutConfirmButton}}</button>
+  {{end}}<button class="btn" type="submit" autofocus data-loading-text="{{.Msg.LoadingLogout}}">{{.Msg.LogoutConfirmButton}}</button>
 </form>
 
 <div class="footer-link">

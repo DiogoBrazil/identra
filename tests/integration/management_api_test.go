@@ -25,6 +25,7 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/port/inbound"
 	"github.com/DiogoBrazil/identra/internal/application/port/outbound"
 	auditusecase "github.com/DiogoBrazil/identra/internal/application/usecase/audit"
+	authusecase "github.com/DiogoBrazil/identra/internal/application/usecase/auth"
 	clientusecase "github.com/DiogoBrazil/identra/internal/application/usecase/client"
 	identityusecase "github.com/DiogoBrazil/identra/internal/application/usecase/identity"
 	realmusecase "github.com/DiogoBrazil/identra/internal/application/usecase/realm"
@@ -149,12 +150,25 @@ func TestPostgreSQL19ServiceAccountManagementAPI(t *testing.T) {
 	repo := postgres.NewOIDCRepository(postgres.OIDCRepositoryDeps{Pool: pool, KeyGen: keyGen, Clients: clients, Audit: events})
 	keyRepo := postgres.NewClientPublicKeyRepository(pool)
 	secStore := postgres.NewSecurityStoreRepository(pool)
+	mail := &managementMailCapture{}
+	verification := authusecase.NewVerificationService(authusecase.VerificationDeps{
+		Tokens: postgres.NewVerificationTokenRepository(pool), Identity: identities, Hasher: hasher,
+		Notifier: mail, Tx: txManager, Audit: events, PublicBase: "https://sso.example.test",
+	})
+	recovery := authusecase.NewRecoveryService(authusecase.RecoveryDeps{
+		Tokens: postgres.NewActionTokenRepository(pool), Identity: identities, Hasher: hasher,
+		Notifier: mail, Tx: txManager, Audit: events, PublicBase: "https://sso.example.test",
+	})
+	sessions := authusecase.NewService(authusecase.ServiceDeps{
+		Repo: postgres.NewAuthRepository(pool), Identity: identities, Hasher: hasher, Tx: txManager, Audit: events, Verify: verification,
+	})
 	management := managementhttp.NewHandler(managementhttp.Deps{
 		Verifier:     managementVerifier{inboundoidc.NewServiceAccountVerifier(repo)},
 		Signatures:   &httpsec.MessageSignatureVerifier{Keys: keyRepo},
 		DPoPVerifier: httpsec.NewDPoPVerifier(keyRepo, secStore, secStore),
 		Tx:           txManager, Idempotency: secStore,
 		Clients: clients, Identity: identities, Realms: realms, Audit: events,
+		Verification: verification, Recovery: recovery, Sessions: sessions,
 	})
 	const base = "https://sso.example.test"
 	server, err := inboundoidc.NewMultiRealmHandler(inboundoidc.ProviderConfig{
@@ -418,6 +432,16 @@ func TestPostgreSQL19ServiceAccountManagementAPI(t *testing.T) {
 	if createdClient.Code != http.StatusCreated || countOperations(c, "client-create-1") != 1 {
 		t.Fatalf("client creation: %d %s", createdClient.Code, createdClient.Body.String())
 	}
+
+	// Account operations used by resource servers that manage their own users.
+	testManagementAccountOperations(t, ctx, pool, managementAccountEnv{
+		realms: realms, identities: identities, mail: mail,
+		realm: a.realm, otherRealmUser: b.userID, verifiedUser: a.userID, clientRefID: a.svc.Client.ID,
+		call: func(method, path string) *httptest.ResponseRecorder { return call(method, a, path, at) },
+		callOther: func(method, path string) *httptest.ResponseRecorder {
+			return callWithBody(method, a, path, at, `{"x":1}`)
+		},
+	})
 
 	// Writes are audited as the client.
 	if rec := call(http.MethodDelete, a, "/users/"+a.userID.String(), at, "If-Match", `"1"`); rec.Code != http.StatusNoContent {

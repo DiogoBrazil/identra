@@ -1,33 +1,70 @@
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
 
-  --bg: #f6f6f3;
-  --surface: #ffffff;
-  --surface-subtle: #f1f0eb;
-  --text: #141619;
-  --text-secondary: #4a4f57;
-  --muted: #656b75;
-  --border: #e3e2db;
-  --border-strong: #c8c6bc;
-  --border-control: #8c8a80;
+  --bg: light-dark(#f6f6f3, #0f1719);
+  --surface: light-dark(#ffffff, #152022);
+  --surface-subtle: light-dark(#f1f0eb, #1a2426);
+  --text: light-dark(#141619, #f3f4f1);
+  --text-secondary: light-dark(#4a4f57, #c3c7c2);
+  --muted: light-dark(#656b75, #98a39f);
+  --border: light-dark(#e3e2db, #26332f);
+  --border-strong: light-dark(#c8c6bc, #364744);
+  --border-control: light-dark(#8c8a80, #5d706c);
+  --border-control-hover: light-dark(#5e636b, #819691);
+  --grid-line: light-dark(rgb(20 22 25 / 0.03), rgb(255 255 255 / 0.035));
 
   --primary: #0d5c63;
+  --primary-dark: #3f9aa1;
   --brand-accent: #0d5c63;
   --primary-contrast: #ffffff;
+  --primary-dark-contrast: #091315;
+  --action: light-dark(var(--primary), var(--primary-dark));
+  --action-hover: light-dark(
+    color-mix(in oklab, var(--primary) 86%, black),
+    color-mix(in oklab, var(--primary-dark) 86%, white)
+  );
+  --action-contrast: light-dark(var(--primary-contrast), var(--primary-dark-contrast));
 
-  --danger-bg: #fef2f2;
-  --danger-border: #fecaca;
-  --danger-text: #991b1b;
+  --danger-bg: light-dark(#fef2f2, #2f1415);
+  --danger-border: light-dark(#fecaca, #70272a);
+  --danger-text: light-dark(#991b1b, #f5a39b);
+  --danger-solid: light-dark(#b42318, #dc352a);
+  --danger-solid-hover: light-dark(#912018, #ef4444);
+  --invalid-bg: light-dark(#fffafa, #271516);
 
-  --ok-bg: #ecfdf5;
-  --ok-border: #a7f3d0;
-  --ok-text: #0c5d41;
+  --ok-bg: light-dark(#ecfdf5, #0e2b21);
+  --ok-border: light-dark(#a7f3d0, #1f5c47);
+  --ok-text: light-dark(#0c5d41, #7fd1a6);
+
+  --warn-bg: light-dark(#fffbeb, #2d220c);
+  --warn-border: light-dark(#fcd34d, #6b4c14);
+  --warn-text: light-dark(#92400e, #f2c46b);
+
+  --scrollbar-track: light-dark(#efeee8, #111a1c);
+  --scrollbar-thumb: light-dark(#9a9990, #4b5d59);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 
   --radius-sm: 0.375rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.875rem;
   --radius-xl: 1.125rem;
-  --shadow-card: 0 20px 52px -18px rgb(20 22 25 / 0.14), 0 2px 8px rgb(20 22 25 / 0.05);
+  --shadow-card: light-dark(
+    0 20px 52px -18px rgb(20 22 25 / 0.14),
+    0 24px 56px -18px rgb(0 0 0 / 0.55)
+  );
+  --shadow-toast: light-dark(
+    0 18px 40px -12px rgb(15 23 42 / 0.18),
+    0 20px 44px -12px rgb(0 0 0 / 0.55)
+  );
+  --backdrop-scrim: light-dark(rgb(0 0 0 / 0.5), rgb(3 7 8 / 0.72));
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
 }
 
 *,
@@ -47,13 +84,13 @@ body {
   min-height: 100dvh;
   background-color: var(--bg);
   background-image:
-    linear-gradient(to right, rgb(20 22 25 / 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(20 22 25 / 0.03) 1px, transparent 1px);
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
   background-size: 36px 36px;
   color: var(--text);
   line-height: 1.5;
   text-align: start;
-  accent-color: var(--primary);
+  accent-color: var(--action);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -62,13 +99,18 @@ body {
 }
 
 html:has(.portal-shell) {
-  scroll-padding-top: calc(4.75rem + env(safe-area-inset-top, 0px));
+  scroll-padding-top: max(1.5rem, env(safe-area-inset-top, 0px));
 }
 
 body:has(.portal-shell) {
   display: block;
   padding: 0;
-  background-image: none;
+  background-color: var(--account-bg);
+  background-image:
+    radial-gradient(circle at 12% 8%, color-mix(in oklab, var(--account-bg-tint) 42%, transparent), transparent 46%),
+    radial-gradient(circle at 88% 92%, color-mix(in oklab, var(--account-bg-tint) 30%, transparent), transparent 44%);
+  background-size: auto;
+  accent-color: var(--account-accent);
   overflow-wrap: break-word;
 }
 
@@ -94,7 +136,7 @@ body:has(.portal-shell) {
   width: 100%;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-top: 3px solid var(--brand-accent, var(--primary));
+  border-top: 3px solid light-dark(var(--brand-accent, var(--primary)), var(--primary-dark));
   border-radius: var(--radius-xl);
   padding: clamp(1.375rem, 4.5vw, 2.25rem);
   box-shadow: var(--shadow-card);
@@ -149,6 +191,19 @@ body:has(.portal-shell) {
   block-size: 2.375rem;
   max-inline-size: 9rem;
   flex-shrink: 0;
+  border-radius: var(--radius-sm);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .brand-logo {
+  background: rgb(255 255 255 / 0.92);
+  padding: 0.2rem 0.45rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .brand-logo {
+    background: rgb(255 255 255 / 0.92);
+    padding: 0.2rem 0.45rem;
+  }
 }
 
 .brand-logo img {
@@ -187,6 +242,13 @@ body:has(.portal-shell) {
   overflow: hidden;
 }
 
+.brand-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
 .brand-secure-pill {
   display: inline-flex;
   align-items: center;
@@ -200,6 +262,82 @@ body:has(.portal-shell) {
   font-weight: 500;
   color: var(--text-secondary);
   flex-shrink: 0;
+}
+
+/* Theme toggle button (pure-CSS icon state so initial render & OS changes never flicker) */
+.theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 2.125rem;
+  block-size: 2.125rem;
+  padding: 0;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.theme-toggle-btn:hover {
+  background: var(--surface);
+  border-color: var(--action);
+  color: var(--text);
+}
+
+.theme-toggle-btn:active {
+  transform: scale(0.96);
+}
+
+.portal-theme-toggle:hover {
+  background: var(--account-accent-subtle);
+  border-color: var(--account-accent-border);
+  color: var(--account-accent-text);
+}
+
+.theme-toggle-opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.theme-opt-to-light {
+  display: none;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-opt-to-dark {
+  display: none;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-opt-to-light {
+  display: inline-flex;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-opt-to-dark {
+    display: none;
+  }
+
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-opt-to-light {
+    display: inline-flex;
+  }
+}
+
+@media (pointer: coarse) {
+  .theme-toggle-btn {
+    inline-size: 2.75rem;
+    block-size: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.18s;
+    animation-timing-function: ease-out;
+  }
 }
 
 /* Typography */
@@ -230,8 +368,9 @@ h2 {
   text-wrap: pretty;
 }
 
-/* Alerts */
+/* Alerts & Dismissible Feedback */
 .alert {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 0.625rem;
@@ -240,6 +379,13 @@ h2 {
   margin-bottom: 1.25rem;
   font-size: 0.875rem;
   line-height: 1.45;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.alert > span {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: break-word;
 }
 
 .alert-icon {
@@ -257,6 +403,187 @@ h2 {
   background: var(--ok-bg);
   border: 1px solid var(--ok-border);
   color: var(--ok-text);
+}
+
+.alert-dismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  margin: -0.2rem -0.35rem -0.2rem 0.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.alert-dismiss:hover {
+  opacity: 1;
+  background: color-mix(in oklab, currentColor 11%, transparent);
+}
+
+.alert-dismiss:focus-visible {
+  opacity: 1;
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.alert.is-dismissing {
+  opacity: 0;
+  transform: translateY(-0.25rem);
+}
+
+/* Floating Success Toast (Hybrid Feedback: Popover Top Layer + Fixed Fallback) */
+.toast-region {
+  position: fixed;
+  inset-block-start: max(1rem, env(safe-area-inset-top, 0px));
+  inset-inline-end: max(1rem, env(safe-area-inset-right, 0px));
+  inset-inline-start: auto;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.625rem;
+  max-inline-size: min(25rem, calc(100vw - 2rem));
+  pointer-events: none;
+}
+
+.toast {
+  --toast-duration: 3000ms;
+  pointer-events: auto;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  inline-size: min(25rem, calc(100vw - 2rem));
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0.85rem 0.95rem 0.95rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--ok-border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-toast);
+  overflow: clip;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.22s ease, transform 0.22s ease, overlay 0.22s ease, display 0.22s ease;
+  transition-behavior: allow-discrete;
+}
+
+.toast[popover] {
+  position: fixed;
+  inset-block-start: max(1rem, env(safe-area-inset-top, 0px));
+  inset-inline-end: max(1rem, env(safe-area-inset-right, 0px));
+  inset-inline-start: auto;
+  inset-block-end: auto;
+  margin: 0;
+}
+
+.toast[popover]:not(:popover-open) {
+  display: none;
+  opacity: 0;
+  transform: translateY(-0.5rem);
+}
+
+@starting-style {
+  .toast,
+  .toast[popover]:popover-open {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
+.toast.is-leaving {
+  opacity: 0;
+  transform: translateY(-0.5rem);
+}
+
+.toast .alert-icon {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  padding: 0.25rem;
+  margin-top: -0.05rem;
+  border-radius: 999px;
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.toast > span:not(.toast-progress) {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.toast .alert-dismiss {
+  color: var(--text-secondary);
+}
+
+.toast .alert-dismiss:hover {
+  color: var(--text);
+  background: var(--surface-subtle);
+}
+
+.toast-progress {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  block-size: 3px;
+  background: var(--ok-text);
+  opacity: 0.72;
+  transform-origin: left center;
+  animation: auth-toast-countdown var(--toast-duration) linear forwards;
+}
+
+.toast-progress:dir(rtl) {
+  transform-origin: right center;
+}
+
+.toast.is-paused .toast-progress {
+  animation-play-state: paused;
+}
+
+@keyframes auth-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@media (max-width: 520px) {
+  .toast-region {
+    inset-inline: max(0.75rem, env(safe-area-inset-left, 0px)) max(0.75rem, env(safe-area-inset-right, 0px));
+    max-inline-size: none;
+    align-items: stretch;
+  }
+
+  .toast,
+  .toast[popover] {
+    inset-inline: max(0.75rem, env(safe-area-inset-left, 0px)) max(0.75rem, env(safe-area-inset-right, 0px));
+    inline-size: auto;
+    max-inline-size: calc(100vw - 1.5rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast,
+  .alert {
+    transition: none;
+  }
+
+  .toast-progress {
+    animation: none;
+    opacity: 0.35;
+  }
 }
 
 /* Forms */
@@ -304,27 +631,27 @@ select {
 
 input:hover:not(:disabled):not([readonly]),
 select:hover:not(:disabled) {
-  border-color: #5e636b;
+  border-color: var(--border-control-hover);
 }
 
 input:focus,
 select:focus {
   outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 18%, transparent);
+  border-color: var(--action);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--action) 20%, transparent);
 }
 
 button:focus-visible,
 a:focus-visible,
 input[type="checkbox"]:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--action);
   outline-offset: 2px;
 }
 
 input:user-invalid,
 select:user-invalid {
-  border-color: #b42318;
-  background-color: #fffafa;
+  border-color: var(--danger-solid);
+  background-color: var(--invalid-bg);
 }
 
 input[readonly],
@@ -346,7 +673,7 @@ select:disabled {
 .checkbox-row input[type="checkbox"] {
   inline-size: 1.125rem;
   block-size: 1.125rem;
-  accent-color: var(--primary);
+  accent-color: var(--action);
   cursor: pointer;
 }
 
@@ -377,17 +704,18 @@ select:disabled {
   font-size: 0.9375rem;
   font-weight: 600;
   line-height: 1.25;
-  border: 1px solid var(--primary);
+  border: 1px solid var(--action);
   border-radius: var(--radius-md);
-  background: var(--primary);
-  color: var(--primary-contrast);
+  background: var(--action);
+  color: var(--action-contrast);
   text-decoration: none;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease, filter 0.14s ease, transform 0.08s ease;
 }
 
 .btn:hover {
-  filter: brightness(0.92);
+  background: var(--action-hover);
+  border-color: var(--action-hover);
 }
 
 .btn:active {
@@ -403,7 +731,7 @@ select:disabled {
 .btn-secondary:hover {
   filter: none;
   background: var(--surface-subtle);
-  border-color: #a8a69c;
+  border-color: var(--border-control);
 }
 
 .inline-form {
@@ -413,16 +741,17 @@ select:disabled {
 .btn-danger-outline {
   background: var(--surface);
   color: var(--danger-text);
-  border-color: #e6a8a8;
+  border-color: var(--danger-border);
 }
 
 .btn-danger-outline:hover {
   filter: none;
   background: var(--danger-bg);
-  border-color: #d98282;
+  border-color: var(--danger-text);
 }
 
-.btn-small {
+.btn-small,
+.btn-sm {
   width: auto;
   min-block-size: 2.25rem;
   padding: 0.4rem 0.8rem;
@@ -441,14 +770,14 @@ select:disabled {
 }
 
 .footer-link a {
-  color: var(--primary);
+  color: var(--action);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
 
 .footer-link a:hover {
-  filter: brightness(0.85);
+  color: var(--action-hover);
 }
 
 .auth-footnote {
@@ -482,7 +811,7 @@ select:disabled {
   border-radius: var(--radius-md);
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  color: var(--primary);
+  color: var(--action);
   flex-shrink: 0;
 }
 
@@ -578,23 +907,38 @@ select:disabled {
 
 @media (forced-colors: active) {
   .card,
+  .portal-frame,
+  .portal-sidebar,
   .portal-identity-card,
   .portal-nav,
   .portal-card,
   .portal-aside-card,
+  .portal-reauth-panel,
   .portal-stat-strip,
   .portal-disclosure,
+  .portal-logout-btn,
   .session-item,
   .status-pill,
   .scope-item,
   .alert,
+  .toast,
+  .theme-toggle-btn,
   .btn {
     border: 1px solid CanvasText;
+  }
+
+  .toast-progress {
+    background: Highlight;
+    opacity: 1;
   }
 
   .portal-nav-link.is-active {
     border: 2px solid Highlight;
     outline: 1px solid Highlight;
+  }
+
+  .portal-nav-link.is-active::before {
+    background: Highlight;
   }
 }
 
@@ -604,13 +948,13 @@ select:disabled {
   margin-top: 0.45rem;
   font-size: 0.8125rem;
   font-weight: 500;
-  color: var(--primary);
+  color: var(--action);
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
 
 .field-link:hover {
-  filter: brightness(0.85);
+  color: var(--action-hover);
 }
 
 .hint-above {
@@ -663,8 +1007,8 @@ select:disabled {
   z-index: 100;
   padding: 0.625rem 1rem;
   border-radius: var(--radius-md);
-  background: var(--primary);
-  color: var(--primary-contrast);
+  background: var(--action);
+  color: var(--action-contrast);
   font-size: 0.875rem;
   font-weight: 600;
   text-decoration: none;
@@ -680,18 +1024,61 @@ select:disabled {
 }
 
 /* ============================================================================
-   Account Portal Shell (Editorial Alabaster, Zero-JS, Realm-Branded)
+   Account Portal Shell (Semantic Tokens, Neutral Surfaces, Harmonized Accent)
    ============================================================================ */
 
+.portal-shell,
+body:has(.portal-shell) {
+  --account-bg: var(--bg);
+  --account-bg-tint: light-dark(#d0e1e2, #163336);
+  --account-surface: var(--surface);
+  --account-surface-subtle: var(--surface-subtle);
+  --account-sidebar: light-dark(#f2f6f6, #111b1d);
+  --account-sidebar-hover: light-dark(#e5eeee, #192629);
+  --account-sidebar-border: light-dark(#d8e1e1, #243336);
+  --account-border: var(--border);
+  --account-border-strong: var(--border-strong);
+  --account-text: var(--text);
+  --account-text-secondary: var(--text-secondary);
+  --account-text-muted: light-dark(#59606a, #98a39f);
+  --account-brand-bar: light-dark(#0d5c63, #3f9aa1);
+  --account-accent: light-dark(#0d5c63, #3f9aa1);
+  --account-accent-foreground: light-dark(#ffffff, #091315);
+  --account-accent-hover: light-dark(#0a494f, #52adb4);
+  --account-accent-active: light-dark(#07393e, #6bc0c6);
+  --account-accent-subtle: light-dark(#e0eeef, #153134);
+  --account-accent-subtle-hover: light-dark(#d1e5e7, #1c3d41);
+  --account-accent-border: light-dark(#aecdd0, #295c61);
+  --account-accent-text: light-dark(#0a4b51, #8fd3d7);
+  --account-focus-ring: light-dark(#0d5c63, #6fd3d8);
+}
+
 .portal-shell {
-  --portal-shadow: 0 1px 2px rgb(20 22 25 / 0.05), 0 1px 1px rgb(20 22 25 / 0.03);
-  --warn-bg: #fffbeb;
-  --warn-border: #fcd34d;
-  --warn-text: #854d0e;
+  --portal-shadow: light-dark(
+    0 28px 64px -26px rgb(15 23 42 / 0.16),
+    0 32px 72px -24px rgb(0 0 0 / 0.62)
+  );
+  --portal-card-shadow: light-dark(
+    0 1px 2px rgb(20 22 25 / 0.04),
+    0 1px 2px rgb(0 0 0 / 0.28)
+  );
+  --warn-bg: light-dark(#fffbeb, #2d220c);
+  --warn-border: light-dark(#fcd34d, #6b4c14);
+  --warn-text: light-dark(#854d0e, #f2c46b);
 
   min-block-size: 100dvh;
   display: flex;
   flex-direction: column;
+  justify-content: center;
+  color: var(--account-text);
+  accent-color: var(--account-accent);
+}
+
+.portal-shell .skip-link:focus-visible {
+  background: var(--account-accent);
+  color: var(--account-accent-foreground);
+  outline: 2px solid var(--account-focus-ring);
+  outline-offset: 2px;
 }
 
 .portal-shell input[type="text"],
@@ -703,142 +1090,161 @@ select:disabled {
 .portal-shell input[type="tel"],
 .portal-shell select {
   font: inherit;
-  font-size: max(1rem, 1em);
+  font-size: max(0.9375rem, 1em);
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.625rem;
+  background: color-mix(in oklab, var(--account-surface-subtle) 80%, var(--account-surface));
+  border-color: var(--border-control);
 }
 
-.portal-topbar {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 20;
-  background: color-mix(in oklab, var(--surface) 92%, transparent);
-  backdrop-filter: blur(10px);
-  border-top: 2px solid var(--brand-accent, var(--primary));
-  border-bottom: 1px solid var(--border);
-  padding-block-start: env(safe-area-inset-top, 0px);
+.portal-shell input:focus,
+.portal-shell select:focus {
+  background: var(--account-surface);
+  border-color: var(--account-focus-ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--account-focus-ring) 18%, transparent);
 }
 
-.portal-topbar-inner {
-  inline-size: 100%;
-  max-inline-size: 70rem;
-  min-block-size: 3.75rem;
-  margin-inline: auto;
-  padding-block: 0.625rem;
-  padding-inline-start: max(clamp(1rem, 3vw, 2rem), env(safe-area-inset-left, 0px));
-  padding-inline-end: max(clamp(1rem, 3vw, 2rem), env(safe-area-inset-right, 0px));
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
+.portal-shell :where(button, a, input[type="checkbox"]):focus-visible {
+  outline: 2px solid var(--account-focus-ring);
+  outline-offset: 2px;
 }
 
-.brand-link {
-  text-decoration: none;
-  color: inherit;
-  min-inline-size: 0;
+.portal-shell .checkbox-row input[type="checkbox"] {
+  accent-color: var(--account-accent);
 }
 
-.portal-topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-shrink: 0;
+.portal-shell .btn {
+  border-radius: 0.625rem;
 }
 
-.portal-logout-btn {
-  white-space: nowrap;
+.portal-shell .btn:not(.btn-secondary):not(.btn-danger):not(.btn-danger-outline):not(.btn-outline-danger) {
+  background: var(--account-accent);
+  border-color: var(--account-accent);
+  color: var(--account-accent-foreground);
 }
 
-.lang-switch {
-  display: inline-flex;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  background: var(--surface-subtle);
+.portal-shell .btn:not(.btn-secondary):not(.btn-danger):not(.btn-danger-outline):not(.btn-outline-danger):hover {
+  filter: none;
+  background: var(--account-accent-hover);
+  border-color: var(--account-accent-hover);
 }
 
-.lang-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-block-size: 2.25rem;
-  min-inline-size: 2.125rem;
-  padding: 0.25rem 0.55rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-decoration: none;
-  color: var(--text-secondary);
-  transition: background-color 0.14s ease, color 0.14s ease;
+.portal-shell .btn:not(.btn-secondary):not(.btn-danger):not(.btn-danger-outline):not(.btn-outline-danger):active {
+  filter: none;
+  background: var(--account-accent-active);
+  border-color: var(--account-accent-active);
 }
 
-.lang-link:hover:not(.is-active) {
-  background: var(--surface);
-  color: var(--text);
-}
-
-.lang-link.is-active {
-  background: var(--primary);
-  color: var(--primary-contrast);
+.portal-shell .btn-outline-danger:hover {
+  filter: none;
 }
 
 .portal-container {
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   inline-size: 100%;
-  max-inline-size: 70rem;
+  max-inline-size: 76rem;
   margin-inline: auto;
-  padding-block: clamp(1.25rem, 3vw, 2.25rem) 2.5rem;
-  padding-inline-start: max(clamp(1rem, 3vw, 2rem), env(safe-area-inset-left, 0px));
-  padding-inline-end: max(clamp(1rem, 3vw, 2rem), env(safe-area-inset-right, 0px));
+  padding-block: max(clamp(1rem, 3.5vw, 2.5rem), env(safe-area-inset-top, 0px)) 1.25rem;
+  padding-inline-start: max(clamp(0.75rem, 3vw, 1.75rem), env(safe-area-inset-left, 0px));
+  padding-inline-end: max(clamp(0.75rem, 3vw, 1.75rem), env(safe-area-inset-right, 0px));
 }
 
 .portal-footnote {
-  padding-block: 0.75rem max(1.5rem, env(safe-area-inset-bottom, 0px));
+  padding-block: 0.25rem max(1.5rem, env(safe-area-inset-bottom, 0px));
 }
 
-/* Two-column settings workspace */
+/* Unified Centered Frame */
+.portal-frame {
+  inline-size: 100%;
+  background: var(--account-surface);
+  border: 1px solid color-mix(in oklab, var(--account-border) 88%, transparent);
+  border-top: 3px solid var(--account-brand-bar);
+  border-radius: 1.375rem;
+  box-shadow: var(--portal-shadow);
+  overflow: clip;
+}
+
 .portal-grid {
   display: grid;
-  gap: 1.5rem;
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
 }
 
+/* Neutral-Tinted Sidebar with Harmonized Realm Accent */
 .portal-sidebar {
-  display: grid;
-  gap: 0.875rem;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1.125rem;
+  padding: clamp(1.25rem, 3vw, 1.875rem) clamp(1.125rem, 2.5vw, 1.5rem);
+  background-color: var(--account-sidebar);
+  border-bottom: 1px solid var(--account-sidebar-border);
+  color: var(--account-text);
   min-inline-size: 0;
 }
 
-/* Light Identity Summary Card */
+.portal-sidebar :where(a, button):focus-visible {
+  outline: 2px solid var(--account-focus-ring);
+  outline-offset: 2px;
+}
+
+/* User Identity Area inside Sidebar */
 .portal-identity-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 1rem 1.125rem;
-  box-shadow: var(--portal-shadow);
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 0.75rem;
+  padding-block-end: 1rem;
+  border-bottom: 1px solid var(--account-sidebar-border);
 }
 
 .portal-identity-main {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.875rem;
   min-inline-size: 0;
 }
 
 .portal-avatar {
-  inline-size: 2.75rem;
-  block-size: 2.75rem;
+  inline-size: 3.375rem;
+  block-size: 3.375rem;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in oklab, var(--brand-accent, var(--primary)) 12%, var(--surface));
-  border: 1px solid color-mix(in oklab, var(--brand-accent, var(--primary)) 28%, var(--border));
-  color: var(--primary);
+  background: var(--account-accent);
+  color: var(--account-accent-foreground);
+  box-shadow: 0 0 0 4px var(--account-accent-subtle);
   font-weight: 700;
-  font-size: 0.95rem;
-  letter-spacing: -0.01em;
+  font-size: 1.125rem;
+  letter-spacing: -0.02em;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.portal-avatar.has-photo {
+  background: var(--surface-subtle);
+}
+
+.portal-avatar img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+}
+
+.portal-avatar img[hidden],
+.portal-avatar-initials[hidden] {
+  display: none;
+}
+
+.portal-avatar-initials {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .portal-identity-meta {
@@ -847,19 +1253,20 @@ select:disabled {
 
 .portal-user-name {
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: 1.0625rem;
   font-weight: 600;
   line-height: 1.3;
-  color: var(--text);
+  letter-spacing: -0.015em;
+  color: var(--account-text);
   overflow-wrap: break-word;
 }
 
 .portal-identifier {
-  margin: 0.125rem 0 0;
+  margin: 0.15rem 0 0;
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.75rem;
   line-height: 1.4;
-  color: var(--text-secondary);
+  color: var(--account-text-muted);
   overflow-wrap: anywhere;
 }
 
@@ -871,10 +1278,8 @@ select:disabled {
 
 .portal-member-since {
   margin: 0;
-  padding-block-start: 0.625rem;
-  border-top: 1px solid var(--border);
   font-size: 0.75rem;
-  color: var(--muted);
+  color: var(--account-text-muted);
 }
 
 /* Status pills */
@@ -910,6 +1315,13 @@ select:disabled {
   color: var(--ok-text);
 }
 
+.status-pill-sidebar.status-pill-ok,
+.status-pill-sidebar.status-pill-verified {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
+}
+
 .status-pill-muted {
   background: var(--surface-subtle);
   border-color: var(--border);
@@ -925,33 +1337,30 @@ select:disabled {
 /* Sidebar Navigation */
 .portal-nav {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.375rem;
-  padding: 0.375rem;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--portal-shadow);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.3rem;
 }
 
 .portal-nav-link {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  min-block-size: 2.625rem;
-  padding: 0.5rem 0.7rem;
-  border-radius: var(--radius-md);
+  gap: 0.625rem;
+  min-block-size: 2.75rem;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid transparent;
+  border-radius: 0.625rem;
   text-decoration: none;
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   font-weight: 500;
-  color: var(--text-secondary);
+  color: var(--account-text-secondary);
   min-inline-size: 0;
-  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .portal-nav-icon {
   flex-shrink: 0;
-  color: var(--muted);
+  color: var(--account-text-muted);
   transition: color 0.14s ease;
 }
 
@@ -962,13 +1371,13 @@ select:disabled {
 
 .portal-nav-badge {
   margin-inline-start: auto;
-  padding: 0.08rem 0.42rem;
+  padding: 0.1rem 0.48rem;
   border-radius: 999px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
+  background: var(--account-surface);
+  border: 1px solid var(--account-border);
   font-size: 0.6875rem;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--account-text-secondary);
   flex-shrink: 0;
 }
 
@@ -979,28 +1388,157 @@ select:disabled {
 }
 
 .portal-nav-link:hover {
-  background: var(--surface-subtle);
-  color: var(--text);
+  background: var(--account-sidebar-hover);
+  color: var(--account-text);
 }
 
 .portal-nav-link:hover .portal-nav-icon {
-  color: var(--text);
+  color: var(--account-text);
 }
 
 .portal-nav-link.is-active {
-  background: color-mix(in oklab, var(--primary) 10%, var(--surface));
-  color: var(--primary);
+  background: var(--account-accent-subtle);
+  border-color: var(--account-accent-border);
+  color: var(--account-accent-text);
   font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--primary);
 }
 
-.portal-nav-link.is-active .portal-nav-icon {
-  color: var(--primary);
+.portal-nav-link.is-active:hover {
+  background: var(--account-accent-subtle-hover);
+  color: var(--account-accent-text);
 }
 
-@media (min-width: 520px) and (max-width: 879.98px) {
+.portal-nav-link.is-active .portal-nav-icon,
+.portal-nav-link.is-active:hover .portal-nav-icon {
+  color: var(--account-accent-text);
+}
+
+.portal-nav-link.is-active .portal-nav-badge.tabular-nums {
+  background: var(--account-accent);
+  border-color: var(--account-accent);
+  color: var(--account-accent-foreground);
+}
+
+.portal-nav-link.is-active::before {
+  content: "";
+  position: absolute;
+  inset-block: 0.45rem;
+  inset-inline-start: 0.1875rem;
+  inline-size: 3px;
+  border-radius: 999px;
+  background: var(--account-accent);
+  pointer-events: none;
+}
+
+/* Sidebar Logout Footer */
+.portal-sidebar-footer {
+  padding-block-start: 0.875rem;
+  border-top: 1px solid var(--account-sidebar-border);
+}
+
+.portal-logout-form {
+  margin: 0;
+}
+
+.portal-logout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.625rem;
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 0.625rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--account-text-secondary);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.portal-logout-btn:hover {
+  background: var(--account-sidebar-hover);
+  border-color: var(--account-sidebar-border);
+  color: var(--account-text);
+}
+
+.portal-logout-btn.is-loading {
+  background: var(--account-sidebar-hover);
+  color: var(--account-text);
+  cursor: progress;
+}
+
+/* Integrated Workspace Top Bar (Realm Brand + Language Switch) */
+.portal-workspace-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 1rem clamp(1.25rem, 3.5vw, 2.25rem);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface) 94%, var(--surface-subtle));
+}
+
+.brand-link {
+  flex: 1 1 auto;
+  text-decoration: none;
+  color: inherit;
+  min-inline-size: 0;
+}
+
+.portal-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.lang-switch {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--surface-subtle);
+}
+
+.lang-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 2.125rem;
+  min-inline-size: 2.125rem;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-decoration: none;
+  color: var(--text-secondary);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.lang-link:hover:not(.is-active) {
+  background: var(--account-accent-subtle);
+  color: var(--account-accent-text);
+}
+
+.lang-link.is-active {
+  background: var(--account-accent);
+  color: var(--account-accent-foreground);
+}
+
+@media (min-width: 460px) and (max-width: 559.98px) {
+  .portal-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 560px) and (max-width: 899.98px) {
   .portal-identity-card {
-    display: flex;
+    flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
@@ -1014,7 +1552,6 @@ select:disabled {
   .portal-nav {
     display: flex;
     flex-wrap: wrap;
-    flex-wrap: balance;
   }
 
   .portal-nav-link {
@@ -1023,35 +1560,73 @@ select:disabled {
   }
 
   .portal-nav-badge {
-    margin-inline-start: 0.25rem;
+    margin-inline-start: 0.3rem;
+  }
+
+  .portal-logout-btn {
+    inline-size: auto;
   }
 }
 
-@media (min-width: 880px) {
+@media (min-width: 900px) {
+  .portal-frame {
+    min-block-size: 41rem;
+  }
+
   .portal-grid {
-    grid-template-columns: 16.5rem minmax(0, 1fr);
-    gap: 1.75rem;
+    grid-template-columns: 18.25rem minmax(0, 1fr);
   }
 
   .portal-sidebar {
-    position: sticky;
-    inset-block-start: 5rem;
+    padding: 2.25rem 1.5rem 1.5rem;
+    gap: 1.5rem;
+    border-bottom: 0;
+    border-inline-end: 1px solid var(--account-sidebar-border);
+  }
+
+  .portal-identity-card {
+    align-items: center;
+    text-align: center;
+    padding-block-end: 1.375rem;
+  }
+
+  .portal-identity-main {
+    flex-direction: column;
+    gap: 0.875rem;
+  }
+
+  .portal-avatar {
+    inline-size: 4.75rem;
+    block-size: 4.75rem;
+    font-size: 1.4rem;
+    box-shadow: 0 0 0 5px var(--account-accent-subtle);
+  }
+
+  .portal-identity-status {
+    justify-content: center;
   }
 
   .portal-nav {
     grid-template-columns: 1fr;
-    gap: 0.2rem;
+    gap: 0.25rem;
   }
 
   .portal-nav-link {
-    padding: 0.55rem 0.75rem;
-    font-size: 0.875rem;
+    padding: 0.625rem 0.9rem;
+  }
+
+  .portal-sidebar-footer {
+    margin-block-start: auto;
+    padding-block-start: 1rem;
   }
 }
 
 /* Main Panel & Container Query Context */
 .portal-panel {
   min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
   container: portal-panel / inline-size;
   view-transition-name: portal-panel;
 }
@@ -1062,13 +1637,18 @@ select:disabled {
   animation-timing-function: ease-out;
 }
 
+.portal-workspace-body {
+  flex: 1;
+  padding: clamp(1.375rem, 3.2vw, 2.25rem) clamp(1.25rem, 3.5vw, 2.25rem) clamp(1.75rem, 3.8vw, 2.5rem);
+}
+
 .portal-page-header {
-  margin-block-end: 1.25rem;
+  margin-block-end: 1.5rem;
 }
 
 .portal-page-header h1 {
-  margin: 0 0 0.25rem;
-  font-size: clamp(1.375rem, 1.15rem + 0.8vw, 1.625rem);
+  margin: 0 0 0.3rem;
+  font-size: clamp(1.375rem, 1.15rem + 0.7vw, 1.65rem);
   font-weight: 600;
   letter-spacing: -0.025em;
   line-height: 1.2;
@@ -1088,26 +1668,52 @@ select:disabled {
 
 .portal-stack {
   display: grid;
-  gap: 1.25rem;
+  gap: 1.375rem;
 }
 
 .portal-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: clamp(1.125rem, 3vw, 1.5rem);
-  box-shadow: var(--portal-shadow);
+  border-radius: 0.875rem;
+  padding: clamp(1.125rem, 2.8vw, 1.5rem);
+  box-shadow: var(--portal-card-shadow);
   min-inline-size: 0;
 }
 
 .portal-card-subtle {
-  background: color-mix(in oklab, var(--surface) 75%, var(--surface-subtle));
+  background: color-mix(in oklab, var(--surface) 60%, var(--surface-subtle));
 }
 
 .portal-card-header {
   margin-block-end: 1.125rem;
   padding-block-end: 0.875rem;
   border-bottom: 1px solid var(--border);
+}
+
+.portal-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.portal-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border-radius: 999px;
+  background: var(--account-accent);
+  color: var(--account-accent-foreground);
+  font-size: 0.75rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.portal-step-badge-muted {
+  background: var(--account-accent-subtle);
+  color: var(--account-accent-text);
+  border: 1px solid var(--account-accent-border);
 }
 
 .portal-card-header h2 {
@@ -1126,7 +1732,7 @@ select:disabled {
 }
 
 .portal-card-desc {
-  margin: 0.25rem 0 0;
+  margin: 0.35rem 0 0;
   font-size: 0.8125rem;
   color: var(--muted);
   line-height: 1.45;
@@ -1141,13 +1747,13 @@ select:disabled {
 }
 
 .portal-card-footer {
-  margin-block-start: 1.25rem;
-  padding-block-start: 1rem;
+  margin-block-start: 1.375rem;
+  padding-block-start: 1.125rem;
   border-top: 1px solid var(--border);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: flex-end;
   gap: 0.75rem;
 }
 
@@ -1156,29 +1762,119 @@ select:disabled {
   padding: 0.75rem 1rem;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--surface-subtle);
   font-size: 0.84rem;
   color: var(--text-secondary);
+}
+
+.portal-inline-note + form {
+  margin-top: 16px;
+}
+
+.portal-email-verify {
+  margin-block: 16px;
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.confirm-dialog {
+  inline-size: min(30rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.confirm-dialog::backdrop {
+  background: var(--backdrop-scrim);
+}
+
+.confirm-dialog h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.125rem;
+}
+
+.confirm-dialog-value {
+  margin: 0 0 1rem;
+  overflow-wrap: anywhere;
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+.email-change-facts {
+  margin: 0;
+  padding-inline-start: 1.125rem;
+  display: grid;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+noscript .email-change-facts {
+  margin-top: 1rem;
 }
 
 .portal-note-flush {
   margin: 0;
 }
 
-/* Profile Form Grid & Read-Only Metadata List */
-.profile-form-grid {
+/* Profile Form Grid, Multi-column Field Pairs & Reauth Panel */
+.profile-form-grid,
+.portal-field-pair {
   display: grid;
   gap: 1rem 1.25rem;
   grid-template-columns: minmax(0, 1fr);
 }
 
-.profile-form-grid .field {
+.profile-form-grid .field,
+.portal-field-pair .field {
   margin-block-end: 0;
   display: flex;
   flex-direction: column;
 }
 
-.profile-form-grid .field:last-of-type {
+.profile-form-grid .field:last-of-type,
+.portal-field-pair .field:last-of-type {
+  margin-block-end: 0;
+}
+
+.portal-reauth-panel {
+  margin-block-start: 1.25rem;
+  padding: 1rem 1.125rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface-subtle) 65%, var(--surface));
+  display: grid;
+  gap: 0.875rem;
+}
+
+.portal-reauth-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.portal-action-form {
+  display: grid;
+  gap: 1rem;
+  max-inline-size: 36rem;
+}
+
+.portal-action-form .field {
+  margin-block-end: 0;
+}
+
+.portal-action-form .panel-note {
   margin-block-end: 0;
 }
 
@@ -1198,8 +1894,8 @@ select:disabled {
 .checkbox-card {
   padding: 0.65rem 0.875rem;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+  border-radius: 0.625rem;
+  background: color-mix(in oklab, var(--surface-subtle) 72%, var(--surface));
 }
 
 .checkbox-card-danger {
@@ -1212,45 +1908,43 @@ select:disabled {
   margin-block-start: 0.15rem;
 }
 
+/* Read-Only Managed Metadata Grid */
 .portal-meta-list {
   margin: 0;
   display: grid;
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem 1rem;
 }
 
 .portal-meta-item {
-  display: grid;
-  gap: 0.2rem 1rem;
-  padding-block: 0.75rem;
-  border-bottom: 1px solid var(--border);
-}
-
-.portal-meta-item:first-child {
-  padding-block-start: 0;
-}
-
-.portal-meta-item:last-child {
-  padding-block-end: 0;
-  border-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.625rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .portal-meta-item dt {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.125rem;
   margin: 0;
 }
 
 .portal-meta-label {
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 
 .portal-meta-hint {
-  font-size: 0.75rem;
+  font-size: 0.725rem;
   color: var(--muted);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .portal-meta-item dd {
@@ -1264,6 +1958,7 @@ select:disabled {
 
 .portal-meta-value {
   font-size: 0.9rem;
+  font-weight: 500;
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -1271,6 +1966,7 @@ select:disabled {
 .portal-meta-value.is-empty {
   color: var(--muted);
   font-style: italic;
+  font-weight: 400;
 }
 
 /* Security Split Layout & Guidance Aside */
@@ -1281,15 +1977,15 @@ select:disabled {
 }
 
 .portal-aside-card {
-  background: var(--surface-subtle);
+  background: color-mix(in oklab, var(--surface-subtle) 78%, var(--surface));
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 1.125rem 1.25rem;
+  border-radius: 0.875rem;
+  padding: 1.25rem;
 }
 
 .portal-aside-card h2 {
-  margin: 0 0 0.75rem;
-  font-size: 0.875rem;
+  margin: 0 0 0.875rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--text);
 }
@@ -1299,7 +1995,7 @@ select:disabled {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 0.65rem;
+  gap: 0.7rem;
 }
 
 .portal-checklist-spaced {
@@ -1309,8 +2005,8 @@ select:disabled {
 .portal-checklist li {
   display: flex;
   align-items: flex-start;
-  gap: 0.55rem;
-  font-size: 0.825rem;
+  gap: 0.6rem;
+  font-size: 0.84rem;
   line-height: 1.45;
   color: var(--text-secondary);
   text-wrap: pretty;
@@ -1319,7 +2015,7 @@ select:disabled {
 .portal-checklist svg {
   flex-shrink: 0;
   margin-block-start: 0.125rem;
-  color: var(--primary);
+  color: var(--account-accent-text);
 }
 
 .portal-aside-callout {
@@ -1341,7 +2037,7 @@ select:disabled {
   gap: 0.25rem;
   font-size: 0.8125rem;
   font-weight: 600;
-  color: var(--primary);
+  color: var(--account-accent-text);
   text-decoration: none;
 }
 
@@ -1355,19 +2051,18 @@ select:disabled {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+  border-radius: 0.75rem;
+  background: color-mix(in oklab, var(--surface-subtle) 75%, var(--surface));
   overflow: hidden;
 }
 
 .portal-stat-strip-card {
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--portal-shadow);
+  background: color-mix(in oklab, var(--surface-subtle) 65%, var(--surface));
+  border-radius: 0.875rem;
 }
 
 .portal-stat-cell {
-  padding: 0.875rem 1.125rem;
+  padding: 0.95rem 1.125rem;
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -1416,8 +2111,8 @@ select:disabled {
 .portal-disclosure {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--portal-shadow);
+  border-radius: 0.875rem;
+  box-shadow: var(--portal-card-shadow);
 }
 
 .portal-disclosure-danger {
@@ -1431,7 +2126,7 @@ select:disabled {
   gap: 0.65rem;
   padding: 0.95rem 1.125rem;
   cursor: pointer;
-  border-radius: var(--radius-lg);
+  border-radius: 0.875rem;
   transition: background-color 0.14s ease;
 }
 
@@ -1448,7 +2143,7 @@ select:disabled {
 }
 
 .portal-disclosure-summary:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--account-focus-ring);
   outline-offset: -2px;
 }
 
@@ -1465,7 +2160,7 @@ select:disabled {
 
 .portal-disclosure[open] > .portal-disclosure-summary .disclosure-chevron {
   rotate: 0deg;
-  color: var(--primary);
+  color: var(--account-accent-text);
 }
 
 .portal-disclosure-danger[open] > .portal-disclosure-summary .disclosure-chevron,
@@ -1518,20 +2213,25 @@ select:disabled {
 }
 
 .portal-disclosure-body {
-  padding: 0 1.125rem 1.125rem;
-  padding-block-start: 1rem;
+  padding: 1rem 1.125rem 1.125rem;
   border-top: 1px solid var(--border);
 }
 
 .portal-disclosure-danger .portal-disclosure-body {
   border-top-color: var(--danger-border);
   background: color-mix(in oklab, var(--danger-bg) 35%, var(--surface));
-  border-bottom-left-radius: var(--radius-lg);
-  border-bottom-right-radius: var(--radius-lg);
+  border-bottom-left-radius: 0.875rem;
+  border-bottom-right-radius: 0.875rem;
 }
 
 .narrow-form {
   max-inline-size: 24rem;
+}
+
+.portal-card-footer .narrow-form {
+  inline-size: 100%;
+  max-inline-size: 24rem;
+  margin-inline-end: auto;
 }
 
 .panel-note {
@@ -1573,6 +2273,8 @@ select:disabled {
 }
 
 .qr-frame {
+  color-scheme: light;
+  color: #141619;
   display: inline-flex;
   padding: 0.75rem;
   border-radius: var(--radius-lg);
@@ -1835,7 +2537,8 @@ select:disabled {
 
 /* Container-driven Responsive Refinements */
 @container portal-panel (inline-size >= 34rem) {
-  .profile-form-grid {
+  .profile-form-grid,
+  .portal-field-pair {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1843,9 +2546,8 @@ select:disabled {
     grid-column: 1 / -1;
   }
 
-  .portal-meta-item {
-    grid-template-columns: minmax(10rem, 0.85fr) minmax(0, 1.4fr);
-    align-items: baseline;
+  .portal-meta-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .portal-stat-cell {
@@ -1866,9 +2568,9 @@ select:disabled {
   }
 }
 
-@container portal-panel (inline-size >= 40rem) {
+@container portal-panel (inline-size >= 44rem) {
   .portal-split {
-    grid-template-columns: minmax(0, 1.35fr) minmax(14rem, 0.85fr);
+    grid-template-columns: minmax(0, 1.45fr) minmax(14.5rem, 0.85fr);
   }
 }
 
@@ -1878,15 +2580,875 @@ select:disabled {
   .session-revoke-form .btn {
     inline-size: 100%;
   }
+
+  .portal-card-footer {
+    justify-content: stretch;
+  }
 }
 
 /* Touch Target Sizing (WCAG 2.5.5 / 2.5.8) */
 @media (pointer: coarse) {
   .portal-shell .portal-nav-link,
+  .portal-shell .portal-logout-btn,
   .portal-shell .lang-link,
   .portal-shell .btn-small,
+  .portal-shell .btn-sm,
   .portal-shell .portal-disclosure-summary,
   .portal-shell .checkbox-row {
     min-block-size: 2.75rem;
+  }
+}
+
+/* ============================================================================
+   Modern Loaders: Spinner, Top Progress Bar & QR Skeleton
+   (modern-web-guidance: spinner, progress, skeleton)
+   ============================================================================ */
+
+@property --arc-start {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --arc-end {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --progress-dash-animation {
+  syntax: "*";
+  inherits: false;
+  initial-value: , auth-spinner-dash 2.6s ease-in-out infinite;
+}
+
+progress.loading-spinner:indeterminate::-webkit-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::slider-fill {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate {
+  --_from: calc(90deg + var(--arc-start, 0deg));
+  --_to: calc(90deg + var(--arc-end, 158deg));
+  --size: 1rem;
+  --thickness: 2px;
+  --spinner-color: currentColor;
+  --track-color: color-mix(in oklab, currentColor 24%, transparent);
+  --spinner-duration: 1.2s;
+  --_used-spinner-duration: var(--spinner-duration);
+
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+  position: relative;
+  inline-size: var(--size);
+  block-size: var(--size);
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  appearance: none;
+  background: conic-gradient(
+      from var(--_from),
+      var(--spinner-color) calc(var(--_to) - var(--_from)),
+      transparent 0
+    )
+    var(--track-color);
+
+  @supports (background-clip: border-area) {
+    background-clip: border-area;
+    border: var(--thickness) solid transparent;
+    background-origin: border-box;
+  }
+
+  @supports not (background-clip: border-area) {
+    --clip-boundary: calc(100% - var(--thickness));
+    mask-image: radial-gradient(
+      farthest-side,
+      transparent var(--clip-boundary),
+      black var(--clip-boundary)
+    );
+    border: 0;
+  }
+
+  @media (forced-colors: active) {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+
+  animation:
+    auth-spinner-spin var(--_used-spinner-duration) linear infinite
+    var(--progress-dash-animation, );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.loading-spinner:indeterminate {
+    --_used-spinner-duration: 6s;
+    --progress-dash-animation: ;
+    --arc-end: 158deg;
+  }
+}
+
+@keyframes auth-spinner-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@keyframes auth-spinner-dash {
+  from {
+    --arc-start: 0deg;
+    --arc-end: 6deg;
+  }
+  50% {
+    --arc-start: 100deg;
+    --arc-end: 356deg;
+  }
+  to {
+    --arc-start: 360deg;
+    --arc-end: 366deg;
+  }
+}
+
+/* Global Top Indeterminate Progress Bar */
+progress.top-progress-bar {
+  display: none;
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 120;
+  inline-size: 100%;
+  block-size: 3px;
+  margin: 0;
+  padding: 0;
+  border: 0 solid;
+  border-radius: 0;
+  appearance: none;
+  overflow: clip;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--action) 14%, transparent);
+  container-type: inline-size;
+  --progress-bar-fill: var(--action);
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.35s;
+}
+
+body.is-navigating progress.top-progress-bar {
+  display: block;
+}
+
+body:has(.portal-shell) progress.top-progress-bar {
+  background: color-mix(in oklab, var(--account-accent) 14%, transparent);
+  --progress-bar-fill: var(--account-accent);
+}
+
+progress.top-progress-bar:dir(rtl) {
+  --progress-bar-indeterminate-animation: auth-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.top-progress-bar {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+progress.top-progress-bar:indeterminate {
+  --progress-bar-animation: var(
+    --progress-bar-indeterminate-animation,
+    auth-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
+  );
+}
+
+progress.top-progress-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.top-progress-bar::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: 999px;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+progress.top-progress-bar::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: 999px;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@media (forced-colors: active) {
+  progress.top-progress-bar {
+    --progress-bar-fill: Highlight;
+    background: Canvas;
+  }
+}
+
+@keyframes auth-progress-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}
+
+/* Form & Button Busy States (keeps native POST payload intact) */
+form.is-submitting input,
+form.is-submitting select,
+form.is-submitting textarea,
+form.is-submitting label,
+form.is-submitting button {
+  pointer-events: none;
+}
+
+form.is-submitting input,
+form.is-submitting select {
+  opacity: 0.72;
+}
+
+.btn.is-loading {
+  opacity: 0.88;
+  cursor: progress;
+}
+
+.btn[aria-disabled="true"]:not(.is-loading) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* QR Code loading skeleton */
+.qr-frame.is-loading {
+  --skeleton-tone: color-mix(in oklab, var(--text) 9%, var(--surface));
+  --skeleton-highlight: color-mix(in oklab, var(--surface) 86%, transparent);
+  background-color: var(--skeleton-tone);
+}
+
+.qr-frame.is-loading img {
+  opacity: 0;
+}
+
+.qr-frame img {
+  transition: opacity 0.2s ease;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .qr-frame.is-loading {
+    background-image: linear-gradient(
+      110deg,
+      transparent 28%,
+      var(--skeleton-highlight) 50%,
+      transparent 72%
+    );
+    background-size: 200% 100%;
+    background-attachment: fixed;
+    animation: auth-skeleton-shimmer 1.65s linear infinite;
+  }
+}
+
+@keyframes auth-skeleton-shimmer {
+  from {
+    background-position: 160% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}
+
+/* Post-interaction native form validation (never highlights untouched required inputs) */
+.field input:user-invalid,
+.field select:user-invalid {
+  border-color: var(--danger-text);
+}
+
+.field input:user-invalid:focus-visible,
+.field select:user-invalid:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger-text) 18%, transparent);
+}
+
+/* Account E-mail Management & Pending Change */
+.portal-email-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  margin-block-end: 1rem;
+}
+
+.portal-email-current {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-inline-size: 0;
+}
+
+.portal-email-kicker {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.portal-email-value {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.status-pill-unverified {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
+}
+
+.status-pill-pending {
+  background: var(--account-accent-subtle);
+  color: var(--account-accent-text);
+  border: 1px solid var(--account-accent-border);
+}
+
+.portal-pending-email {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  padding: 1rem 1.1rem;
+  margin-block-end: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.portal-pending-email-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  color: var(--warn-text);
+}
+
+.portal-pending-icon {
+  flex: none;
+  margin-block-start: 0.1rem;
+}
+
+.portal-pending-email-header h3 {
+  margin: 0 0 0.25rem;
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--warn-text);
+}
+
+.portal-pending-email-desc {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.portal-pending-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.65rem 1.25rem;
+  margin: 0;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+}
+
+.portal-pending-meta dt {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-block-end: 0.15rem;
+}
+
+.portal-pending-meta dd {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.portal-pending-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.portal-pending-actions form {
+  margin: 0;
+}
+
+.portal-email-disclosure {
+  margin-block-start: 0.25rem;
+}
+
+.btn-outline-danger {
+  background: var(--surface);
+  color: var(--danger-text);
+  border: 1px solid var(--danger-border);
+}
+
+.btn-outline-danger:hover {
+  background: var(--danger-bg);
+  border-color: var(--danger-text);
+}
+
+.btn-danger {
+  background: var(--danger-solid);
+  color: #ffffff;
+  border-color: var(--danger-solid);
+}
+
+.btn-danger:hover {
+  filter: none;
+  background: var(--danger-solid-hover);
+  border-color: var(--danger-solid-hover);
+}
+
+/* Standalone e-mail change confirmation / veto preview */
+.email-change-preview {
+  margin: 0 0 1.25rem;
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.email-change-preview-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.email-change-preview-row dt {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.email-change-preview-row dd {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.email-change-preview-new {
+  font-weight: 700;
+  color: var(--action);
+}
+
+.login-aux-link {
+  margin-block-start: 0.45rem;
+  font-size: 0.85rem;
+}
+
+@media (forced-colors: active) {
+  .portal-email-summary,
+  .portal-pending-email,
+  .email-change-preview,
+  .avatar-preview {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Profile photo (avatar) picker — registration & account portal */
+.field-label-text {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* Always visually hidden (even on :focus/:active), unlike .visually-hidden which reveals skip links. */
+.avatar-file-input {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.avatar-account-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.avatar-inline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.avatar-upload-form,
+.avatar-remove-form {
+  margin: 0;
+}
+
+.avatar-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 0.875rem;
+}
+
+.avatar-picker-compact {
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.avatar-preview {
+  position: relative;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  aspect-ratio: 1;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.avatar-preview-sm {
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  font-size: 0.9rem;
+}
+
+.avatar-preview.has-photo {
+  background: var(--surface-subtle);
+  border-color: var(--account-accent-border, var(--border));
+}
+
+.avatar-preview-img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  display: block;
+  border-radius: inherit;
+}
+
+.avatar-preview-img[hidden],
+.avatar-preview-fallback[hidden] {
+  display: none;
+}
+
+.avatar-preview-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.avatar-picker-body {
+  flex: 1 1 11rem;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.avatar-picker-controls {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.avatar-btn {
+  width: auto;
+  inline-size: auto;
+  min-inline-size: 0;
+  min-block-size: 2.375rem;
+  padding: 0.45rem 0.875rem;
+  font-size: 0.8375rem;
+  font-weight: 500;
+}
+
+.avatar-file-label {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  margin: 0;
+}
+
+.avatar-file-input:focus-visible + .avatar-file-label {
+  outline: 3px solid var(--account-accent, var(--action));
+  outline-offset: 2px;
+}
+
+.avatar-clear-btn[hidden],
+[data-avatar-submit][hidden] {
+  display: none;
+}
+
+.avatar-status {
+  margin: 0;
+  color: var(--text-secondary);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.avatar-hint {
+  margin: 0;
+}
+
+.avatar-error {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--danger-text);
+  line-height: 1.4;
+}
+
+.avatar-error[hidden],
+.avatar-status[hidden] {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .avatar-btn {
+    min-block-size: 2.75rem;
+  }
+}
+
+/* Password Visibility Toggle (progressively enhanced in auth.js) */
+.password-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-field input {
+  padding-inline-end: 2.75rem;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  inset-block: 0.25rem;
+  inset-inline-end: 0.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.password-toggle-btn:hover {
+  color: var(--text);
+  background: var(--surface-subtle);
+}
+
+.password-toggle-btn .pw-eye-off {
+  display: none;
+}
+
+.password-toggle-btn[aria-pressed="true"] {
+  color: var(--action);
+}
+
+.password-toggle-btn[aria-pressed="true"] .pw-eye {
+  display: none;
+}
+
+.password-toggle-btn[aria-pressed="true"] .pw-eye-off {
+  display: inline-flex;
+}
+
+.portal-shell .password-toggle-btn[aria-pressed="true"] {
+  color: var(--account-accent-text);
+}
+
+/* Copy Button & Live Status Bubble (modern-web-guidance: copy-button) */
+.manual-secret-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+}
+
+.manual-secret-row code {
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.recovery-panel-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  margin-block-end: 0.4rem;
+}
+
+.recovery-panel-top .recovery-panel-header {
+  margin-block-end: 0;
+}
+
+.recovery-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-end: 1rem;
+}
+
+.copy-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.copy-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 2rem;
+  min-block-size: 2rem;
+  padding: 0.25rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.copy-icon-btn:hover {
+  background: var(--surface-subtle);
+  border-color: var(--action);
+  color: var(--text);
+}
+
+.copy-icon-check {
+  display: none;
+}
+
+.copy-icon-btn[data-copied],
+.copy-btn[data-copied] {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.copy-icon-btn[data-copied] .copy-icon-copy,
+.copy-btn[data-copied] .copy-icon-copy {
+  display: none;
+}
+
+.copy-icon-btn[data-copied] .copy-icon-check,
+.copy-btn[data-copied] .copy-icon-check {
+  display: inline-block;
+}
+
+.copy-icon-btn[data-failed],
+.copy-btn[data-failed] {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.copy-tip {
+  position: absolute;
+  inset-block-end: calc(100% + 0.4rem);
+  inset-inline-end: 0;
+  padding: 0.2rem 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid light-dark(#2c313a, #41595e);
+  background: light-dark(#111315, #223236);
+  color: #f4f4f1;
+  font-size: 0.725rem;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  z-index: 20;
+}
+
+.copy-wrap:has([data-copied], [data-failed]) .copy-tip {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.copy-wrap:has([data-failed]) .copy-tip {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+@media (pointer: coarse) {
+  .password-toggle-btn {
+    min-inline-size: 2.5rem;
+  }
+
+  .copy-icon-btn {
+    min-inline-size: 2.5rem;
+    min-block-size: 2.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-tip {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .password-toggle-btn,
+  .copy-icon-btn,
+  .copy-tip {
+    border: 1px solid CanvasText;
   }
 }

@@ -47,9 +47,10 @@ serve sem a chave privada.
 
 Regras aplicadas pelo Identra:
 
-- Prova com `typ: dpop+jwt`, `alg: ES256` e a chave pública em `jwk` (apenas `kty`, `crv`, `x`,
-  `y`, e opcionalmente `kid`, `use: "sig"`, `alg`, `key_ops`; cabeçalhos `jku`, `x5u`, `x5c`, `crit`
-  e `kid` são recusados).
+- Prova com `typ: dpop+jwt`, `alg: ES256` e a chave pública em `jwk` (o servidor aceita `kty`,
+  `crv`, `x`, `y` e opcionalmente `kid`, `use: "sig"`, `alg`, `key_ops: ["verify"]`; na prática,
+  envie apenas `kty`, `crv`, `x`, `y` para evitar campos extras como `ext` do WebCrypto; cabeçalhos
+  JWS externos `jku`, `x5u`, `x5c`, `crit`, `b64` e `kid` são recusados).
 - Corpo apenas com `jti`, `htm`, `htu`, `iat`, `nonce`, `ath`.
 - Validade de 60 s com 5 s de tolerância; `jti` de até 256 caracteres e uso único.
 - `/token` sempre exige um nonce emitido pelo servidor (`use_dpop_nonce`).
@@ -83,6 +84,12 @@ repetida (o `nonce` da assinatura é de uso único).
   (*step-up*): alterar o identificador de login ou o e-mail de recuperação, cadastrar o primeiro
   TOTP, alterar ou desativar o MFA e excluir a conta pedem a senha atual (e o código TOTP, quando
   ativo).
+- A troca do e-mail na página da conta só vale depois da confirmação por link, válido por 24 horas.
+  Até lá, o e-mail atual continua valendo. Sem MFA, ou com MFA ativado há menos de 7 dias, o e-mail
+  atual já verificado também precisa confirmar (o domínio pode dispensar isso).
+- Com login por e-mail, só entra quem verificou o endereço, e concluir a troca encerra as outras
+  sessões (todas, se a confirmação final for em outro navegador). Com outro identificador de login,
+  como CPF, o e-mail não verificado não bloqueia o acesso e a troca mantém as sessões.
 - A redefinição de senha por e-mail só entrega o link quando o e-mail de recuperação da conta
   estiver **verificado**.
 - Autoexclusão opcional por domínio (`self_deletion_enabled`, desativada por padrão): quando
@@ -100,16 +107,24 @@ repetida (o `nonce` da assinatura é de uso único).
 | Token específico | `/revoke` (RFC 7009) |
 | Chaves de aplicação | Registrar nova, trocar o `kid`, revogar a antiga (efeito imediato) |
 | Chaves do Identra | Rotacionadas pelo administrador; APIs recarregam o JWKS ao ver `kid` novo |
+| URL externa de foto de perfil | Token opaco de 256 bits (`public_token`, sem `user_id`) rotacionado a cada upload; remover a foto ou desativar `public_url` invalida a URL anterior imediatamente (`404`) |
 
 ## Proteções do servidor
 
-- CORS: discovery e JWKS são abertos; os demais endpoints só respondem a origens cadastradas em
+- CORS: discovery e JWKS são abertos; os demais endpoints OIDC só respondem a origens cadastradas em
   **Origens permitidas (CORS)** de alguma aplicação do domínio, sem credenciais. Os cabeçalhos
-  `DPoP-Nonce` e `WWW-Authenticate` são expostos ao navegador.
+  `DPoP-Nonce` e `WWW-Authenticate` são expostos ao navegador. A API de gerenciamento (`/api/v1`)
+  não emite cabeçalhos CORS.
 - Isolamento e cache: todas as respostas trazem `Cross-Origin-Opener-Policy: same-origin` (faça o
   login por redirecionamento completo, não em popup dependente de `window.opener`) e
-  `Cross-Origin-Resource-Policy: same-origin` (chamadas CORS de SPAs continuam funcionando
-  normalmente). Respostas JSON de APIs incluem `Cache-Control: no-store`. Na confirmação de logout
+  `Cross-Origin-Resource-Policy: same-origin` por padrão (chamadas CORS de SPAs continuam
+  funcionando normalmente). Apenas os dois endpoints públicos de imagem sanitizada
+  (`/realms/{slug}/static/logo` e `/realms/{slug}/static/avatars/{token}`) enviam
+  `Cross-Origin-Resource-Policy: cross-origin` junto com
+  `Content-Security-Policy: default-src 'none'; sandbox` e `X-Content-Type-Options: nosniff`,
+  permitindo `<img src>` a partir de aplicações em outros domínios; o endpoint autenticado da
+  sessão (`/realms/{slug}/account/avatar`) permanece `same-origin` e `Cache-Control: private`.
+  Respostas JSON de APIs incluem `Cache-Control: no-store`. Na confirmação de logout
   (`/logout/confirm`), a diretiva `form-action` da CSP só permite `post_logout_redirect_uri`
   registrada para a aplicação.
 - Limite de taxa em todos os endpoints (OIDC, páginas de login/conta/MFA, API de gerenciamento com

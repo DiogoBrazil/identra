@@ -124,11 +124,12 @@ func TestRealmLogoEndpointHeadersAndCaching(t *testing.T) {
 		t.Fatalf("expected the logo bytes, got %d", w.Code)
 	}
 	for name, want := range map[string]string{
-		"Content-Type":            "image/png",
-		"X-Content-Type-Options":  "nosniff",
-		"Content-Security-Policy": "default-src 'none'; sandbox",
-		"Cache-Control":           "public, max-age=31536000, immutable",
-		"ETag":                    `"` + rl.Logo.SHA256 + `"`,
+		"Content-Type":                 "image/png",
+		"X-Content-Type-Options":       "nosniff",
+		"Content-Security-Policy":      "default-src 'none'; sandbox",
+		"Cross-Origin-Resource-Policy": "cross-origin",
+		"Cache-Control":                "public, max-age=31536000, immutable",
+		"ETag":                         `"` + rl.Logo.SHA256 + `"`,
 	} {
 		if got := w.Header().Get(name); got != want {
 			t.Fatalf("%s = %q, want %q", name, got, want)

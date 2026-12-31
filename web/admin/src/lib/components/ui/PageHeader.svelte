@@ -17,7 +17,7 @@
     <div class="flex flex-wrap items-center gap-2.5">
       <h1
         id={headingId}
-        class="text-[clamp(1.375rem,1.1rem+0.9vw,1.75rem)] font-semibold tracking-[-0.025em] text-[#141619] leading-tight"
+        class="text-[clamp(1.375rem,1.1rem+0.9vw,1.75rem)] font-semibold tracking-[-0.025em] text-ink leading-tight"
       >
         {title}
       </h1>
@@ -25,7 +25,7 @@
         {@render meta()}
       {/if}
     </div>
-    <p class="text-sm text-[#4a4f57] max-w-2xl leading-relaxed">{description}</p>
+    <p class="text-sm text-ink-secondary max-w-2xl leading-relaxed">{description}</p>
   </div>
   {#if actions}
     <div class="flex flex-wrap items-center gap-2 shrink-0">

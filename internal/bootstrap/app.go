@@ -138,6 +138,7 @@ func RunServe() error {
 	mfaRepo := postgres.NewMFARepository(pool)
 	actionTokenRepo := postgres.NewActionTokenRepository(pool)
 	verificationRepo := postgres.NewVerificationTokenRepository(pool)
+	emailChangeRepo := postgres.NewEmailChangeRepository(pool)
 
 	// Core application use cases
 	auditUC := auditusecase.NewService(auditRepo)
@@ -147,7 +148,7 @@ func RunServe() error {
 	if err := EnsureBootstrapAdmin(ctx, adminUC, logger); err != nil {
 		return err
 	}
-	clientUC := clientusecase.NewService(clientRepo, clientKeyRepo, clientKeyValidator, txManager, auditUC, identityRepo, clientusecase.WithCallbackPolicy(func(raw string) error {
+	clientUC := clientusecase.NewService(clientRepo, clientKeyRepo, clientKeyValidator, txManager, auditUC, identityRepo, clientusecase.WithRealmLookup(realmRepo), clientusecase.WithCallbackPolicy(func(raw string) error {
 		return httpclient.ValidateSafeCallbackURL(raw, cfg.Env != config.EnvProduction)
 	}))
 	keyUC := keyusecase.NewService(keyRepo, keyRepo, keyGen, txManager, auditUC)
@@ -159,6 +160,8 @@ func RunServe() error {
 		auditUC,
 		identityusecase.SchemaReferenceGuard(realmUC, clientUC),
 		realmRepo,
+		identityusecase.WithAvatarSanitizer(imaging.NewAvatarSanitizer()),
+		identityusecase.WithAvatarRepository(identityRepo),
 	)
 
 	// OIDC PostgreSQL repository (also serves as AuthFlowStore and LogoutNotifier)
@@ -174,6 +177,8 @@ func RunServe() error {
 	// Optional SMTP notification outbox worker
 	var recoveryNotifier inbound.RecoveryNotifier
 	var verificationNotifier inbound.VerificationNotifier
+	var emailChangeNotifier inbound.EmailChangeNotifier
+	var mfaOptions []authusecase.MFAOption
 	if cfg.SMTP.Enabled() {
 		sender, err := mail.NewSMTPSender(mail.SMTPConfig{
 			Host:             cfg.SMTP.Host,
@@ -190,6 +195,8 @@ func RunServe() error {
 		notifyUC := notifyusecase.NewService(postgres.NewOutboxRepository(pool), cipher, sender)
 		recoveryNotifier = notifyUC
 		verificationNotifier = notifyUC
+		emailChangeNotifier = notifyUC
+		mfaOptions = append(mfaOptions, authusecase.WithMFANotices(notifyUC, identityUC))
 		go notifyUC.Run(ctx, 5*time.Second, logger)
 		logger.Info("password reset e-mail delivery enabled", "smtp_host", cfg.SMTP.Host, "smtp_tls", cfg.SMTP.TLSMode)
 	}
@@ -197,7 +204,7 @@ func RunServe() error {
 	go maintenanceusecase.NewService(postgres.NewMaintenanceRepository(pool)).Run(ctx, 15*time.Minute, logger)
 
 	// Auth, MFA, Recovery, and Verification use cases (all explicit constructor DI)
-	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, rateLimiter, oidcRepo)
+	mfaUC := authusecase.NewMFAService(mfaRepo, cipher, totpProvider, txManager, auditUC, rateLimiter, oidcRepo, mfaOptions...)
 	recoveryUC := authusecase.NewRecoveryService(authusecase.RecoveryDeps{
 		Tokens:      actionTokenRepo,
 		Identity:    identityUC,
@@ -230,12 +237,25 @@ func RunServe() error {
 		MFA:         mfaUC,
 		Verify:      verificationUC,
 	})
+	emailChangeUC := authusecase.NewEmailChangeService(authusecase.EmailChangeDeps{
+		Repo:        emailChangeRepo,
+		Identity:    identityUC,
+		Auth:        authUC,
+		IndexHasher: indexHasher,
+		Notifier:    emailChangeNotifier,
+		RateLimiter: rateLimiter,
+		Logout:      oidcRepo,
+		Tx:          txManager,
+		Audit:       auditUC,
+		PublicBase:  cfg.PublicBaseURL,
+	})
 
 	// Inbound HTTP handlers (all explicit constructor DI, zero setters)
 	adminHandler := adminhttp.NewHandler(adminhttp.Deps{
 		Admin:          adminUC,
 		Realm:          realmUC,
 		Identity:       identityUC,
+		UserAvatars:    identityUC,
 		Client:         clientUC,
 		Audit:          auditUC,
 		Key:            keyUC,
@@ -255,12 +275,14 @@ func RunServe() error {
 	authHandler, err := authhttp.NewHandler(authhttp.Deps{
 		Auth:           authUC,
 		Identity:       identityUC,
+		UserAvatars:    identityUC,
 		Realms:         realmUC,
 		Logos:          realmUC,
 		FlowStore:      oidcRepo,
 		Clients:        clientUC,
 		Recovery:       recoveryUC,
 		Verification:   verificationUC,
+		EmailChange:    emailChangeUC,
 		MFA:            mfaUC,
 		RateLimiter:    rateLimiter,
 		MFACookieKey:   mfaCookieKey[:],
@@ -283,8 +305,11 @@ func RunServe() error {
 		Idempotency:    secStore,
 		Clients:        clientUC,
 		Identity:       identityUC,
+		UserAvatars:    identityUC,
 		Realms:         realmUC,
 		Verification:   verificationUC,
+		Recovery:       recoveryUC,
+		Sessions:       authUC,
 		Audit:          auditUC,
 		Limiter:        rateLimiter,
 		TrustedProxies: cfg.TrustedProxies,

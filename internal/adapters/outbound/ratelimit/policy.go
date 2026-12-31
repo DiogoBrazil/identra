@@ -128,10 +128,31 @@ func DefaultCatalog() Catalog {
 					outbound.DimIPPrefix: {Rate: perMin(2), Burst: 20},
 				},
 			},
+			outbound.PolicyAuthVerifyResendPublic: {
+				Scope: ScopeGlobal,
+				Rules: map[string]Rule{
+					outbound.DimIPPrefix: {Rate: perMin(2), Burst: 15},  // generous for office NAT
+					outbound.DimID:       {Rate: perMin(0.2), Burst: 3}, // max 3 burst, +1/5m per identifier
+				},
+			},
 			outbound.PolicyAuthVerifyComplete: {
 				Scope: ScopeLocal,
 				Rules: map[string]Rule{
 					outbound.DimIPPrefix: {Rate: perMin(15), Burst: 20},
+				},
+			},
+			outbound.PolicyAuthEmailChangeRequest: {
+				Scope: ScopeGlobal,
+				Rules: map[string]Rule{
+					outbound.DimUser:     {Rate: perMin(0.2), Burst: 3},   // max 3 requests burst, +1/5m per user
+					outbound.DimIPPrefix: {Rate: perMin(0.67), Burst: 10}, // 10 burst, ~10/15m per IP prefix
+				},
+			},
+			outbound.PolicyAuthEmailChangeResend: {
+				Scope: ScopeGlobal,
+				Rules: map[string]Rule{
+					outbound.DimUser:     {Rate: perMin(1), Burst: 3},     // max 3 resends burst, +1/min (plus 60s server cooldown)
+					outbound.DimIPPrefix: {Rate: perMin(0.67), Burst: 10}, // 10 burst per IP prefix
 				},
 			},
 			outbound.PolicyAuthMFAVerify: {

@@ -3,11 +3,27 @@
 <h1>{{.Msg.MFARecoveryCodesTitle}}</h1>
 <p class="subtitle">{{.Msg.MFARecoveryCodesHint}}</p>
 
-<ul class="recovery-grid">
+<ul id="setup-recovery-codes" class="recovery-grid">
   {{range .FreshRecoveryCodes}}
   <li><code>{{.}}</code></li>
   {{end}}
 </ul>
+
+<div class="recovery-actions">
+  <span class="copy-wrap">
+    <button type="button" class="btn btn-secondary btn-small copy-btn" command="--copy" commandfor="setup-recovery-codes">
+      <svg class="copy-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="9" y="9" width="13" height="13" rx="2"/>
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+      </svg>
+      <svg class="copy-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m5 12.5 4.2 4.2L19 7"/>
+      </svg>
+      <span>{{.Msg.CopyRecoveryCodesLabel}}</span>
+    </button>
+    <span class="copy-tip" role="status"></span>
+  </span>
+</div>
 
 <div class="mfa-continue-actions">
   <a class="btn" href="{{.MFAContinueURL}}">{{.Msg.MFAContinueButton}}</a>
@@ -17,7 +33,7 @@
 <p class="subtitle">{{.Msg.MFASetupSubtitle}}</p>
 
 {{if .Error}}
-<div class="alert alert-error" role="alert">
+<div class="alert alert-error" role="alert" data-dismissible="true">
   <svg class="alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
     <path d="M12 9.5v4"/>
@@ -37,7 +53,21 @@
 
 <div class="manual-secret">
   <span class="manual-secret-label">{{.Msg.MFAManualKeyLabel}}</span>
-  <code>{{.MFAManualSecret}}</code>
+  <div class="manual-secret-row">
+    <code id="setup-mfa-secret">{{.MFAManualSecret}}</code>
+    <span class="copy-wrap">
+      <button type="button" class="copy-icon-btn" command="--copy" commandfor="setup-mfa-secret" aria-label="{{.Msg.CopyManualKeyLabel}}" title="{{.Msg.CopyManualKeyLabel}}">
+        <svg class="copy-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2"/>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+        </svg>
+        <svg class="copy-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m5 12.5 4.2 4.2L19 7"/>
+        </svg>
+      </button>
+      <span class="copy-tip" role="status"></span>
+    </span>
+  </div>
 </div>
 
 <form method="post" action="/realms/{{.RealmSlug}}/mfa/setup" class="mfa-confirm-form">
@@ -47,7 +77,7 @@
     <label for="setup_code">{{.Msg.MFAConfirmCodeLabel}}</label>
     <input id="setup_code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus>
   </div>
-  <button class="btn" type="submit">{{.Msg.MFAConfirmButton}}</button>
+  <button class="btn" type="submit" data-loading-text="{{.Msg.LoadingMFAConfirm}}">{{.Msg.MFAConfirmButton}}</button>
 </form>
 
 <div class="footer-link">

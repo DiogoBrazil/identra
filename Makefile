@@ -14,7 +14,7 @@ GO_TEST := bash ./scripts/go-test.sh
 
 .PHONY: help up down down-v restart ps logs logs-app docker-build \
 	db-up migrate bootstrap-admin psql health \
-	web-install web-check web-build web-dev build fmt vet \
+	web-install web-deps web-check web-build web-dev build fmt vet \
 	docs-install docs-check docs-build docs-dev examples-test examples-live \
 	test test-web test-e2e test-integration test-all \
 	topology-up topology-app topology-test topology-browser topology-down
@@ -77,15 +77,18 @@ health: ## Check HTTP healthz and readyz endpoints
 # --- Frontend & Go Build ---
 
 web-install: ## Install Admin SPA npm dependencies
-	cd web/admin && npm ci
+	cd web/admin && npm ci --include=dev
 
-web-check: ## Typecheck Svelte 5 Admin SPA
+web-deps:
+	@test -x web/admin/node_modules/.bin/vite || $(MAKE) web-install
+
+web-check: web-deps ## Typecheck Svelte 5 Admin SPA
 	cd web/admin && npm run check
 
-web-build: ## Build Admin SPA assets for Go go:embed
+web-build: web-deps ## Build Admin SPA assets for Go go:embed
 	cd web/admin && npm run build
 
-web-dev: ## Run Vite dev server with hot reload (proxies /api to :8080)
+web-dev: web-deps ## Run Vite dev server with hot reload (proxies /api to :8080)
 	cd web/admin && npm run dev
 
 docs-install: ## Install developer portal (Astro Starlight) npm dependencies
@@ -120,12 +123,12 @@ vet: ## Run go vet across all packages
 
 # --- Tests ---
 
-test: ## Run Go unit, PoC, and E2E tests with race detector, with the count at the end
+test: web-build ## Run Go unit, PoC, and E2E tests with race detector, with the count at the end
 	$(GO_TEST) -count=1 -race ./...
 
 test-web: web-check web-build docs-build ## Run Svelte 5 typecheck and admin/portal production builds
 
-test-e2e: ## Run full-stack HTTP/security E2E tests, with the count at the end
+test-e2e: web-build ## Run full-stack HTTP/security E2E tests, with the count at the end
 	$(GO_TEST) -count=1 -race ./tests/e2e/...
 
 test-integration: ## Run Go integration tests in a disposable PostgreSQL 19 container

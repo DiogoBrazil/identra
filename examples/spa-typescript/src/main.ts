@@ -37,13 +37,19 @@ async function home() {
 		<button id="logout" class="secondary">Sair</button>
 	</section>
 	<section><h2>Resposta da API</h2><pre id="api">—</pre></section>`);
-	document.getElementById('logout')!.onclick = () => void logout();
+	document.getElementById('logout')!.onclick = () => {
+		void logout().catch(() => renderLogin());
+	};
 	document.getElementById('call')!.onclick = async () => {
 		const out = document.getElementById('api')!;
 		try {
 			const res = await apiFetch('/api/me');
 			out.textContent = JSON.stringify(await res.json(), null, 2);
 		} catch (err) {
+			if (err instanceof ApiError && err.errorCode === 'insufficient_user_authentication') {
+				void login({ returnTo: '/', prompt: 'login', maxAge: err.maxAge ?? undefined });
+				return;
+			}
 			out.textContent = err instanceof ApiError ? `${err.status} ${err.challenge ?? ''}\n${err.message}` : String(err);
 		}
 	};

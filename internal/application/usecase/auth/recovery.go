@@ -14,12 +14,16 @@ import (
 	"github.com/DiogoBrazil/identra/internal/application/usecase/internal/txaudit"
 	auditentity "github.com/DiogoBrazil/identra/internal/domain/entities/audit"
 	authentity "github.com/DiogoBrazil/identra/internal/domain/entities/auth"
+	identityentity "github.com/DiogoBrazil/identra/internal/domain/entities/identity"
 	realmentity "github.com/DiogoBrazil/identra/internal/domain/entities/realm"
 )
 
 const maxActionTokenLen = 256
 
-var _ inbound.RecoveryUseCase = (*RecoveryService)(nil)
+var (
+	_ inbound.RecoveryUseCase     = (*RecoveryService)(nil)
+	_ inbound.PasswordResetIssuer = (*RecoveryService)(nil)
+)
 
 // RecoveryDeps groups explicit dependencies for RecoveryService.
 type RecoveryDeps struct {
@@ -128,24 +132,46 @@ func (s *RecoveryService) deliverPasswordReset(ctx context.Context, rl realmenti
 	); err != nil {
 		return nil
 	}
+	return s.issuePasswordReset(ctx, rl, user.ID, recipient, auditentity.ActorUser, &user.ID, authRequestID)
+}
 
+// SendPasswordReset issues a reset link for user on behalf of a caller that already knows the
+// account, such as a service account of the realm. Unlike RequestPasswordReset it answers once the
+// e-mail is queued and says why nothing was sent. It keeps the rule of never sending a reset to an
+// unverified address. The caller checks that the account is enabled and applies per-user limits.
+func (s *RecoveryService) SendPasswordReset(ctx context.Context, rl realmentity.Realm, user identityentity.User, actorType string, actorID *uuid.UUID) error {
+	if !s.Available(rl) {
+		return authentity.ErrRecoveryUnavailable
+	}
+	recipient, _ := user.Attributes[rl.Settings.RecoveryEmailAttribute].(string)
+	if strings.TrimSpace(recipient) == "" {
+		return authentity.ErrNoEmailAddress
+	}
+	if !user.EmailVerified() {
+		return authentity.ErrEmailNotVerified
+	}
+	return s.issuePasswordReset(ctx, rl, user.ID, recipient, actorType, actorID, "")
+}
+
+// issuePasswordReset stores a reset token for userID, audits it as issued by the actor and queues
+// the e-mail with the link.
+func (s *RecoveryService) issuePasswordReset(ctx context.Context, rl realmentity.Realm, userID uuid.UUID, recipient, actorType string, actorID *uuid.UUID, authRequestID string) error {
 	raw, hash := generateTokenPair()
 	run := func(txCtx context.Context) error {
-		if err := s.tokens.CreateActionToken(txCtx, rl.ID, user.ID, authentity.PurposePasswordReset, nil, strings.ToLower(strings.TrimSpace(recipient)), hash, s.now().Add(authentity.PasswordResetTTL)); err != nil {
+		if err := s.tokens.CreateActionToken(txCtx, rl.ID, userID, authentity.PurposePasswordReset, nil, strings.ToLower(strings.TrimSpace(recipient)), hash, s.now().Add(authentity.PasswordResetTTL)); err != nil {
 			return err
 		}
 		return txaudit.Record(txCtx, s.audit, auditentity.Event{
 			RealmID:      &rl.ID,
 			EventType:    "auth.recovery.password_reset.issued",
-			ActorType:    auditentity.ActorUser,
-			ActorID:      &user.ID,
+			ActorType:    actorType,
+			ActorID:      actorID,
 			ResourceType: "action_token",
-			ResourceID:   user.ID.String(),
+			ResourceID:   userID.String(),
 			Outcome:      auditentity.OutcomeSuccess,
 		})
 	}
-	err = txaudit.InRealm(ctx, s.tx, rl.ID, run)
-	if err != nil {
+	if err := txaudit.InRealm(ctx, s.tx, rl.ID, run); err != nil {
 		return err
 	}
 	link := s.publicBase + "/realms/" + url.PathEscape(rl.Slug) + "/reset-password?token=" + url.QueryEscape(raw)

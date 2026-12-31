@@ -1,0 +1,73 @@
+---
+title: Migração de aplicações existentes
+description: "Como migrar aplicações que já usam outro provedor de identidade ou autenticação local para o Identra sem quebrar usuários, roles ou contratos."
+---
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+Migrar uma aplicação em produção para o Identra exige substituir apenas o mecanismo de
+**autenticação** (quem é o usuário), preservando usuários locais, relacionamentos de banco de
+dados, regras de autorização (roles e policies) e contratos de API existentes.
+
+## Princípios obrigatórios
+
+- **Não misture autenticação com autorização:** o Identra autentica o usuário; sua aplicação pode
+  manter intactas suas tabelas de usuários, perfis, tenants e policies locais.
+- **Preserve chaves primárias e relacionamentos:** não substitua o identificador interno dos seus
+  usuários pelo `sub` do Identra em bases já existentes.
+- **Vincule por `(issuer, subject)`:** armazene o par composto `(iss, sub)` apontando para o
+  usuário local.
+- **Nunca vincule contas automaticamente apenas por coincidência de e-mail:** endereços podem
+  mudar, não estar verificados (`email_verified: false` em domínios cujo login não é o e-mail) ou
+  colidir em migrações, abrindo risco de tomada de conta (*account takeover*).
+- **Evite alterações destrutivas prematuras:** não remova tabelas, colunas de senha legadas,
+  credenciais ou dependências antigas antes de validar a migração e o plano de recuperação.
+
+## Sequência recomendada
+
+<Steps>
+
+1. **Mapear o provedor e as dependências anteriores.**
+   Identifique SDKs, middlewares, validadores de JWT/sessão, envio de `Authorization: Bearer`,
+   telas próprias de login/cadastro/recuperação e variáveis de ambiente legadas (Keycloak, Auth0,
+   Cognito, Firebase Auth ou autenticação local).
+
+2. **Escolher a estratégia de vinculação dos usuários existentes.**
+   - *Provisionamento/vínculo prévio (recomendado para migrações):* crie ou localize os usuários no
+     Identra (via console ou [conta de serviço](/docs/integracao/backend/conta-de-servico/) usando
+     `GET /users?email=`, `POST /users` e `POST /users/{id}/send-invite`) e grave o vínculo
+     `(iss, sub) -> local_user_id` antes da virada.
+   - *Primeiro acesso controlado:* para usuários novos, decida explicitamente entre provisionamento
+     prévio (`403` sem vínculo), provisionamento automático (JIT com perfil mínimo) ou aprovação
+     administrativa.
+
+3. **Adaptar o backend (servidor de recursos).**
+   Substitua a validação de `Bearer` pelo middleware DPoP ([Proteger uma API](/docs/integracao/backend/servidor-de-recursos/)),
+   resolvendo o usuário local por `(iss, sub)` e mantendo o carregamento atual de roles, policies e
+   verificação de usuário ativo/inativo (`403` para conta local inativa).
+
+4. **Adaptar o frontend (SPA).**
+   Substitua o fluxo de login anterior por Authorization Code + PKCE S256 + DPoP
+   ([Frontend](/docs/integracao/frontend/)), troque `Authorization: Bearer` por
+   `Authorization: DPoP` + cabeçalho `DPoP` nas chamadas à API e direcione login, cadastro, MFA e
+   recuperação de senha para o Identra.
+
+5. **Atualizar configurações por ambiente.**
+   Use domínios ou instâncias distintos para desenvolvimento, homologação e produção, impedindo que
+   tokens de teste sejam aceitos em produção.
+
+6. **Executar testes de regressão e planejar rollback.**
+   Valide rotas públicas, rotas protegidas, roles/policies locais, contratos JSON, logout e
+   comportamento em múltiplas abas. Mantenha um procedimento claro de reversão (restaurar variáveis
+   e middleware anterior sem perda de dados locais).
+
+7. **Remover código e pacotes legados com segurança.**
+   Somente após confirmar estabilidade em produção, remova bibliotecas do provedor anterior e
+   planeje em etapa separada qualquer limpeza de colunas ou tabelas obsoletas.
+
+</Steps>
+
+<Aside type="tip" title="Usando um agente de código na migração?">
+Os guias exportados pelo botão **Copiar para LLM** em [Frontend (SPA)](/docs/integracao/frontend/)
+e [Proteger uma API](/docs/integracao/backend/servidor-de-recursos/) já incluem orientações
+específicas de migração para o agente preservar usuários, roles, policies e contratos existentes.
+</Aside>

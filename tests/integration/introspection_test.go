@@ -104,8 +104,13 @@ func TestPostgreSQL19IntrospectionOnlyForOwnerOrAudience(t *testing.T) {
 		t.Fatalf("expected 401 invalid_client for Basic auth on /introspect, got %d %s", basicRec.Code, basicRec.Body.String())
 	}
 
-	if got := introspect(api); !got.Active || got.ClientID != lr.client.ClientID {
+	got := introspect(api)
+	if !got.Active || got.ClientID != lr.client.ClientID {
 		t.Fatalf("the API named in aud must see the token as active, got %+v", got)
+	}
+	// The sign-in time of the session, the same instant the JWT access token carries.
+	if at, _ := jwtClaims(t, tokens.AccessToken)["auth_time"].(float64); got.AuthTime.AsTime().Unix() != int64(at) || at == 0 {
+		t.Fatalf("introspection auth_time = %v, token auth_time = %v", got.AuthTime, at)
 	}
 	if got := introspect(stranger); got.Active || got.Subject != "" || got.ClientID != "" {
 		t.Fatalf("an unrelated client must only learn that the token is inactive, got %+v", got)

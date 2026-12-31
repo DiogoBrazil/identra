@@ -1,6 +1,7 @@
 <script lang="ts">
   import { listRealmKeys, rotateRealmKey } from '../api';
   import { formatDateTime } from '../format';
+  import { notifySuccess } from '../toast.svelte';
   import type { RealmKeyMetadata } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
@@ -10,7 +11,19 @@
   import Modal from './ui/Modal.svelte';
   import PageHeader from './ui/PageHeader.svelte';
   import Pagination from './ui/Pagination.svelte';
+  import RefreshButton from './ui/RefreshButton.svelte';
+  import Spinner from './ui/Spinner.svelte';
   import StatStrip from './ui/StatStrip.svelte';
+  import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
+
+  const keySkeletonCols: SkeletonColumn[] = [
+    { label: 'KID', kind: 'code', align: 'start' },
+    { label: 'Algoritmo', kind: 'badge' },
+    { label: 'Status', kind: 'badge' },
+    { label: 'Versão', kind: 'text' },
+    { label: 'Expira em', kind: 'text' },
+    { label: 'Criado em', kind: 'text' }
+  ];
 
   interface Props {
     realmID: string;
@@ -26,15 +39,16 @@
     publicBaseURL = typeof window !== 'undefined' ? window.location.origin : ''
   }: Props = $props();
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let keys: RealmKeyMetadata[] = $state([]);
   let currentPage = $state(1);
   let loading = $state(false);
+  let loadingSource = $state<'auto' | 'refresh'>('auto');
+  let keysRequestVersion = 0;
   let busy = $state(false);
   let errorMsg = $state('');
   let modalError = $state('');
-  let feedback = $state('');
 
   let rotateModal: Modal | undefined = $state();
   let mode = $state<'periodic' | 'emergency'>('periodic');
@@ -70,16 +84,25 @@
     }
   ]);
 
-  async function refresh() {
+  async function refresh(source: 'auto' | 'refresh' = 'auto') {
     if (!realmID) return;
+    const realm = realmID;
+    const version = ++keysRequestVersion;
     loading = true;
+    loadingSource = source;
     errorMsg = '';
     try {
-      keys = await listRealmKeys(realmID);
+      const result = await listRealmKeys(realm);
+      if (version !== keysRequestVersion || realm !== realmID) return;
+      keys = result;
     } catch (err) {
+      if (version !== keysRequestVersion || realm !== realmID) return;
       errorMsg = err instanceof Error ? err.message : 'Não foi possível carregar as chaves de assinatura.';
     } finally {
-      loading = false;
+      if (version === keysRequestVersion) {
+        loading = false;
+        loadingSource = 'auto';
+      }
     }
   }
 
@@ -102,7 +125,7 @@
     try {
       const created = await rotateRealmKey(realmID, mode, mode === 'periodic' ? graceSeconds : 0);
       rotateModal?.close();
-      feedback = `Chave de assinatura rotacionada com sucesso. Novo KID ativo: ${created.kid}.`;
+      notifySuccess(`Chave de assinatura rotacionada com sucesso. Novo KID ativo: ${created.kid}.`);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível rotacionar a chave de assinatura.';
@@ -122,6 +145,11 @@
       <Badge tone="neutral" mono label="ES256 · JWKS" />
     {/snippet}
     {#snippet actions()}
+      <RefreshButton
+        onclick={() => void refresh('refresh')}
+        disabled={loading || busy}
+        refreshing={loading && loadingSource === 'refresh'}
+      />
       <button type="button" onclick={openRotate} class="btn btn-primary">
         <Icon name="rotate" size={15} />
         <span>Rotacionar chave</span>
@@ -129,30 +157,30 @@
     {/snippet}
   </PageHeader>
 
-  <StatStrip items={stats} />
+  <StatStrip items={stats} loading={loading && keys.length === 0} />
 
   {#if jwksPath}
     <div class="surface-card px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
       <div class="flex items-center gap-2 min-w-0">
-        <Icon name="key" size={14} class="text-[#0d5c63]" />
-        <span class="font-medium text-[#4a4f57]">Endpoint público JWKS:</span>
+        <Icon name="key" size={14} class="text-brand-ink" />
+        <span class="font-medium text-ink-secondary">Endpoint público JWKS:</span>
         <code class="code-pill truncate">{jwksPath}</code>
       </div>
       <CopyButton value={`${publicBaseURL.replace(/\/+$/, '')}${jwksPath}`} label="Copiar URL JWKS" compact={false} />
     </div>
   {/if}
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
 
   {#if loading}
-    <div class="surface-card p-10 text-center text-sm text-[#656b75]">
-      Carregando chaves de assinatura…
-    </div>
+    <TableSkeleton
+      columns={keySkeletonCols}
+      rows={5}
+      labelledBy="keys-heading"
+      statusText="Carregando chaves de assinatura…"
+    />
   {:else if keys.length === 0}
     <div class="surface-card">
       <EmptyState
@@ -175,7 +203,7 @@
         <caption class="visually-hidden">Chaves de assinatura assimétricas do domínio de identidade</caption>
         <thead>
           <tr>
-            <th scope="col">KID</th>
+            <th scope="col" class="col-start">KID</th>
             <th scope="col">Algoritmo</th>
             <th scope="col">Status</th>
             <th scope="col">Versão</th>
@@ -186,8 +214,8 @@
         <tbody>
           {#each pagedKeys as k (k.id)}
             <tr class:is-selected={k.status === 'active'}>
-              <th scope="row">
-                <div class="flex items-center justify-center gap-1.5 min-w-0 max-w-xs mx-auto">
+              <th scope="row" class="col-start">
+                <div class="flex items-center justify-start gap-1.5 min-w-0 max-w-xs table-primary-row">
                   <span class="code-pill cell-truncate" title={k.kid}>{k.kid}</span>
                   <CopyButton value={k.kid} label="Copiar KID" />
                 </div>
@@ -207,10 +235,10 @@
                 </div>
               </td>
               <td data-label="Versão" class="font-mono text-xs tabular-nums">v{k.key_version}</td>
-              <td data-label="Expira em" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={k.expires_at ?? ''}>
+              <td data-label="Expira em" class="text-xs text-ink-muted tabular-nums whitespace-nowrap" title={k.expires_at ?? ''}>
                 {formatDateTime(k.expires_at)}
               </td>
-              <td data-label="Criado em" class="text-xs text-[#656b75] tabular-nums whitespace-nowrap" title={k.created_at}>
+              <td data-label="Criado em" class="text-xs text-ink-muted tabular-nums whitespace-nowrap" title={k.created_at}>
                 {formatDateTime(k.created_at)}
               </td>
             </tr>
@@ -232,6 +260,7 @@
 <!-- Rotate Key Modal -->
 <Modal
   bind:this={rotateModal}
+  busy={busy}
   title={`Rotacionar chave de ${realmName}`}
   subtitle="Selecione o modo de rotação adequado à situação operacional."
   titleId="rotate-key-title"
@@ -240,15 +269,16 @@
     <div class="mb-4"><Alert tone="error" message={modalError} /></div>
   {/if}
 
-  <form id="rotate-key-form" onsubmit={submitRotate} class="space-y-4">
+  <form id="rotate-key-form" onsubmit={submitRotate}>
+    <fieldset disabled={busy} class="space-y-4">
     <fieldset class="space-y-2.5">
       <legend class="field-label">Modo de rotação</legend>
 
       <label class="choice-card">
         <input type="radio" name="rotate-mode" value="periodic" bind:group={mode} />
         <div class="min-w-0">
-          <span class="block text-sm font-semibold text-[#141619]">Periódica (com janela de transição)</span>
-          <span class="block text-xs text-[#4a4f57] mt-0.5">
+          <span class="block text-sm font-semibold text-ink">Periódica (com janela de transição)</span>
+          <span class="block text-xs text-ink-secondary mt-0.5">
             Gera uma nova chave ativa e mantém as chaves anteriores somente para verificação (<code class="font-mono">verify_only</code>) até o fim do período de transição. Sem interrupção de tokens já emitidos.
           </span>
         </div>
@@ -257,8 +287,8 @@
       <label class="choice-card choice-card-danger">
         <input type="radio" name="rotate-mode" value="emergency" bind:group={mode} />
         <div class="min-w-0">
-          <span class="block text-sm font-semibold text-[#991b1b]">Emergencial (revogação imediata)</span>
-          <span class="block text-xs text-[#7f1d1d] mt-0.5">
+          <span class="block text-sm font-semibold text-danger-ink">Emergencial (revogação imediata)</span>
+          <span class="block text-xs text-danger-ink mt-0.5">
             Revoga imediatamente todas as chaves ativas ou em verificação. Use apenas em suspeita de comprometimento criptográfico.
           </span>
         </div>
@@ -279,21 +309,27 @@
         />
       </div>
     {/if}
+    </fieldset>
   </form>
 
   {#snippet footer()}
     <!-- svelte-ignore a11y_autofocus -->
-    <button type="button" autofocus onclick={() => rotateModal?.close()} class="btn btn-secondary">
+    <button type="button" autofocus disabled={busy} onclick={() => rotateModal?.close()} class="btn btn-secondary">
       Cancelar
     </button>
     <button
       type="submit"
       form="rotate-key-form"
       disabled={busy}
+      aria-busy={busy ? 'true' : undefined}
       class={`btn ${mode === 'emergency' ? 'btn-danger' : 'btn-primary'}`}
     >
-      <Icon name={mode === 'emergency' ? 'shield-alert' : 'rotate'} size={15} />
-      <span>{busy ? 'Rotacionando…' : mode === 'emergency' ? 'Revogar e rotacionar' : 'Confirmar rotação'}</span>
+      {#if busy}
+        <Spinner size="sm" tone="light" decorative />
+      {:else}
+        <Icon name={mode === 'emergency' ? 'shield-alert' : 'rotate'} size={15} />
+      {/if}
+      <span>{busy ? (mode === 'emergency' ? 'Revogando e rotacionando…' : 'Rotacionando chave…') : mode === 'emergency' ? 'Revogar e rotacionar' : 'Confirmar rotação'}</span>
     </button>
   {/snippet}
 </Modal>

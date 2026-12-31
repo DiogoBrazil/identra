@@ -439,8 +439,9 @@ paths:
       tags: [Realms]
       summary: Download the realm's custom logo (console preview)
       description: |
-        Returns the sanitized PNG stored for the realm. Sign-in pages serve the same image publicly at
-        `/realms/{slug}/static/logo?v={sha256}`; that URL is immutable for a given digest.
+        Returns the sanitized PNG stored for the realm. Sign-in pages and external applications serve
+        the same image publicly at `/realms/{slug}/static/logo?v={sha256}` (with
+        `Cross-Origin-Resource-Policy: cross-origin` and immutable cache for a matching digest).
       security:
         - adminSessionCookie: []
       responses:
@@ -595,6 +596,10 @@ paths:
     post:
       tags: [UserSchemas]
       summary: Create a new draft user schema version
+      description: >
+        A schema has exactly one login_identifier and at most one attribute of each of the types email,
+        phone, cpf and cnpj. Those four are stored with unique=true whatever the request says. A
+        definition outside these rules returns 400 invalid_schema naming the conflicting attributes.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -631,7 +636,10 @@ paths:
       description: >
         A stored value blocks removal of its attribute. The 409 schema_conflict response
         lists blocking_attributes by name. Clear those attributes explicitly and retry.
-        Only successful publications return an impact report.
+        Only successful publications return an impact report. A draft stored before the identity rules
+        (one login_identifier, one attribute per identity type) and outside them returns 400. Values
+        repeated in an attribute that becomes unique return 409. Publishing also updates the realm's
+        login_without_email.
       security:
         - adminSessionCookie: []
           csrfHeader: []
@@ -648,6 +656,8 @@ paths:
                     $ref: "#/components/schemas/SchemaVersion"
                   impact:
                     $ref: "#/components/schemas/SchemaImpactReport"
+        "400":
+          $ref: "#/components/responses/ProblemError"
         "404":
           $ref: "#/components/responses/ProblemError"
         "409":
@@ -1146,6 +1156,153 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /realms/{id}/users/{user_id}/avatar:
+    parameters:
+      - $ref: "#/components/parameters/RealmIDParam"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Users]
+      summary: Download the user's profile photo (console preview)
+      description: |
+        Returns the sanitized square PNG profile photo (at most 256x256 px) with ETag matching
+        `avatar.sha256` (supporting `If-None-Match` / `304 Not Modified`), `Cache-Control: private, no-cache`,
+        and `Content-Security-Policy: default-src 'none'; sandbox`.
+      security:
+        - adminSessionCookie: []
+      responses:
+        "200":
+          description: Sanitized user profile photo (PNG)
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: Not Modified
+        "404":
+          description: User has no profile photo (problem type avatar_not_found) or does not exist.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    put:
+      tags: [Users]
+      summary: Upload or replace a user's profile photo
+      description: |
+        Requires an enabled `avatar` attribute in the realm's published schema. Accepts PNG, JPEG or
+        WebP up to 2 MiB (detected by magic bytes), sides between 64 and 4096 px and aspect ratio
+        up to 3:1. Applies EXIF orientation, center-crops to a 1:1 square, scales to at most
+        256x256 px, re-encodes as a clean PNG (up to 512 KiB), rotates the opaque 256-bit
+        `public_token`, bumps the user version and records `user.avatar.updated`.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchParam"
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: User updated with the new avatar digest
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          description: Damaged image, dimensions out of range, or aspect ratio over 3:1 (problem type invalid_avatar).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          description: Avatar attribute is not enabled in the realm's published schema (problem type avatar_not_enabled).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "413":
+          description: File over 2 MiB or converted PNG over 512 KiB (problem type avatar_too_large).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: Not a PNG, JPEG or WebP image (problem type unsupported_avatar_format).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      tags: [Users]
+      summary: Remove a user's profile photo
+      description: |
+        Deletes the stored photo and clears `avatar_sha256` and `avatar_public_token`, immediately
+        revoking any previously issued public URL. Bumps the user version and records `user.avatar.removed`.
+      security:
+        - adminSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IfMatchParam"
+      responses:
+        "200":
+          description: User updated without a profile photo
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "404":
+          description: User has no profile photo (problem type avatar_not_found) or does not exist.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "412":
+          $ref: "#/components/responses/ProblemError"
+        "428":
+          $ref: "#/components/responses/ProblemError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /realms/{id}/users/{user_id}/send-verification:
     parameters:
       - $ref: "#/components/parameters/RealmIDParam"
@@ -1574,7 +1731,18 @@ components:
           description: Enables self-service password reset by e-mail. Requires instance SMTP configuration.
         recovery_email_attribute:
           type: string
-          description: E-mail attribute of the published schema that receives reset links.
+          description: >
+            E-mail attribute of the published schema. Users verify it by link, and it receives reset links.
+            When it is the login_identifier, only verified users sign in. It cannot change to another
+            attribute while the published schema has more than one e-mail attribute.
+        email_change_current_confirmation:
+          type: string
+          enum: [without_mfa, never]
+          default: without_mfa
+          description: >
+            When a self-service e-mail change must also be confirmed by the current address. without_mfa (also used
+            when the field is absent) requires it unless the account has had an active authenticator app for at least
+            7 days; never only notifies the current address, which can cancel the change.
 
     RealmTheme:
       type: object
@@ -1610,11 +1778,15 @@ components:
 
     Realm:
       type: object
-      required: [id, slug, display_name, subtitle, status, settings, theme, logo, version, created_at, updated_at]
+      required: [id, slug, display_name, subtitle, status, settings, theme, logo, login_without_email, version, created_at, updated_at]
       properties:
         id:
           type: string
           format: uuid
+        login_without_email:
+          type: boolean
+          readOnly: true
+          description: The published schema signs users in with an attribute other than the e-mail, so an unverified e-mail does not block access.
         slug:
           type: string
         display_name:
@@ -1710,15 +1882,21 @@ components:
           type: string
         type:
           type: string
-          enum: [string, integer, decimal, boolean, date, datetime, email, phone, cpf, enum, array]
+          enum: [string, integer, decimal, boolean, date, datetime, email, phone, cpf, cnpj, enum, array, avatar]
+          description: >
+            At most one attribute of each of email, phone, cpf, cnpj and avatar per realm. Both the
+            numeric and the alphanumeric CNPJ are accepted. An avatar attribute is always optional
+            and cannot be unique, searchable, verified or a login_identifier.
         required:
           type: boolean
         unique:
           type: boolean
+          description: One user per value within the realm. Always true for email, phone, cpf and cnpj; not available for decimal, boolean, enum, array and avatar.
         searchable:
           type: boolean
         login_identifier:
           type: boolean
+          description: Exactly one attribute signs users in.
         editable_by_user:
           type: boolean
         visible_to_user:
@@ -1726,6 +1904,14 @@ components:
         show_on_registration:
           type: boolean
           description: Whether the self-registration page asks for this attribute (default true; required attributes are always shown).
+        public_url:
+          type: boolean
+          default: false
+          description: >
+            Avatar attributes only (default false). Opts into serving user profile photos at an
+            opaque, revocable cross-origin URL (`/realms/{slug}/static/avatars/{token}`), exposing
+            `avatar.url` in the Management API and releasing the OIDC `picture` claim under the
+            `profile` scope.
         sensitive:
           type: boolean
           description: Masked in user listings and all Management API responses. Authorized administrators receive original values in detail, create and update responses. Never released as a token claim.
@@ -1802,6 +1988,16 @@ components:
         affected_users_count:
           type: integer
 
+    UserAvatar:
+      type: [object, "null"]
+      required: [sha256]
+      description: The user's stored profile photo; null means no photo (initials fallback).
+      properties:
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Digest of the stored PNG; changes with every new photo.
+
     User:
       type: object
       required: [id, realm_id, enabled, attributes, schema_version, version, created_at, updated_at]
@@ -1834,6 +2030,8 @@ components:
           type: [string, "null"]
           format: date-time
           description: When the user verified the realm e-mail attribute; null while unverified.
+        avatar:
+          $ref: "#/components/schemas/UserAvatar"
 
     ClaimMapping:
       type: object
