@@ -99,7 +99,7 @@
   {/if}
   <div class="dialog-header">
     <div class="min-w-0">
-      <h1 id={titleId} class="dialog-title">{title}</h1>
+      <h2 id={titleId} class="dialog-title">{title}</h2>
       {#if subtitle}
         <p class="dialog-subtitle">{subtitle}</p>
       {/if}

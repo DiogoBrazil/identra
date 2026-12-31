@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"uuid"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
 // AttributeType enumerates supported dynamic user profile attribute types.
@@ -385,13 +387,17 @@ func (cs *CompiledSchema) ValidateAttributes(attrs map[string]any) (json.RawMess
 		return nil, fmt.Errorf("%w: decode attributes: %v", ErrInvalidUserAttributes, err)
 	}
 	if err := cs.jsonSchema.Validate(inst); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidUserAttributes, err)
+		return nil, cs.wrapJSONSchemaError(err)
 	}
 
 	for name, val := range attrs {
 		attr, ok := cs.byName[name]
 		if !ok {
-			return nil, fmt.Errorf("%w: unknown attribute %q", ErrInvalidUserAttributes, name)
+			return nil, &AttributeValidationError{
+				AttributeName: name,
+				Code:          ValidationUnknownAttr,
+				Detail:        fmt.Sprintf("unknown attribute %q", name),
+			}
 		}
 		if err := cs.validateSpecializedValue(attr, val); err != nil {
 			return nil, err
@@ -401,6 +407,137 @@ func (cs *CompiledSchema) ValidateAttributes(attrs map[string]any) (json.RawMess
 	return raw, nil
 }
 
+func (cs *CompiledSchema) wrapJSONSchemaError(err error) error {
+	var ve *jsonschema.ValidationError
+	if !errors.As(err, &ve) {
+		return fmt.Errorf("%w: %v", ErrInvalidUserAttributes, err)
+	}
+	leaf := firstLeafValidationError(ve)
+	attrName := ""
+	if len(leaf.InstanceLocation) > 0 {
+		attrName = leaf.InstanceLocation[0]
+	}
+
+	lookupLabel := func(name string) string {
+		if a, ok := cs.byName[name]; ok && a.Label != "" {
+			return a.Label
+		}
+		return name
+	}
+
+	switch k := leaf.ErrorKind.(type) {
+	case *kind.Required:
+		if len(k.Missing) > 0 {
+			attrName = k.Missing[0]
+		}
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationRequired,
+			Detail:         fmt.Sprintf("missing required attribute %q", attrName),
+		}
+	case *kind.MinLength:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMinLength,
+			Limit:          strconv.Itoa(k.Want),
+			Detail:         fmt.Sprintf("attribute %q must be at least %d characters", attrName, k.Want),
+		}
+	case *kind.MaxLength:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMaxLength,
+			Limit:          strconv.Itoa(k.Want),
+			Detail:         fmt.Sprintf("attribute %q must be at most %d characters", attrName, k.Want),
+		}
+	case *kind.Minimum:
+		limit := formatBigRat(k.Want)
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMinValue,
+			Limit:          limit,
+			Detail:         fmt.Sprintf("attribute %q must be >= %s", attrName, limit),
+		}
+	case *kind.Maximum:
+		limit := formatBigRat(k.Want)
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMaxValue,
+			Limit:          limit,
+			Detail:         fmt.Sprintf("attribute %q must be <= %s", attrName, limit),
+		}
+	case *kind.MaxItems:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationMaxItems,
+			Limit:          strconv.Itoa(k.Want),
+			Detail:         fmt.Sprintf("attribute %q allows at most %d items", attrName, k.Want),
+		}
+	case *kind.Enum:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationInvalidEnum,
+			Detail:         fmt.Sprintf("attribute %q must be one of the allowed options", attrName),
+		}
+	case *kind.AdditionalProperties:
+		if len(k.Properties) > 0 {
+			attrName = k.Properties[0]
+		}
+		return &AttributeValidationError{
+			AttributeName: attrName,
+			Code:          ValidationUnknownAttr,
+			Detail:        fmt.Sprintf("unknown attribute %q", attrName),
+		}
+	case *kind.Type:
+		code := ValidationInvalidType
+		if slices.Contains(k.Want, "integer") {
+			code = ValidationInvalidInteger
+		} else if slices.Contains(k.Want, "number") {
+			code = ValidationInvalidNumber
+		}
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           code,
+			Detail:         fmt.Sprintf("attribute %q has invalid type %q", attrName, k.Got),
+		}
+	case *kind.Pattern:
+		return &AttributeValidationError{
+			AttributeName:  attrName,
+			AttributeLabel: lookupLabel(attrName),
+			Code:           ValidationPattern,
+			Detail:         fmt.Sprintf("attribute %q does not match pattern", attrName),
+		}
+	default:
+		return fmt.Errorf("%w: %v", ErrInvalidUserAttributes, err)
+	}
+}
+
+func firstLeafValidationError(ve *jsonschema.ValidationError) *jsonschema.ValidationError {
+	cur := ve
+	for len(cur.Causes) > 0 {
+		cur = cur.Causes[0]
+	}
+	return cur
+}
+
+func formatBigRat(r *big.Rat) string {
+	if r == nil {
+		return ""
+	}
+	if r.IsInt() {
+		return r.Num().String()
+	}
+	f, _ := r.Float64()
+	return strconv.FormatFloat(f, 'f', -1, 64)
+}
+
 func (cs *CompiledSchema) validateSpecializedValue(attr AttributeDefinition, val any) error {
 	if val == nil {
 		return nil
@@ -408,34 +545,69 @@ func (cs *CompiledSchema) validateSpecializedValue(attr AttributeDefinition, val
 	strVal, isStr := val.(string)
 	if isStr {
 		if re := cs.compiledRegex[attr.Name]; re != nil && !re.MatchString(strVal) {
-			return fmt.Errorf("%w: attribute %q does not match pattern", ErrInvalidUserAttributes, attr.Name)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationPattern,
+				Detail:         fmt.Sprintf("attribute %q does not match pattern", attr.Name),
+			}
 		}
 	}
 
 	switch attr.Type {
 	case TypeEmail:
 		if _, err := NormalizeEmail(strVal); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidEmail,
+				Detail:         fmt.Sprintf("%s: %v", attr.Name, err),
+			}
 		}
 	case TypeCPF:
 		if _, err := NormalizeCPF(strVal); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidCPF,
+				Detail:         fmt.Sprintf("%s: %v", attr.Name, err),
+			}
 		}
 	case TypeCNPJ:
 		if _, err := NormalizeCNPJ(strVal); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidCNPJ,
+				Detail:         fmt.Sprintf("%s: %v", attr.Name, err),
+			}
 		}
 	case TypePhone:
 		if _, err := NormalizePhone(strVal); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrInvalidUserAttributes, attr.Name, err)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidPhone,
+				Detail:         fmt.Sprintf("%s: %v", attr.Name, err),
+			}
 		}
 	case TypeDate:
 		if _, err := time.Parse("2006-01-02", strVal); err != nil {
-			return fmt.Errorf("%w: %s must be YYYY-MM-DD", ErrInvalidUserAttributes, attr.Name)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidDate,
+				Detail:         fmt.Sprintf("%s must be YYYY-MM-DD", attr.Name),
+			}
 		}
 	case TypeDateTime:
 		if _, err := time.Parse(time.RFC3339, strVal); err != nil {
-			return fmt.Errorf("%w: %s must be RFC3339", ErrInvalidUserAttributes, attr.Name)
+			return &AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           ValidationInvalidDateTime,
+				Detail:         fmt.Sprintf("%s must be RFC3339", attr.Name),
+			}
 		}
 	}
 	return nil

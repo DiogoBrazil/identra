@@ -623,10 +623,20 @@
       return getSystemScheme();
     };
 
+    const syncButtonTitles = () => {
+      const dark = getEffectiveScheme() === 'dark';
+      document.querySelectorAll('[data-theme-toggle]').forEach((btn) => {
+        if (!(btn instanceof HTMLButtonElement)) return;
+        const label = dark ? btn.dataset.labelToLight : btn.dataset.labelToDark;
+        if (label) btn.title = label;
+      });
+    };
+
     const applyScheme = (scheme, withTransition) => {
       const nextContent = scheme === 'light' || scheme === 'dark' ? scheme : 'light dark';
       const commit = () => {
         meta.setAttribute('content', nextContent);
+        syncButtonTitles();
       };
       const reducedMotion =
         typeof window.matchMedia === 'function' &&
@@ -647,6 +657,12 @@
       }
       commit();
     };
+
+    syncButtonTitles();
+
+    if (mql) {
+      mql.addEventListener('change', syncButtonTitles);
+    }
 
     document.querySelectorAll('[data-theme-toggle]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -677,7 +693,186 @@
     });
   }
 
+  function initPasswordToggles() {
+    const showLabel = document.body.getAttribute('data-show-password') || 'Mostrar senha';
+    const hideLabel = document.body.getAttribute('data-hide-password') || 'Ocultar senha';
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const managed = [];
+
+    const makeIcon = (className, paths) => {
+      const svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('class', className);
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.85');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      paths.forEach(([tag, attrs]) => {
+        const el = document.createElementNS(svgNS, tag);
+        Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+        svg.appendChild(el);
+      });
+      return svg;
+    };
+
+    const maskField = (input, btn) => {
+      input.type = 'password';
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-label', showLabel);
+      btn.title = showLabel;
+    };
+
+    document.querySelectorAll('input[type="password"]').forEach((input) => {
+      if (!(input instanceof HTMLInputElement)) return;
+      if (input.closest('.password-field')) return;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'password-field';
+      input.parentNode.insertBefore(wrap, input);
+      wrap.appendChild(input);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'password-toggle-btn';
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-label', showLabel);
+      btn.title = showLabel;
+
+      btn.append(
+        makeIcon('pw-eye', [
+          ['path', { d: 'M2.5 12s3.5-7 9.5-7 9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z' }],
+          ['circle', { cx: '12', cy: '12', r: '3' }]
+        ]),
+        makeIcon('pw-eye-off', [
+          ['path', { d: 'M10.7 5.1A9.8 9.8 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-3.3 4.3' }],
+          ['path', { d: 'M6.6 6.6A17.6 17.6 0 0 0 2.5 12s3.5 7 9.5 7a9.7 9.7 0 0 0 4.4-1' }],
+          ['path', { d: 'M3 3l18 18' }]
+        ])
+      );
+
+      btn.addEventListener('click', () => {
+        const revealing = input.type === 'password';
+        input.type = revealing ? 'text' : 'password';
+        const nextLabel = revealing ? hideLabel : showLabel;
+        btn.setAttribute('aria-pressed', revealing ? 'true' : 'false');
+        btn.setAttribute('aria-label', nextLabel);
+        btn.title = nextLabel;
+        input.focus({ preventScroll: true });
+      });
+
+      wrap.appendChild(btn);
+      managed.push({ input, btn });
+
+      const form = input.form;
+      if (form && !form.dataset.pwResetBound) {
+        form.dataset.pwResetBound = '1';
+        form.addEventListener('submit', () => {
+          managed.forEach((item) => {
+            if (item.input.form === form) maskField(item.input, item.btn);
+          });
+        });
+      }
+    });
+
+    if (managed.length > 0) {
+      window.addEventListener('pagehide', () => {
+        managed.forEach((item) => maskField(item.input, item.btn));
+      });
+    }
+  }
+
+  function initCopyButtons() {
+    const copiedLabel = document.body.getAttribute('data-copied-label') || 'Copiado';
+    const failedLabel = document.body.getAttribute('data-copy-failed-label') || 'Falha ao copiar';
+    const timers = new WeakMap();
+    let lastMessage = '';
+
+    const report = (button, ok) => {
+      const tip = button.nextElementSibling;
+      window.clearTimeout(timers.get(button));
+      button.removeAttribute('data-copied');
+      button.removeAttribute('data-failed');
+      let message = ok ? copiedLabel : failedLabel;
+      if (message === lastMessage) message += '\u00A0';
+      lastMessage = message;
+      if (tip instanceof HTMLElement) tip.textContent = '';
+      void button.offsetWidth;
+      button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+      if (tip instanceof HTMLElement) {
+        window.requestAnimationFrame(() => {
+          tip.textContent = message;
+        });
+      }
+      timers.set(
+        button,
+        window.setTimeout(() => {
+          button.removeAttribute('data-copied');
+          button.removeAttribute('data-failed');
+          if (tip instanceof HTMLElement) tip.textContent = '';
+        }, 2000)
+      );
+    };
+
+    const readCopyText = (target) => {
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        return target.value.trim();
+      }
+      if (target.matches('ul.recovery-grid')) {
+        return Array.from(target.querySelectorAll('code'))
+          .map((c) => (c.textContent || '').trim())
+          .filter(Boolean)
+          .join('\n');
+      }
+      return (target.innerText || target.textContent || '').trim();
+    };
+
+    const copy = async (button, target) => {
+      const text = readCopyText(target);
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        report(button, true);
+      } catch {
+        report(button, false);
+      }
+    };
+
+    if ('CommandEvent' in window) {
+      document.addEventListener(
+        'command',
+        (event) => {
+          if (
+            typeof event.command === 'string' &&
+            event.command === '--copy' &&
+            event.source instanceof HTMLElement &&
+            event.target instanceof HTMLElement
+          ) {
+            void copy(event.source, event.target);
+          }
+        },
+        true
+      );
+    } else {
+      document.addEventListener('click', (event) => {
+        if (event.defaultPrevented) return;
+        const targetEl = event.target;
+        if (!(targetEl instanceof Element)) return;
+        const button = targetEl.closest('button[command="--copy"]');
+        if (!(button instanceof HTMLButtonElement)) return;
+        const forId = button.getAttribute('commandfor');
+        const target = forId ? document.getElementById(forId) : null;
+        if (target) void copy(button, target);
+      });
+    }
+  }
+
   initThemeToggle();
+  initPasswordToggles();
+  initCopyButtons();
   initSuccessToasts();
   initDismissibleAlerts();
   initAvatarPickers();

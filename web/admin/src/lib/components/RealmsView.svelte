@@ -13,6 +13,7 @@
     uploadRealmLogo
   } from '../api';
   import { SUBTITLE_MAX, logoErrorMessage, normalizeSubtitle, subtitleError, subtitleLength } from '../branding';
+  import { notifySuccess } from '../toast.svelte';
   import LogoUploader, { type LogoChange } from './LogoUploader.svelte';
   import RealmBrandingPreview from './RealmBrandingPreview.svelte';
   import type { AttributeDefinition, Realm, ServerInfo, SessionActor } from '../types';
@@ -58,7 +59,7 @@
     { label: 'Ações', kind: 'actions' }
   ];
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let createModal: Modal | undefined = $state();
   let editModal: Modal | undefined = $state();
@@ -72,7 +73,6 @@
   let refreshing = $state(false);
   let enablingRealmID = $state<string | null>(null);
   let editSaveStep = $state<'settings' | 'logo' | null>(null);
-  let feedback = $state('');
   let errorMsg = $state('');
   let modalError = $state('');
   let deleteBlocked = $state<{ usersCount: number; clientsCount: number } | null>(null);
@@ -268,7 +268,7 @@
         }
       });
       createModal?.close();
-      feedback = `Domínio de identidade "${created.slug}" criado e selecionado como ambiente ativo.`;
+      notifySuccess(`Domínio de identidade "${created.slug}" criado e selecionado como ambiente ativo.`);
       onSelectRealm(created.id);
       await onChanged();
     } catch (err) {
@@ -345,7 +345,7 @@
     }
 
     editModal?.close();
-    feedback = `Configurações do domínio de identidade "${saved.slug}" atualizadas.`;
+    notifySuccess(`Configurações do domínio de identidade "${saved.slug}" atualizadas.`);
     busy = false;
     editSaveStep = null;
     await onChanged();
@@ -359,7 +359,7 @@
     try {
       await disableRealm(disabling.id, disabling.version);
       disableModal?.close();
-      feedback = `Domínio de identidade "${disabling.slug}" desativado.`;
+      notifySuccess(`Domínio de identidade "${disabling.slug}" desativado.`);
       await onChanged();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível desativar o domínio de identidade.';
@@ -374,7 +374,7 @@
     errorMsg = '';
     try {
       await enableRealm(r.id, r.version);
-      feedback = `Domínio de identidade "${r.slug}" reativado.`;
+      notifySuccess(`Domínio de identidade "${r.slug}" reativado.`);
       await onChanged();
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar o domínio de identidade.';
@@ -391,7 +391,7 @@
     try {
       const updated = await disableRealm(deleting.id, deleting.version);
       deleting = updated;
-      feedback = `Domínio de identidade "${updated.slug}" desativado.`;
+      notifySuccess(`Domínio de identidade "${updated.slug}" desativado.`);
       await onChanged();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível desativar o domínio de identidade.';
@@ -422,7 +422,7 @@
       const targetSlug = deleting.slug;
       await deleteRealm(deleting.id, deleting.version);
       deleteModal?.close();
-      feedback = `Domínio de identidade "${targetSlug}" excluído permanentemente.`;
+      notifySuccess(`Domínio de identidade "${targetSlug}" excluído permanentemente.`);
       await onChanged();
     } catch (err) {
       if (err instanceof ApiError && err.problem?.type?.endsWith('/realm_has_dependencies')) {
@@ -473,9 +473,6 @@
 
   <StatStrip items={stats} loading={loading && realms.length === 0} />
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
@@ -518,7 +515,7 @@
   {#if loading && realms.length === 0}
     <TableSkeleton
       columns={realmSkeletonCols}
-      rows={PAGE_SIZE}
+      rows={5}
       labelledBy="realms-heading"
       statusText="Carregando domínios de identidade…"
     />
@@ -560,19 +557,19 @@
         <caption class="visually-hidden">Domínios de identidade configurados no Identra</caption>
         <thead>
           <tr>
-            <th scope="col">Nome</th>
+            <th scope="col" class="col-start">Nome</th>
             <th scope="col">Status</th>
             <th scope="col">MFA</th>
             <th scope="col">Autocadastro</th>
-            <th scope="col">Ações</th>
+            <th scope="col" class="col-end">Ações</th>
           </tr>
         </thead>
         <tbody>
           {#each pagedRealms as realmItem (realmItem.id)}
             <tr class:is-selected={realmItem.id === selectedRealmID}>
-              <th scope="row">
-                <div class="flex flex-col items-center gap-1">
-                  <div class="flex flex-wrap items-center justify-center gap-2">
+              <th scope="row" class="col-start">
+                <div class="flex flex-col items-start gap-1 table-primary-stack">
+                  <div class="flex flex-wrap items-center justify-start gap-2 table-primary-row">
                     <button
                       type="button"
                       onclick={() => onSelectRealm(realmItem.id)}
@@ -584,7 +581,7 @@
                       <Badge tone="brand" label="Selecionado" />
                     {/if}
                   </div>
-                  <div class="flex items-center justify-center gap-1 text-xs text-ink-muted">
+                  <div class="flex items-center justify-start gap-1 text-xs text-ink-muted table-primary-row">
                     <span class="code-pill">{realmItem.slug}</span>
                     <CopyButton value={realmItem.slug} label="Copiar identificador do domínio" />
                   </div>
@@ -616,8 +613,8 @@
                   />
                 </div>
               </td>
-              <td data-label="Ações" class="whitespace-nowrap">
-                <div class="flex flex-wrap items-center justify-center gap-1.5">
+              <td data-label="Ações" class="col-end whitespace-nowrap">
+                <div class="flex flex-wrap items-center justify-end gap-1.5 table-actions-row">
                   {#if realmItem.status === 'active'}
                     <IconAction
                       icon="external"

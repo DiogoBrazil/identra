@@ -118,23 +118,24 @@
     </div>
   </aside>
 
-  <section class="login-form-pane relative">
-    <div class="absolute top-4 right-4 sm:top-6 sm:right-6">
-      <ThemeToggle showLabel />
-    </div>
-
-    <div class="login-card">
+  <section class="login-form-pane">
+    <div class="flex w-full items-center justify-between gap-3 mb-6 min-[960px]:justify-end">
       <!-- Compact brand header on mobile/tablet where side panel is hidden -->
-      <div class="flex items-center gap-2.5 mb-8 min-[960px]:hidden">
+      <div class="flex items-center gap-2.5 min-w-0 min-[960px]:hidden">
         <div class="flex items-center justify-center size-10 rounded-xl bg-[#111315] border border-[#262a30] p-1.5 shrink-0">
           <BrandMark size={26} />
         </div>
-        <div>
+        <div class="min-w-0">
           <span class="text-sm font-semibold text-ink block leading-tight">Identra</span>
-          <span class="text-xs text-ink-muted">Painel administrativo</span>
+          <span class="text-xs text-ink-muted block truncate">Painel administrativo</span>
         </div>
       </div>
 
+      <ThemeToggle showLabel />
+    </div>
+
+    <div class="my-auto flex w-full justify-center py-2">
+    <div class="login-card">
       <div class="mb-7">
         <h1 class="text-[1.625rem] font-semibold tracking-[-0.03em] text-ink leading-tight">
           Acessar o painel administrativo
@@ -239,6 +240,7 @@
         <Icon name="shield" size={13} class="text-brand-ink" />
         <span>Acesso administrativo protegido</span>
       </p>
+    </div>
     </div>
   </section>
 </main>

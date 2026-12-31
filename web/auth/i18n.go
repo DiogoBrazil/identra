@@ -302,6 +302,30 @@ type Messages struct {
 	AvatarSelectedStatus          string
 	ThemeSwitchToDark             string
 	ThemeSwitchToLight            string
+	ShowPasswordLabel             string
+	HidePasswordLabel             string
+	CopyManualKeyLabel            string
+	CopyRecoveryCodesLabel        string
+	CopiedLabel                   string
+	CopyFailedLabel               string
+	CurrentPasswordIncorrect      string
+	ProfileDuplicateFieldError    string
+	AttrErrRequired               string
+	AttrErrInvalidEmail           string
+	AttrErrInvalidCPF             string
+	AttrErrInvalidCNPJ            string
+	AttrErrInvalidPhone           string
+	AttrErrInvalidDate            string
+	AttrErrInvalidDateTime        string
+	AttrErrInvalidInteger         string
+	AttrErrInvalidNumber          string
+	AttrErrInvalidEnum            string
+	AttrErrMinLength              string
+	AttrErrMaxLength              string
+	AttrErrMinValue               string
+	AttrErrMaxValue               string
+	AttrErrPattern                string
+	AttrErrProfileTooLarge        string
 }
 
 var translations = map[string]Messages{
@@ -349,7 +373,7 @@ var translations = map[string]Messages{
 		SuccessPassword:               "Senha atualizada! Suas outras sessões foram encerradas por segurança.",
 		InvalidCredentials:            "Dados de acesso incorretos. Confira e tente novamente.",
 		RateLimited:                   "Muitas tentativas recentes. Aguarde alguns instantes e tente novamente.",
-		RegistrationGeneric:           "Não foi possível concluir o cadastro com os dados informados.",
+		RegistrationGeneric:           "Não foi possível concluir o cadastro com os dados informados. Revise os campos ou tente entrar caso já possua uma conta.",
 		WeakPassword:                  "Sua senha é muito curta. Use pelo menos o tamanho mínimo indicado.",
 		ProtectedFieldHint:            "Campo gerenciado pelo administrador",
 		ConsentTitle:                  "Autorizar acesso",
@@ -601,6 +625,30 @@ var translations = map[string]Messages{
 		AvatarSelectedStatus:          "Foto selecionada",
 		ThemeSwitchToDark:             "Ativar tema escuro",
 		ThemeSwitchToLight:            "Ativar tema claro",
+		ShowPasswordLabel:             "Mostrar senha",
+		HidePasswordLabel:             "Ocultar senha",
+		CopyManualKeyLabel:            "Copiar chave manual",
+		CopyRecoveryCodesLabel:        "Copiar códigos",
+		CopiedLabel:                   "Copiado",
+		CopyFailedLabel:               "Falha ao copiar",
+		CurrentPasswordIncorrect:      "A senha atual informada está incorreta.",
+		ProfileDuplicateFieldError:    "O valor informado para \"%s\" já está em uso em outra conta.",
+		AttrErrRequired:               "Preencha o campo obrigatório \"%s\".",
+		AttrErrInvalidEmail:           "O campo \"%s\" precisa conter um endereço de e-mail válido.",
+		AttrErrInvalidCPF:             "O CPF informado em \"%s\" não é válido.",
+		AttrErrInvalidCNPJ:            "O CNPJ informado em \"%s\" não é válido.",
+		AttrErrInvalidPhone:           "O campo \"%s\" deve estar no formato internacional com DDI (ex.: +5511999998888).",
+		AttrErrInvalidDate:            "O campo \"%s\" deve conter uma data válida (AAAA-MM-DD).",
+		AttrErrInvalidDateTime:        "O campo \"%s\" deve conter uma data e hora válidas.",
+		AttrErrInvalidInteger:         "O campo \"%s\" deve conter um número inteiro válido.",
+		AttrErrInvalidNumber:          "O campo \"%s\" deve conter um número válido.",
+		AttrErrInvalidEnum:            "Selecione uma opção válida para o campo \"%s\".",
+		AttrErrMinLength:              "O campo \"%s\" deve ter pelo menos %s caracteres.",
+		AttrErrMaxLength:              "O campo \"%s\" pode ter no máximo %s caracteres.",
+		AttrErrMinValue:               "O campo \"%s\" deve ser maior ou igual a %s.",
+		AttrErrMaxValue:               "O campo \"%s\" deve ser menor ou igual a %s.",
+		AttrErrPattern:                "O campo \"%s\" não segue o formato esperado.",
+		AttrErrProfileTooLarge:        "Os dados do perfil excedem o limite máximo permitido.",
 	},
 	"en": {
 		AuthRequestFailed:             "We couldn't complete your sign-in request. Please try again.",
@@ -646,7 +694,7 @@ var translations = map[string]Messages{
 		SuccessPassword:               "Password updated! Other active sessions were signed out for security.",
 		InvalidCredentials:            "Incorrect sign-in details. Please check them and try again.",
 		RateLimited:                   "Too many recent attempts. Please wait a moment and try again.",
-		RegistrationGeneric:           "Unable to complete registration with the provided details.",
+		RegistrationGeneric:           "Unable to complete registration with the details provided. Check your entries or try signing in if you already have an account.",
 		WeakPassword:                  "Your password is too short. Use at least the minimum length shown below.",
 		ProtectedFieldHint:            "Managed by administrator",
 		ConsentTitle:                  "Authorize access",
@@ -898,6 +946,30 @@ var translations = map[string]Messages{
 		AvatarSelectedStatus:          "Selected photo",
 		ThemeSwitchToDark:             "Switch to dark theme",
 		ThemeSwitchToLight:            "Switch to light theme",
+		ShowPasswordLabel:             "Show password",
+		HidePasswordLabel:             "Hide password",
+		CopyManualKeyLabel:            "Copy manual key",
+		CopyRecoveryCodesLabel:        "Copy codes",
+		CopiedLabel:                   "Copied",
+		CopyFailedLabel:               "Copy failed",
+		CurrentPasswordIncorrect:      "Your current password is incorrect.",
+		ProfileDuplicateFieldError:    "The value entered for \"%s\" is already in use by another account.",
+		AttrErrRequired:               "Please fill in the required field \"%s\".",
+		AttrErrInvalidEmail:           "\"%s\" must be a valid e-mail address.",
+		AttrErrInvalidCPF:             "The CPF entered in \"%s\" is not valid.",
+		AttrErrInvalidCNPJ:            "The CNPJ entered in \"%s\" is not valid.",
+		AttrErrInvalidPhone:           "\"%s\" must be in international format with country code (e.g. +14155550199).",
+		AttrErrInvalidDate:            "\"%s\" must be a valid date (YYYY-MM-DD).",
+		AttrErrInvalidDateTime:        "\"%s\" must be a valid date and time.",
+		AttrErrInvalidInteger:         "\"%s\" must be a valid whole number.",
+		AttrErrInvalidNumber:          "\"%s\" must be a valid number.",
+		AttrErrInvalidEnum:            "Select a valid option for \"%s\".",
+		AttrErrMinLength:              "\"%s\" must be at least %s characters long.",
+		AttrErrMaxLength:              "\"%s\" must be at most %s characters long.",
+		AttrErrMinValue:               "\"%s\" must be at least %s.",
+		AttrErrMaxValue:               "\"%s\" must be at most %s.",
+		AttrErrPattern:                "\"%s\" does not match the expected format.",
+		AttrErrProfileTooLarge:        "Profile data exceeds the maximum allowed size.",
 	},
 }
 

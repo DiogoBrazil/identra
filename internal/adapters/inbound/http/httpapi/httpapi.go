@@ -22,6 +22,11 @@ import (
 // ProblemDetail implements RFC 9457 Problem Details for HTTP APIs.
 type ProblemDetail struct {
 	BlockingAttributes []string `json:"blocking_attributes,omitempty"`
+	Attribute          string   `json:"attribute,omitempty"`
+	AttributeLabel     string   `json:"attribute_label,omitempty"`
+	ValidationCode     string   `json:"validation_code,omitempty"`
+	Limit              string   `json:"limit,omitempty"`
+	MinLength          int      `json:"min_length,omitempty"`
 	Type               string   `json:"type"`
 	Title              string   `json:"title"`
 	Status             int      `json:"status"`
@@ -154,13 +159,26 @@ func PageLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 // WriteIdentityError maps identity domain errors to problem responses.
 func WriteIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 	var weak *authentity.WeakPasswordError
+	var dup *identityentity.DuplicateAttributeError
+	var attrErr *identityentity.AttributeValidationError
 	switch {
 	case errors.As(err, &weak):
-		WriteProblem(w, r, http.StatusBadRequest, "weak_password", fmt.Sprintf("Password must be at least %d characters", weak.MinLength))
+		doc := NewProblem(r, http.StatusBadRequest, "weak_password", fmt.Sprintf("Password must be at least %d characters", weak.MinLength))
+		doc.MinLength = weak.MinLength
+		WriteProblemDocument(w, http.StatusBadRequest, doc)
 	case errors.Is(err, realmentity.ErrRealmNotFound):
 		WriteProblem(w, r, http.StatusNotFound, "not_found", "Realm not found")
 	case errors.Is(err, identityentity.ErrUserNotFound):
 		WriteProblem(w, r, http.StatusNotFound, "not_found", "User not found")
+	case errors.As(err, &dup):
+		detail := "Unique attribute value already exists in realm"
+		if dup.AttributeName != "" {
+			detail = fmt.Sprintf("Unique attribute %q value already exists in realm", dup.AttributeName)
+		}
+		doc := NewProblem(r, http.StatusConflict, "duplicate_attribute", detail)
+		doc.Attribute = dup.AttributeName
+		doc.AttributeLabel = dup.AttributeLabel
+		WriteProblemDocument(w, http.StatusConflict, doc)
 	case errors.Is(err, identityentity.ErrDuplicateAttribute):
 		WriteProblem(w, r, http.StatusConflict, "duplicate_attribute", "Unique attribute value already exists in realm")
 	case errors.Is(err, identityentity.ErrUserConflict):
@@ -179,7 +197,18 @@ func WriteIdentityError(w http.ResponseWriter, r *http.Request, err error) {
 		WriteProblem(w, r, http.StatusConflict, "avatar_not_enabled", "Profile photo attribute is not enabled in the realm schema")
 	case errors.Is(err, identityentity.ErrAvatarNotEditable):
 		WriteProblem(w, r, http.StatusForbidden, "avatar_not_editable", "Profile photo cannot be edited by the user")
-	case errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrProfileTooLarge), errors.Is(err, identityentity.ErrAttributeNotEditable), errors.Is(err, identityentity.ErrEmailChangeRequiresVerification):
+	case errors.As(err, &attrErr):
+		doc := NewProblem(r, http.StatusBadRequest, "validation_error", attrErr.Error())
+		doc.Attribute = attrErr.AttributeName
+		doc.AttributeLabel = attrErr.AttributeLabel
+		doc.ValidationCode = string(attrErr.Code)
+		doc.Limit = attrErr.Limit
+		WriteProblemDocument(w, http.StatusBadRequest, doc)
+	case errors.Is(err, identityentity.ErrProfileTooLarge):
+		doc := NewProblem(r, http.StatusBadRequest, "validation_error", err.Error())
+		doc.ValidationCode = "profile_too_large"
+		WriteProblemDocument(w, http.StatusBadRequest, doc)
+	case errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrAttributeNotEditable), errors.Is(err, identityentity.ErrEmailChangeRequiresVerification):
 		WriteProblem(w, r, http.StatusBadRequest, "validation_error", err.Error())
 	default:
 		WriteProblem(w, r, http.StatusInternalServerError, "internal_error", "Operation failed")

@@ -4,6 +4,12 @@ export interface ProblemDetail {
   status: number;
   detail?: string;
   instance?: string;
+  blocking_attributes?: string[];
+  attribute?: string;
+  attribute_label?: string;
+  validation_code?: string;
+  limit?: string;
+  min_length?: number;
   users_count?: number;
   clients_count?: number;
 }

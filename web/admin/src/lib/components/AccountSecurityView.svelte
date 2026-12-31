@@ -11,6 +11,7 @@
     type AdminMFAStatus
   } from '../api';
   import { createStatusAnnouncer } from '../loading.svelte';
+  import { notifySuccess } from '../toast.svelte';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
   import CopyButton from './ui/CopyButton.svelte';
@@ -24,7 +25,6 @@
   let loading = $state(true);
   let pendingAction = $state<'enroll' | 'confirm' | 'disable' | null>(null);
   let errorMsg = $state('');
-  let feedback = $state('');
   const announcer = createStatusAnnouncer();
 
   let enrollPassword = $state('');
@@ -75,7 +75,6 @@
     e.preventDefault();
     pendingAction = 'enroll';
     errorMsg = '';
-    feedback = '';
     announcer.announce('Preparando cadastro de verificação em duas etapas…', 0);
     try {
       enrollment = await enrollAdminMFA(enrollPassword, status?.enabled ? enrollCode : '');
@@ -101,7 +100,7 @@
       await confirmAdminMFA(confirmCode);
       confirmCode = '';
       enrollment = null;
-      feedback = 'Verificação em duas etapas ativada. O próximo login pedirá o código do aplicativo.';
+      notifySuccess('Verificação em duas etapas ativada. O próximo login pedirá o código do aplicativo.');
       await refresh();
     } catch (err) {
       errorMsg = describe(err, 'Não foi possível confirmar o código.');
@@ -115,13 +114,12 @@
     e.preventDefault();
     pendingAction = 'disable';
     errorMsg = '';
-    feedback = '';
     announcer.announce('Desativando verificação em duas etapas…', 0);
     try {
       await disableAdminMFA(disablePassword, disableCode);
       disablePassword = '';
       disableCode = '';
-      feedback = 'Verificação em duas etapas desativada.';
+      notifySuccess('Verificação em duas etapas desativada.');
       await refresh();
     } catch (err) {
       errorMsg = describe(err, 'Não foi possível desativar a verificação em duas etapas.');
@@ -155,9 +153,6 @@
     {/snippet}
   </PageHeader>
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}

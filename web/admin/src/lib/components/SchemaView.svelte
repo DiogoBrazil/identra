@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ApiError, createSchemaDraft, getPublishedSchema, publishSchemaDraft } from '../api';
   import { formatDateTime } from '../format';
+  import { notifySuccess } from '../toast.svelte';
   import {
     MAX_ATTRIBUTES,
     attributeErrors,
@@ -32,8 +33,8 @@
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
   const schemaSkeletonCols: SkeletonColumn[] = [
-    { label: 'Ordem', kind: 'text' },
-    { label: 'Atributo', kind: 'text' },
+    { label: 'Ordem', kind: 'text', align: 'center' },
+    { label: 'Atributo', kind: 'text', align: 'start' },
     { label: 'Tipo', kind: 'badge' },
     { label: 'Regras', kind: 'badge' },
     { label: 'Ações', kind: 'actions' }
@@ -45,7 +46,7 @@
 
   let { realmID }: Props = $props();
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let published = $state<SchemaVersion | null>(null);
   let attrs: EditableAttribute[] = $state([]);
@@ -63,7 +64,6 @@
   let publishError = $state('');
   let publishConflict = $state(false);
   let pendingDraft = $state<{ version: number; definitionJSON: string } | null>(null);
-  let feedback = $state('');
   let lastImpact = $state<SchemaImpactReport | null>(null);
 
   let attrModal: SchemaAttributeModal | undefined = $state();
@@ -247,7 +247,6 @@
     errorMsg = '';
     publishError = '';
     publishConflict = false;
-    feedback = '';
     lastImpact = null;
     try {
       let latest: SchemaVersion | null = null;
@@ -282,7 +281,7 @@
       published = res.schema;
       lastImpact = res.impact;
       loadFrom(published);
-      feedback = `Atributos do usuário v${res.schema.version_number} publicados com sucesso.`;
+      notifySuccess(`Atributos do usuário v${res.schema.version_number} publicados com sucesso.`);
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Não foi possível publicar os atributos do usuário.';
@@ -348,9 +347,6 @@
 
   <StatStrip items={stats} loading={loading} />
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" title="Publicação recusada" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
@@ -388,7 +384,7 @@
   {#if loading}
     <TableSkeleton
       columns={schemaSkeletonCols}
-      rows={PAGE_SIZE}
+      rows={5}
       labelledBy="schema-heading"
       statusText="Carregando atributos do usuário…"
     />
@@ -490,10 +486,10 @@
           <thead>
             <tr>
               <th scope="col">Ordem</th>
-              <th scope="col">Atributo</th>
+              <th scope="col" class="col-start">Atributo</th>
               <th scope="col">Tipo</th>
               <th scope="col">Regras</th>
-              <th scope="col">Ações</th>
+              <th scope="col" class="col-end">Ações</th>
             </tr>
           </thead>
           <tbody>
@@ -527,8 +523,8 @@
                     </button>
                   </div>
                 </td>
-                <th scope="row">
-                  <div class="flex flex-wrap items-center justify-center gap-1.5">
+                <th scope="row" class="col-start">
+                  <div class="flex flex-wrap items-center justify-start gap-1.5 table-primary-row">
                     <span class="font-semibold text-ink">{a.def.label || 'Sem rótulo'}</span>
                     {#if modified}
                       <Badge tone="warning" label="Editado" />
@@ -565,8 +561,8 @@
                     {/if}
                   </div>
                 </td>
-                <td data-label="Ações" class="whitespace-nowrap">
-                  <div class="flex flex-wrap items-center justify-center gap-1.5">
+                <td data-label="Ações" class="col-end whitespace-nowrap">
+                  <div class="flex flex-wrap items-center justify-end gap-1.5 table-actions-row">
                     <IconAction
                       icon="edit"
                       variant="brand"

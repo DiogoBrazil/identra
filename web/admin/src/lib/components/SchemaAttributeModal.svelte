@@ -161,7 +161,7 @@
               disabled={alreadyUsed}
               onclick={() => applyPreset(preset.def)}
               title={typeOwner ? `"${typeOwner.def.name}" já é do tipo ${preset.def.label}` : alreadyUsed ? `"${preset.def.name}" já está definido` : `Aplicar modelo ${preset.def.label}`}
-              class={`btn btn-sm min-block-size-8 py-1 px-2.5 text-xs ${
+              class={`btn btn-sm min-h-8 py-1 px-2.5 text-xs ${
                 alreadyUsed ? 'btn-ghost text-ink-muted' : 'btn-secondary'
               }`}
             >

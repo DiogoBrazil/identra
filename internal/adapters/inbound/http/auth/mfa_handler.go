@@ -174,7 +174,7 @@ func accountMFAError(msg authweb.Messages, err error) string {
 	case errors.Is(err, authentity.ErrMFACodeReused):
 		return msg.MFACodeReused
 	case errors.Is(err, authentity.ErrInvalidCredentials):
-		return msg.InvalidCredentials
+		return msg.CurrentPasswordIncorrect
 	case errors.Is(err, authentity.ErrInvalidMFACode), errors.Is(err, authentity.ErrInvalidRecovery), errors.Is(err, authentity.ErrMFANotConfigured):
 		return msg.MFAInvalidCode
 	case errors.Is(err, authentity.ErrMFAPolicyRequired):

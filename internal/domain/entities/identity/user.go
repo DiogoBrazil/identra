@@ -2,6 +2,7 @@ package identity
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"time"
 	"uuid"
@@ -44,9 +45,27 @@ func (u User) CanSignInAt(now time.Time) bool {
 	return u.Enabled && (u.LockedUntil == nil || !now.Before(*u.LockedUntil))
 }
 
+// DuplicateAttributeError wraps ErrDuplicateAttribute with metadata about the colliding unique attribute.
+type DuplicateAttributeError struct {
+	AttributeID    uuid.UUID
+	AttributeName  string
+	AttributeLabel string
+}
+
+func (e *DuplicateAttributeError) Error() string {
+	if e.AttributeName != "" {
+		return fmt.Sprintf("unique attribute %q value already exists in realm", e.AttributeName)
+	}
+	return ErrDuplicateAttribute.Error()
+}
+
+func (e *DuplicateAttributeError) Unwrap() error { return ErrDuplicateAttribute }
+
 // UniqueAttributeEntry represents an atomic uniqueness & login lookup index row.
 type UniqueAttributeEntry struct {
 	AttributeID       uuid.UUID
+	AttributeName     string
+	AttributeLabel    string
 	NormalizedValue   string
 	IsLoginIdentifier bool
 }

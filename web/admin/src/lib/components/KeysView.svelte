@@ -1,6 +1,7 @@
 <script lang="ts">
   import { listRealmKeys, rotateRealmKey } from '../api';
   import { formatDateTime } from '../format';
+  import { notifySuccess } from '../toast.svelte';
   import type { RealmKeyMetadata } from '../types';
   import Alert from './ui/Alert.svelte';
   import Badge from './ui/Badge.svelte';
@@ -16,7 +17,7 @@
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
   const keySkeletonCols: SkeletonColumn[] = [
-    { label: 'KID', kind: 'code' },
+    { label: 'KID', kind: 'code', align: 'start' },
     { label: 'Algoritmo', kind: 'badge' },
     { label: 'Status', kind: 'badge' },
     { label: 'Versão', kind: 'text' },
@@ -38,7 +39,7 @@
     publicBaseURL = typeof window !== 'undefined' ? window.location.origin : ''
   }: Props = $props();
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let keys: RealmKeyMetadata[] = $state([]);
   let currentPage = $state(1);
@@ -48,7 +49,6 @@
   let busy = $state(false);
   let errorMsg = $state('');
   let modalError = $state('');
-  let feedback = $state('');
 
   let rotateModal: Modal | undefined = $state();
   let mode = $state<'periodic' | 'emergency'>('periodic');
@@ -125,7 +125,7 @@
     try {
       const created = await rotateRealmKey(realmID, mode, mode === 'periodic' ? graceSeconds : 0);
       rotateModal?.close();
-      feedback = `Chave de assinatura rotacionada com sucesso. Novo KID ativo: ${created.kid}.`;
+      notifySuccess(`Chave de assinatura rotacionada com sucesso. Novo KID ativo: ${created.kid}.`);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível rotacionar a chave de assinatura.';
@@ -170,9 +170,6 @@
     </div>
   {/if}
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
@@ -180,7 +177,7 @@
   {#if loading}
     <TableSkeleton
       columns={keySkeletonCols}
-      rows={PAGE_SIZE}
+      rows={5}
       labelledBy="keys-heading"
       statusText="Carregando chaves de assinatura…"
     />
@@ -206,7 +203,7 @@
         <caption class="visually-hidden">Chaves de assinatura assimétricas do domínio de identidade</caption>
         <thead>
           <tr>
-            <th scope="col">KID</th>
+            <th scope="col" class="col-start">KID</th>
             <th scope="col">Algoritmo</th>
             <th scope="col">Status</th>
             <th scope="col">Versão</th>
@@ -217,8 +214,8 @@
         <tbody>
           {#each pagedKeys as k (k.id)}
             <tr class:is-selected={k.status === 'active'}>
-              <th scope="row">
-                <div class="flex items-center justify-center gap-1.5 min-w-0 max-w-xs mx-auto">
+              <th scope="row" class="col-start">
+                <div class="flex items-center justify-start gap-1.5 min-w-0 max-w-xs table-primary-row">
                   <span class="code-pill cell-truncate" title={k.kid}>{k.kid}</span>
                   <CopyButton value={k.kid} label="Copiar KID" />
                 </div>

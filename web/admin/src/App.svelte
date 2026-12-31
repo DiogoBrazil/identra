@@ -19,7 +19,16 @@
   import Icon, { type IconName } from './lib/components/ui/Icon.svelte';
   import Spinner from './lib/components/ui/Spinner.svelte';
   import ThemeToggle from './lib/components/ui/ThemeToggle.svelte';
+  import ToastRegion from './lib/components/ui/ToastRegion.svelte';
   import TopProgressBar from './lib/components/ui/TopProgressBar.svelte';
+  import {
+    getSidebarShortcutLabel,
+    initSidebarSync,
+    isDesktopSidebarHidden,
+    isDesktopViewport,
+    isSidebarTransitionsReady,
+    toggleDesktopSidebar
+  } from './lib/sidebar.svelte';
   import { initThemeSync } from './lib/theme.svelte';
 
   type Section = 'realms' | 'clients' | 'users' | 'schema' | 'keys' | 'audit' | 'security';
@@ -53,12 +62,29 @@
   let activeSection: Section = $state('realms');
   let shellError = $state('');
   let content = $state<HTMLElement>();
+  let sidebarEl = $state<HTMLElement>();
+  let sidebarToggleBtn = $state<HTMLButtonElement>();
+  let mobileCloseBtn = $state<HTMLButtonElement>();
   let menuOpen = $state(false);
   let loggingOut = $state(false);
   let publicBaseURL = $state(typeof window !== 'undefined' ? window.location.origin : '');
 
+  const desktop = $derived(isDesktopViewport());
+  const desktopHidden = $derived(isDesktopSidebarHidden());
+  const sidebarAnimated = $derived(isSidebarTransitionsReady());
+  const sidebarOpen = $derived(desktop ? !desktopHidden : menuOpen);
+  const sidebarInert = $derived(desktop ? desktopHidden : !menuOpen);
+  const workspaceInert = $derived(!desktop && menuOpen);
+  const shortcutLabel = getSidebarShortcutLabel();
+
   const selectedRealm = $derived(realms.find((r) => r.id === selectedRealmID) ?? null);
   const currentNav = $derived(navItems.find((i) => i.id === activeSection) ?? navItems[0]);
+
+  $effect(() => {
+    if (desktop && menuOpen) {
+      menuOpen = false;
+    }
+  });
 
   async function loadPublicBaseURL() {
     try {
@@ -114,6 +140,41 @@
     }
   }
 
+  function openMobileDrawer() {
+    menuOpen = true;
+    window.requestAnimationFrame(() => {
+      mobileCloseBtn?.focus({ preventScroll: true });
+    });
+  }
+
+  function closeMobileDrawer(restoreFocus = true) {
+    if (!menuOpen) return;
+    menuOpen = false;
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => {
+        sidebarToggleBtn?.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  function handleSidebarToggle() {
+    if (desktop) {
+      const hadFocusInside = Boolean(
+        sidebarEl && document.activeElement && sidebarEl.contains(document.activeElement)
+      );
+      const nowHidden = toggleDesktopSidebar();
+      if (nowHidden && hadFocusInside) {
+        sidebarToggleBtn?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (menuOpen) {
+      closeMobileDrawer(true);
+    } else {
+      openMobileDrawer();
+    }
+  }
+
   function navigate(section: Section) {
     activeSection = section;
     menuOpen = false;
@@ -121,13 +182,27 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && menuOpen) {
-      menuOpen = false;
+    if (e.key === 'Escape' && menuOpen && !desktop) {
+      e.preventDefault();
+      closeMobileDrawer(true);
+      return;
+    }
+    if (
+      actor &&
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === 'b'
+    ) {
+      if (document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      handleSidebarToggle();
     }
   }
 
   onMount(() => {
     const stopThemeSync = initThemeSync();
+    const stopSidebarSync = initSidebarSync();
     let active = true;
     setUnauthorizedHandler(() => {
       if (!active) return;
@@ -153,6 +228,7 @@
       active = false;
       setUnauthorizedHandler(null);
       stopThemeSync();
+      stopSidebarSync();
     };
   });
 </script>
@@ -160,6 +236,7 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 <TopProgressBar />
+<ToastRegion />
 
 {#if initializing}
   <main class="min-h-dvh flex flex-col items-center justify-center bg-canvas text-ink-secondary p-6">
@@ -178,58 +255,68 @@
 {:else if !actor}
   <LoginView onSuccess={handleAuthenticated} />
 {:else}
-  <div class="admin-shell">
+  <div
+    class="admin-shell"
+    class:is-sidebar-hidden={desktopHidden}
+    class:is-sidebar-animated={sidebarAnimated}
+  >
     <!-- Backdrop for mobile drawer -->
     <div
       class="sidebar-backdrop"
       class:is-open={menuOpen}
       aria-hidden="true"
-      onclick={() => { menuOpen = false; }}
+      onclick={() => closeMobileDrawer(true)}
     ></div>
 
     <!-- Obsidian Navigation Rail -->
     <aside
+      bind:this={sidebarEl}
       id="admin-navigation-drawer"
       aria-label="Navegação principal"
+      role={!desktop && menuOpen ? 'dialog' : undefined}
+      aria-modal={!desktop && menuOpen ? 'true' : undefined}
+      inert={sidebarInert}
       class="admin-sidebar"
       class:is-open={menuOpen}
     >
+      <div class="admin-sidebar-inner">
       <div class="space-y-6">
         <!-- Brand Header -->
         <div class="flex items-center justify-between gap-2 px-1">
           <div class="flex items-center gap-2.5 min-w-0">
-            <div class="flex items-center justify-center size-9 rounded-lg bg-[#16191d] border border-white/12 p-1 shrink-0">
+            <div class="flex items-center justify-center size-9 rounded-lg bg-[var(--rail-elevated)] border border-white/12 p-1 shrink-0">
               <BrandMark size={26} />
             </div>
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <span class="text-[0.9375rem] font-semibold tracking-tight text-white">Identra</span>
-                <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.2 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]" title="Provedor de identidade">
+                <span class="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-[#8fd3d7]" title="Provedor de identidade">
                   IdP
                 </span>
               </div>
-              <p class="text-[11px] text-[#8f96a3] truncate">Painel administrativo</p>
+              <p class="text-[11px] text-[var(--rail-muted)] truncate">Painel administrativo</p>
             </div>
           </div>
 
           <button
+            bind:this={mobileCloseBtn}
             type="button"
-            onclick={() => { menuOpen = false; }}
+            onclick={() => closeMobileDrawer(true)}
             aria-label="Fechar menu de navegação"
-            class="mobile-only-control inline-flex items-center justify-center size-9 rounded-md text-[#9aa0aa] hover:bg-[#21252a] hover:text-white cursor-pointer"
+            class="mobile-only-control inline-flex items-center justify-center size-9 rounded-md text-[var(--rail-muted)] hover:bg-[var(--rail-hover)] hover:text-white cursor-pointer"
           >
             <Icon name="x" size={18} />
           </button>
         </div>
 
         <!-- Active Realm Context Switcher -->
-        <div class="rounded-lg border border-[#262a30] bg-[#16191d] p-2.5 space-y-2">
+        <div class="rounded-lg border border-[var(--rail-border)] bg-[var(--rail-elevated)] p-2.5 space-y-2">
           <div class="flex items-center justify-between gap-2">
-            <label for="realm-switcher" class="text-[11px] font-semibold uppercase tracking-wider text-[#8f96a3]">
+            <label for="realm-switcher" class="text-[11px] font-semibold uppercase tracking-wider text-[var(--rail-muted)]">
               Domínio de identidade
             </label>
             {#if selectedRealm}
-              <span class="inline-flex items-center gap-1 text-[11px] text-[#9aa0aa]">
+              <span class="inline-flex items-center gap-1 text-[11px] text-[var(--rail-muted)]">
                 <span
                   class={`inline-block size-1.5 rounded-full ${selectedRealm.status === 'active' ? 'bg-[#10b981]' : 'bg-[#7c8491]'}`}
                   aria-hidden="true"
@@ -312,14 +399,14 @@
       </div>
 
       <!-- Operator Identity Footer -->
-      <div class="mt-6 pt-4 border-t border-[#262a30] space-y-3">
+      <div class="mt-6 pt-4 border-t border-[var(--rail-border)] space-y-3">
         <div class="flex items-center gap-2.5 px-1">
-          <div class="flex items-center justify-center size-8 rounded-full bg-[#21252a] border border-[#323740] font-mono text-xs font-semibold text-[#e5e7eb] shrink-0">
+          <div class="flex items-center justify-center size-8 rounded-full bg-[var(--rail-hover)] border border-[var(--rail-border)] font-mono text-xs font-semibold text-[var(--rail-ink)] shrink-0">
             {actorInitials(actor.email)}
           </div>
           <div class="min-w-0 flex-1">
-            <p class="text-xs font-medium text-[#f4f4f1] truncate" title={actor.email}>{actor.email}</p>
-            <p class="text-[11px] text-[#8f96a3] truncate">
+            <p class="text-xs font-medium text-[var(--rail-ink)] truncate" title={actor.email}>{actor.email}</p>
+            <p class="text-[11px] text-[var(--rail-muted)] truncate">
               {actor.is_global_admin ? 'Administrador global' : 'Administrador do domínio'}
             </p>
           </div>
@@ -329,7 +416,7 @@
           disabled={loggingOut}
           aria-busy={loggingOut ? 'true' : undefined}
           onclick={handleLogout}
-          class="flex items-center justify-center gap-2 w-full min-h-10 rounded-md border border-[#2d323a] bg-[#171a1e] px-3 py-1.5 text-xs font-medium text-[#d4d8df] hover:bg-[#23272e] hover:text-white transition cursor-pointer disabled:opacity-70"
+          class="flex items-center justify-center gap-2 w-full min-h-10 rounded-md border border-[var(--rail-border)] bg-[var(--rail-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--rail-ink)] hover:bg-[var(--rail-hover)] hover:text-white transition cursor-pointer disabled:opacity-70"
         >
           {#if loggingOut}
             <Spinner size="xs" tone="light" decorative />
@@ -339,26 +426,48 @@
           <span>{loggingOut ? 'Encerrando sessão…' : 'Encerrar sessão'}</span>
         </button>
       </div>
+      </div>
     </aside>
 
     <!-- Main Workspace Column -->
-    <div class="admin-workspace">
+    <div class="admin-workspace" inert={workspaceInert}>
       <!-- Sticky Contextual Top Bar -->
       <header class="admin-topbar">
         <div class="flex items-center gap-2.5 min-w-0">
           <button
+            bind:this={sidebarToggleBtn}
             type="button"
-            class="mobile-only-control btn btn-secondary btn-sm px-2.5"
-            aria-expanded={menuOpen}
+            class="sidebar-toggle-btn"
+            class:is-collapsed={desktop && desktopHidden}
+            aria-expanded={sidebarOpen}
             aria-controls="admin-navigation-drawer"
-            aria-label="Abrir menu de navegação"
-            onclick={() => { menuOpen = !menuOpen; }}
+            aria-label={desktop
+              ? desktopHidden
+                ? 'Exibir menu lateral'
+                : 'Ocultar menu lateral'
+              : menuOpen
+                ? 'Fechar menu de navegação'
+                : 'Abrir menu de navegação'}
+            title={desktop
+              ? `${desktopHidden ? 'Exibir' : 'Ocultar'} menu lateral (${shortcutLabel})`
+              : 'Abrir menu de navegação'}
+            onclick={handleSidebarToggle}
           >
-            <Icon name="menu" size={17} />
-            <span class="hidden xs:inline">Menu</span>
+            <Icon
+              name={desktop ? (desktopHidden ? 'panel-left-open' : 'panel-left-close') : 'menu'}
+              size={16}
+              class="sidebar-toggle-icon"
+            />
           </button>
 
+          <span class="h-4 w-px bg-edge shrink-0 hidden sm:block" aria-hidden="true"></span>
+
           <nav aria-label="Localização atual" class="flex items-center gap-1.5 text-xs text-ink-muted min-w-0">
+            {#if desktop && desktopHidden}
+              <span class="hidden sm:inline-flex items-center justify-center size-6 rounded-md bg-[var(--rail-bg)] border border-[var(--rail-border)] p-0.5 shrink-0" aria-hidden="true">
+                <BrandMark size={16} />
+              </span>
+            {/if}
             <span class="font-medium text-ink-secondary hidden sm:inline">Identra</span>
             <Icon name="chevron-right" size={13} class="hidden sm:inline text-ink-muted opacity-70" />
             {#if selectedRealm && currentNav.requiresRealm}

@@ -660,7 +660,11 @@ func insertUniqueEntries(ctx context.Context, tx pgx.Tx, realmID, userID uuid.UU
 		`, realmID, userID, entry.AttributeID, entry.NormalizedValue, entry.IsLoginIdentifier)
 		if err != nil {
 			if isUniqueViolation(err) {
-				return identityentity.ErrDuplicateAttribute
+				return &identityentity.DuplicateAttributeError{
+					AttributeID:    entry.AttributeID,
+					AttributeName:  entry.AttributeName,
+					AttributeLabel: entry.AttributeLabel,
+				}
 			}
 			return fmt.Errorf("insert unique attribute: %w", err)
 		}

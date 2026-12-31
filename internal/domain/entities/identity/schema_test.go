@@ -287,3 +287,65 @@ func TestAvatarAttributeRules(t *testing.T) {
 		t.Fatalf("expected ErrInvalidSchemaDefinition for public_url on string attribute, got %v", err)
 	}
 }
+
+func TestValidateAttributesStructuredErrors(t *testing.T) {
+	minLen := 3
+	maxLen := 10
+	minVal := 18.0
+	maxVal := 120.0
+	def := SchemaDefinition{
+		Attributes: []AttributeDefinition{
+			{Name: "email", Label: "E-mail", Type: TypeEmail, Required: true, Unique: true, LoginIdentifier: true},
+			{Name: "phone", Label: "Telefone", Type: TypePhone, Unique: true},
+			{Name: "cpf", Label: "CPF", Type: TypeCPF, Unique: true},
+			{Name: "cnpj", Label: "CNPJ", Type: TypeCNPJ, Unique: true},
+			{Name: "nickname", Label: "Apelido", Type: TypeString, Validation: AttributeValidation{MinLength: &minLen, MaxLength: &maxLen, Pattern: "^[a-z]+$"}},
+			{Name: "age", Label: "Idade", Type: TypeInteger, Validation: AttributeValidation{Min: &minVal, Max: &maxVal}},
+			{Name: "tier", Label: "Plano", Type: TypeEnum, Validation: AttributeValidation{EnumOptions: []string{"basic", "pro"}}},
+		},
+	}
+	compiled, err := PrepareAndCompile(def)
+	if err != nil {
+		t.Fatalf("PrepareAndCompile: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		attrs     map[string]any
+		wantAttr  string
+		wantLabel string
+		wantCode  AttributeValidationCode
+		wantLimit string
+	}{
+		{"missing required", map[string]any{}, "email", "E-mail", ValidationRequired, ""},
+		{"invalid email", map[string]any{"email": "not-an-email"}, "email", "E-mail", ValidationInvalidEmail, ""},
+		{"invalid phone", map[string]any{"email": "a@b.com", "phone": "11999998888"}, "phone", "Telefone", ValidationInvalidPhone, ""},
+		{"invalid cpf", map[string]any{"email": "a@b.com", "cpf": "111.111.111-11"}, "cpf", "CPF", ValidationInvalidCPF, ""},
+		{"invalid cnpj", map[string]any{"email": "a@b.com", "cnpj": "11.111.111/1111-11"}, "cnpj", "CNPJ", ValidationInvalidCNPJ, ""},
+		{"min length", map[string]any{"email": "a@b.com", "nickname": "ab"}, "nickname", "Apelido", ValidationMinLength, "3"},
+		{"max length", map[string]any{"email": "a@b.com", "nickname": "abcdefghijk"}, "nickname", "Apelido", ValidationMaxLength, "10"},
+		{"pattern mismatch", map[string]any{"email": "a@b.com", "nickname": "abc123"}, "nickname", "Apelido", ValidationPattern, ""},
+		{"min value", map[string]any{"email": "a@b.com", "age": 12}, "age", "Idade", ValidationMinValue, "18"},
+		{"max value", map[string]any{"email": "a@b.com", "age": 150}, "age", "Idade", ValidationMaxValue, "120"},
+		{"invalid enum", map[string]any{"email": "a@b.com", "tier": "enterprise"}, "tier", "Plano", ValidationInvalidEnum, ""},
+		{"unknown attribute", map[string]any{"email": "a@b.com", "bogus": "x"}, "bogus", "", ValidationUnknownAttr, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := compiled.ValidateAttributes(tc.attrs)
+			if !errors.Is(err, ErrInvalidUserAttributes) {
+				t.Fatalf("expected ErrInvalidUserAttributes, got %v", err)
+			}
+			var ve *AttributeValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("expected *AttributeValidationError, got %T (%v)", err, err)
+			}
+			if ve.AttributeName != tc.wantAttr || ve.AttributeLabel != tc.wantLabel || ve.Code != tc.wantCode || ve.Limit != tc.wantLimit {
+				t.Fatalf("got (%q, %q, %q, %q), want (%q, %q, %q, %q)",
+					ve.AttributeName, ve.AttributeLabel, ve.Code, ve.Limit,
+					tc.wantAttr, tc.wantLabel, tc.wantCode, tc.wantLimit)
+			}
+		})
+	}
+}

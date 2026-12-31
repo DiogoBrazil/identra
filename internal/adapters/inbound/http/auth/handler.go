@@ -640,7 +640,7 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		data.AvatarField = buildRegisterAvatarField(sv.Definition, msg)
 		data.PasswordMinLength = rl.Settings.EffectivePasswordMinLength()
 		data.AuthRequestID = authReqID
-		data.Error = msg.RegistrationGeneric
+		data.Error = formatAttributeValidationError(msg, err, msg.RegistrationGeneric)
 		h.render(w, r, http.StatusBadRequest, "register.html", data)
 		return
 	}
@@ -698,8 +698,13 @@ func (h *Handler) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 		case isAvatarValidationError(err):
 			status = avatarErrorStatus(err)
 			data.Error = avatarErrorMessage(msg, err)
+		case errors.Is(err, identityentity.ErrProfileTooLarge):
+			data.Error = msg.AttrErrProfileTooLarge
+		case errors.Is(err, identityentity.ErrInvalidUserAttributes):
+			// Pre-database syntax/format validation does not reveal account existence.
+			data.Error = formatAttributeValidationError(msg, err, msg.RegistrationGeneric)
 		default:
-			// Anti-enumeration: ErrDuplicateAttribute and schema validation return the same generic error.
+			// Anti-enumeration: ErrDuplicateAttribute and unexpected errors return the neutral generic message.
 			data.Error = msg.RegistrationGeneric
 		}
 		h.render(w, r, status, "register.html", data)
@@ -794,7 +799,7 @@ func (h *Handler) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 
 	patch, err := parseSchemaFormAttributes(sv.Definition, r, true)
 	if err != nil {
-		h.renderAccountWithTab(w, r, rl, sess, user, "profile", msg.ProfileValidationError, "", nil)
+		h.renderAccountWithTab(w, r, rl, sess, user, "profile", formatAttributeValidationError(msg, err, msg.ProfileValidationError), "", nil)
 		return
 	}
 	// If the submitted recovery e-mail matches the current value, ignore it as a no-op; an attempt
@@ -1045,7 +1050,7 @@ func (h *Handler) handleAccountPassword(w http.ResponseWriter, r *http.Request) 
 
 	err := h.authSvc.ChangePassword(r.Context(), rl, sess, r.PostFormValue("current_password"), newPW)
 	if err != nil {
-		errMsg := msg.InvalidCredentials
+		errMsg := msg.CurrentPasswordIncorrect
 		status := http.StatusOK
 		switch {
 		case errors.Is(err, authentity.ErrWeakPassword):
@@ -1875,7 +1880,12 @@ func parseSchemaFormAttributes(def identityentity.SchemaDefinition, r *http.Requ
 		if raw == "" {
 			if onlyEditable {
 				if attr.Required {
-					return nil, fmt.Errorf("%s is required", attr.Name)
+					return nil, &identityentity.AttributeValidationError{
+						AttributeName:  attr.Name,
+						AttributeLabel: attr.Label,
+						Code:           identityentity.ValidationRequired,
+						Detail:         fmt.Sprintf("%s is required", attr.Name),
+					}
 				}
 				attrs[attr.Name] = nil
 			}
@@ -1885,13 +1895,23 @@ func parseSchemaFormAttributes(def identityentity.SchemaDefinition, r *http.Requ
 		case identityentity.TypeInteger:
 			v, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("invalid integer for %s", attr.Name)
+				return nil, &identityentity.AttributeValidationError{
+					AttributeName:  attr.Name,
+					AttributeLabel: attr.Label,
+					Code:           identityentity.ValidationInvalidInteger,
+					Detail:         fmt.Sprintf("invalid integer for %s", attr.Name),
+				}
 			}
 			attrs[attr.Name] = v
 		case identityentity.TypeDecimal:
 			v, err := strconv.ParseFloat(raw, 64)
 			if err != nil {
-				return nil, fmt.Errorf("invalid number for %s", attr.Name)
+				return nil, &identityentity.AttributeValidationError{
+					AttributeName:  attr.Name,
+					AttributeLabel: attr.Label,
+					Code:           identityentity.ValidationInvalidNumber,
+					Detail:         fmt.Sprintf("invalid number for %s", attr.Name),
+				}
 			}
 			attrs[attr.Name] = v
 		default:

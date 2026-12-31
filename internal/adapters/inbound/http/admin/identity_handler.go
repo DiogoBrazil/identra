@@ -97,10 +97,17 @@ func (h *Handler) handlePublishSchema(w http.ResponseWriter, r *http.Request, ac
 	published, impact, err := h.identitySvc.PublishSchema(r.Context(), realmID, &actor.AdminID, ver)
 	if err != nil {
 		var blocked *identityentity.BlockingAttributesError
+		var dup *identityentity.DuplicateAttributeError
 		switch {
 		case errors.As(err, &blocked):
 			doc := httpapi.NewProblem(r, http.StatusConflict, "schema_conflict", blocked.Error())
 			doc.BlockingAttributes = blocked.Names
+			httpapi.WriteProblemDocument(w, http.StatusConflict, doc)
+		case errors.As(err, &dup):
+			doc := httpapi.NewProblem(r, http.StatusConflict, "schema_conflict", dup.Error())
+			doc.Attribute = dup.AttributeName
+			doc.AttributeLabel = dup.AttributeLabel
+			doc.ValidationCode = "duplicate_attribute"
 			httpapi.WriteProblemDocument(w, http.StatusConflict, doc)
 		case errors.Is(err, identityentity.ErrSchemaNotFound):
 			httpapi.WriteProblem(w, r, http.StatusNotFound, "not_found", "Schema draft not found")

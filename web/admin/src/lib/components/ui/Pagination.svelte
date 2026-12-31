@@ -13,7 +13,7 @@
 
   let {
     page,
-    pageSize = 5,
+    pageSize = 10,
     totalItems,
     itemCount = 0,
     hasMore = false,

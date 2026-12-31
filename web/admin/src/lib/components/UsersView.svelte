@@ -17,6 +17,7 @@
   } from '../api';
   import { avatarErrorMessage } from '../avatar';
   import { actorInitials, extractUserEmail, extractUserFullName, extractUserPrimaryLabel, formatDateTime } from '../format';
+  import { notifySuccess } from '../toast.svelte';
   import type { AttributeDefinition, User, UserSession } from '../types';
   import AvatarUploader, { type AvatarChange } from './AvatarUploader.svelte';
   import Alert from './ui/Alert.svelte';
@@ -39,10 +40,10 @@
 
   let { realmID }: Props = $props();
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
   const userSkeletonCols: SkeletonColumn[] = [
-    { label: 'Nome completo', kind: 'text' },
-    { label: 'E-mail', kind: 'text' },
+    { label: 'Nome completo', kind: 'text', align: 'start' },
+    { label: 'E-mail', kind: 'text', align: 'start' },
     { label: 'Status', kind: 'badge' },
     { label: 'Ações', kind: 'actions' }
   ];
@@ -60,7 +61,6 @@
   let resendingUserID = $state<string | null>(null);
   let errorMsg = $state('');
   let modalError = $state('');
-  let feedback = $state('');
 
   let createModal: Modal | undefined = $state();
   let viewModal: Modal | undefined = $state();
@@ -447,7 +447,7 @@
     try {
       await revokeUserSessions(realmID, sessionsUser.id);
       sessionsModal?.close();
-      feedback = `Sessões de ${extractUserPrimaryLabel(sessionsUser).primary} encerradas. Tokens de acesso e tokens de atualização foram revogados.`;
+      notifySuccess(`Sessões de ${extractUserPrimaryLabel(sessionsUser).primary} encerradas. Tokens de acesso e tokens de atualização foram revogados.`);
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível encerrar as sessões.';
     } finally {
@@ -507,7 +507,7 @@
         : created.verification_email_sent
           ? 'Usuário criado. Enviamos um link para ele confirmar o e-mail' + (password ? '.' : ' e definir a senha.')
           : 'Usuário criado, mas o e-mail de confirmação não foi enviado (e-mail não configurado ou atributo de e-mail ausente). Ele só poderá entrar depois de verificado.';
-      feedback = avatarFailed ? `${baseMsg} Aviso: não foi possível enviar a foto (${avatarFailed}).` : baseMsg;
+      notifySuccess(avatarFailed ? `${baseMsg} Aviso: não foi possível enviar a foto (${avatarFailed}).` : baseMsg);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível criar o usuário.';
@@ -581,9 +581,11 @@
       editModal?.close();
       // The switch stayed on but the server cleared it: the e-mail address itself changed.
       const emailChanged = editEmailVerified && editInitialEmailVerified && !isEmailVerified(updated);
-      feedback = emailChanged
-        ? 'Atributos atualizados. O novo e-mail precisa ser confirmado: enviamos um link ao usuário.'
-        : 'Dados do usuário atualizados.';
+      notifySuccess(
+        emailChanged
+          ? 'Atributos atualizados. O novo e-mail precisa ser confirmado: enviamos um link ao usuário.'
+          : 'Dados do usuário atualizados.'
+      );
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível atualizar o usuário.';
@@ -602,7 +604,7 @@
     errorMsg = '';
     try {
       await sendUserVerification(realmID, u.id);
-      feedback = `Link de confirmação enviado para ${extractUserEmail(u, schemaAttrs)}.`;
+      notifySuccess(`Link de confirmação enviado para ${extractUserEmail(u, schemaAttrs)}.`);
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível enviar o e-mail de confirmação.';
     } finally {
@@ -618,7 +620,7 @@
     try {
       await deleteUser(realmID, deleting.id, deleting.version);
       deleteModal?.close();
-      feedback = 'Usuário excluído permanentemente.';
+      notifySuccess('Usuário excluído permanentemente.');
       if (users.length === 1 && offset > 0) {
         await refresh(Math.max(0, offset - PAGE_SIZE));
       } else {
@@ -640,6 +642,16 @@
       case 'integer':
       case 'decimal': return 'number';
       default: return 'text';
+    }
+  }
+
+  function placeholderForAttr(t: AttributeDefinition['type']): string | undefined {
+    switch (t) {
+      case 'email': return 'nome@organizacao.com';
+      case 'phone': return '+5511999998888';
+      case 'cpf': return '000.000.000-00';
+      case 'cnpj': return '00.000.000/0000-00';
+      default: return undefined;
     }
   }
 
@@ -693,9 +705,6 @@
 
   <StatStrip items={stats} loading={loading && users.length === 0} />
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
@@ -731,7 +740,7 @@
   {#if loading}
     <TableSkeleton
       columns={userSkeletonCols}
-      rows={PAGE_SIZE}
+      rows={5}
       labelledBy="users-heading"
       statusText="Carregando usuários do domínio de identidade…"
     />
@@ -785,10 +794,10 @@
         <caption class="visually-hidden">Usuários cadastrados no domínio de identidade selecionado</caption>
         <thead>
           <tr>
-            <th scope="col">Nome completo</th>
-            <th scope="col">E-mail</th>
+            <th scope="col" class="col-start">Nome completo</th>
+            <th scope="col" class="col-start">E-mail</th>
             <th scope="col">Status</th>
-            <th scope="col">Ações</th>
+            <th scope="col" class="col-end">Ações</th>
           </tr>
         </thead>
         <tbody>
@@ -796,8 +805,8 @@
             {@const fullName = extractUserFullName(u, schemaAttrs)}
             {@const email = extractUserEmail(u, schemaAttrs)}
             <tr>
-              <th scope="row" class="font-semibold text-ink">
-                <div class="flex items-center justify-center gap-2.5">
+              <th scope="row" class="col-start font-semibold text-ink">
+                <div class="flex items-center justify-start gap-2.5 table-primary-row">
                   {#if avatarAttr || u.avatar}
                     <span class="flex size-8 items-center justify-center rounded-full overflow-hidden border border-edge-strong bg-brand-tint text-brand-ink text-xs font-bold shrink-0" aria-hidden="true">
                       {#if u.avatar}
@@ -810,8 +819,8 @@
                   <span class="block cell-truncate max-w-xs" title={fullName}>{fullName}</span>
                 </div>
               </th>
-              <td data-label="E-mail" class="text-sm text-ink-secondary">
-                <span class="block cell-truncate max-w-xs mx-auto" title={email}>{email}</span>
+              <td data-label="E-mail" class="col-start text-sm text-ink-secondary">
+                <span class="block cell-truncate max-w-xs" title={email}>{email}</span>
               </td>
               <td data-label="Status">
                 <div class="flex flex-wrap items-center justify-center gap-1.5">
@@ -828,8 +837,8 @@
                   {/if}
                 </div>
               </td>
-              <td data-label="Ações" class="whitespace-nowrap">
-                <div class="flex flex-wrap items-center justify-center gap-1.5">
+              <td data-label="Ações" class="col-end whitespace-nowrap">
+                <div class="flex flex-wrap items-center justify-end gap-1.5 table-actions-row">
                   <IconAction
                     icon="eye"
                     variant="brand"
@@ -1102,6 +1111,7 @@
                 type={inputTypeForAttr(attr.type)}
                 step={attr.type === 'decimal' ? 'any' : attr.type === 'integer' ? '1' : undefined}
                 required={attr.required}
+                placeholder={placeholderForAttr(attr.type)}
                 class="form-control input-field"
                 value={String(createFormVals[attr.name] ?? '')}
                 oninput={(e) => { createFormVals[attr.name] = (e.currentTarget as HTMLInputElement).value; }}
@@ -1309,7 +1319,7 @@
                 type={inputTypeForAttr(attr.type)}
                 step={attr.type === 'decimal' ? 'any' : attr.type === 'integer' ? '1' : undefined}
                 required={attr.required && !isMasked}
-                placeholder={isMasked ? 'Deixe em branco para manter o valor atual' : undefined}
+                placeholder={isMasked ? 'Deixe em branco para manter o valor atual' : placeholderForAttr(attr.type)}
                 class="form-control input-field"
                 value={String(editFormVals[attr.name] ?? '')}
                 oninput={(e) => {

@@ -116,7 +116,11 @@ func (m *memoryIdentityRepo) PublishSchema(_ context.Context, realmID uuid.UUID,
 				for _, otherEntries := range nextUniques {
 					for _, oe := range otherEntries {
 						if oe.AttributeID == e.AttributeID && oe.NormalizedValue == e.NormalizedValue {
-							return identityentity.SchemaVersion{}, identityentity.ErrDuplicateAttribute
+							return identityentity.SchemaVersion{}, &identityentity.DuplicateAttributeError{
+								AttributeID:    e.AttributeID,
+								AttributeName:  e.AttributeName,
+								AttributeLabel: e.AttributeLabel,
+							}
 						}
 					}
 				}
@@ -142,7 +146,11 @@ func (m *memoryIdentityRepo) CreateUser(_ context.Context, realmID uuid.UUID, us
 		for _, existing := range m.uniques[realmID] {
 			for _, ex := range existing {
 				if ex.AttributeID == entry.AttributeID && ex.NormalizedValue == entry.NormalizedValue {
-					return identityentity.User{}, identityentity.ErrDuplicateAttribute
+					return identityentity.User{}, &identityentity.DuplicateAttributeError{
+						AttributeID:    entry.AttributeID,
+						AttributeName:  entry.AttributeName,
+						AttributeLabel: entry.AttributeLabel,
+					}
 				}
 			}
 		}
@@ -195,7 +203,11 @@ func (m *memoryIdentityRepo) UpdateUser(_ context.Context, realmID, userID uuid.
 			}
 			for _, ex := range existing {
 				if ex.AttributeID == entry.AttributeID && ex.NormalizedValue == entry.NormalizedValue {
-					return identityentity.User{}, identityentity.ErrDuplicateAttribute
+					return identityentity.User{}, &identityentity.DuplicateAttributeError{
+						AttributeID:    entry.AttributeID,
+						AttributeName:  entry.AttributeName,
+						AttributeLabel: entry.AttributeLabel,
+					}
 				}
 			}
 		}
@@ -391,4 +403,70 @@ func TestMultiRealmDynamicSchemasConcurrencyAndSensitiveLookup(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].Attributes["cpf"] != "[SENSITIVE]" {
 		t.Fatalf("expected cpf masked in ListUsers, got %+v err=%v", listed, err)
 	}
+}
+
+func TestDuplicateUniquePhoneReturnsAttributeMetadata(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryIdentityRepo()
+	hasher := cryptoadapter.NewPasswordHasher(cryptoadapter.Argon2Params{MemoryKiB: 8192, Time: 1, Threads: 1, KeyLen: 32}, 4)
+	masterKey := []byte("0123456789abcdef0123456789abcdef")
+	indexHasher := cryptoadapter.NewHKDFIndexHasher(masterKey)
+	svc := NewService(repo, hasher, indexHasher, nil, nil, nil, nil)
+
+	realmID := uuid.NewV7()
+	adminID := uuid.NewV7()
+
+	draft, err := svc.CreateSchemaDraft(ctx, realmID, &adminID, identityentity.SchemaDefinition{
+		Attributes: []identityentity.AttributeDefinition{
+			{Name: "email", Label: "E-mail", Type: identityentity.TypeEmail, Required: true, Unique: true, LoginIdentifier: true},
+			{Name: "phone", Label: "Telefone", Type: identityentity.TypePhone, Unique: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("draft: %v", err)
+	}
+	if _, _, err := svc.PublishSchema(ctx, realmID, &adminID, draft.VersionNumber); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+
+	u1, err := svc.CreateUser(ctx, realmID, "administrator", &adminID, map[string]any{
+		"email": "u1@example.com",
+		"phone": "+55 11 99999-8888",
+	}, "")
+	if err != nil {
+		t.Fatalf("create u1: %v", err)
+	}
+
+	// Duplicate phone on CreateUser carries AttributeName="phone" and AttributeLabel="Telefone".
+	_, err = svc.CreateUser(ctx, realmID, "administrator", &adminID, map[string]any{
+		"email": "u2@example.com",
+		"phone": "+5511999998888",
+	}, "")
+	if !errors.Is(err, identityentity.ErrDuplicateAttribute) {
+		t.Fatalf("expected ErrDuplicateAttribute, got %v", err)
+	}
+	var dupErr *identityentity.DuplicateAttributeError
+	if !errors.As(err, &dupErr) || dupErr.AttributeName != "phone" || dupErr.AttributeLabel != "Telefone" {
+		t.Fatalf("expected DuplicateAttributeError(phone, Telefone), got %+v", dupErr)
+	}
+
+	// Create u2 with another phone, then collide on UpdateUserProfile.
+	u2, err := svc.CreateUser(ctx, realmID, "administrator", &adminID, map[string]any{
+		"email": "u2@example.com",
+		"phone": "+5511988887777",
+	}, "")
+	if err != nil {
+		t.Fatalf("create u2: %v", err)
+	}
+	_, err = svc.UpdateUserProfile(ctx, realmID, "administrator", &adminID, u2.ID, u2.Version, map[string]any{
+		"phone": "+5511999998888",
+	}, false)
+	if !errors.Is(err, identityentity.ErrDuplicateAttribute) {
+		t.Fatalf("expected ErrDuplicateAttribute on update, got %v", err)
+	}
+	dupErr = nil
+	if !errors.As(err, &dupErr) || dupErr.AttributeName != "phone" || dupErr.AttributeLabel != "Telefone" {
+		t.Fatalf("expected DuplicateAttributeError(phone, Telefone) on update, got %+v", dupErr)
+	}
+	_ = u1
 }

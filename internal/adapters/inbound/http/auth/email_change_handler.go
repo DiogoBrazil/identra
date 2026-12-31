@@ -3,6 +3,7 @@ package authhttp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -417,8 +418,10 @@ func emailChangeError(msg authweb.Messages, err error) string {
 	case errors.Is(err, authentity.ErrRateLimitUnavailable):
 		return msg.FormUnavailable
 	case errors.Is(err, authentity.ErrInvalidCredentials):
-		return msg.InvalidCredentials
-	case errors.Is(err, authentity.ErrInvalidMFACode), errors.Is(err, authentity.ErrMFACodeReused), errors.Is(err, authentity.ErrInvalidRecovery):
+		return msg.CurrentPasswordIncorrect
+	case errors.Is(err, authentity.ErrMFACodeReused):
+		return msg.MFACodeReused
+	case errors.Is(err, authentity.ErrInvalidMFACode), errors.Is(err, authentity.ErrInvalidRecovery):
 		return msg.MFAInvalidCode
 	case errors.Is(err, authentity.ErrEmailChangeSameAddress):
 		return msg.EmailChangeSameError
@@ -439,16 +442,84 @@ func emailChangeError(msg authweb.Messages, err error) string {
 	}
 }
 
+func formatProfileDuplicateError(msg authweb.Messages, err error) string {
+	var dup *identityentity.DuplicateAttributeError
+	if errors.As(err, &dup) {
+		label := dup.AttributeLabel
+		if label == "" {
+			label = dup.AttributeName
+		}
+		if label != "" && msg.ProfileDuplicateFieldError != "" {
+			return fmt.Sprintf(msg.ProfileDuplicateFieldError, label)
+		}
+	}
+	return msg.ProfileDuplicateError
+}
+
+func formatAttributeValidationError(msg authweb.Messages, err error, fallback string) string {
+	var ve *identityentity.AttributeValidationError
+	if !errors.As(err, &ve) {
+		return fallback
+	}
+	label := ve.DisplayLabel()
+	if label == "" {
+		return fallback
+	}
+	switch ve.Code {
+	case identityentity.ValidationRequired:
+		return fmt.Sprintf(msg.AttrErrRequired, label)
+	case identityentity.ValidationInvalidEmail:
+		return fmt.Sprintf(msg.AttrErrInvalidEmail, label)
+	case identityentity.ValidationInvalidCPF:
+		return fmt.Sprintf(msg.AttrErrInvalidCPF, label)
+	case identityentity.ValidationInvalidCNPJ:
+		return fmt.Sprintf(msg.AttrErrInvalidCNPJ, label)
+	case identityentity.ValidationInvalidPhone:
+		return fmt.Sprintf(msg.AttrErrInvalidPhone, label)
+	case identityentity.ValidationInvalidDate:
+		return fmt.Sprintf(msg.AttrErrInvalidDate, label)
+	case identityentity.ValidationInvalidDateTime:
+		return fmt.Sprintf(msg.AttrErrInvalidDateTime, label)
+	case identityentity.ValidationInvalidInteger:
+		return fmt.Sprintf(msg.AttrErrInvalidInteger, label)
+	case identityentity.ValidationInvalidNumber:
+		return fmt.Sprintf(msg.AttrErrInvalidNumber, label)
+	case identityentity.ValidationInvalidEnum:
+		return fmt.Sprintf(msg.AttrErrInvalidEnum, label)
+	case identityentity.ValidationMinLength:
+		if ve.Limit != "" {
+			return fmt.Sprintf(msg.AttrErrMinLength, label, ve.Limit)
+		}
+	case identityentity.ValidationMaxLength:
+		if ve.Limit != "" {
+			return fmt.Sprintf(msg.AttrErrMaxLength, label, ve.Limit)
+		}
+	case identityentity.ValidationMinValue:
+		if ve.Limit != "" {
+			return fmt.Sprintf(msg.AttrErrMinValue, label, ve.Limit)
+		}
+	case identityentity.ValidationMaxValue:
+		if ve.Limit != "" {
+			return fmt.Sprintf(msg.AttrErrMaxValue, label, ve.Limit)
+		}
+	case identityentity.ValidationPattern:
+		return fmt.Sprintf(msg.AttrErrPattern, label)
+	}
+	return fallback
+}
+
 func profileUpdateError(msg authweb.Messages, err error) string {
 	switch {
 	case errors.Is(err, identityentity.ErrDuplicateAttribute):
-		return msg.ProfileDuplicateError
+		return formatProfileDuplicateError(msg, err)
 	case errors.Is(err, identityentity.ErrUserConflict):
 		return msg.ProfileConflictError
 	case errors.Is(err, identityentity.ErrAttributeNotEditable), errors.Is(err, identityentity.ErrEmailChangeRequiresVerification):
 		return msg.ProfileNotEditableError
-	case errors.Is(err, identityentity.ErrInvalidUserAttributes), errors.Is(err, identityentity.ErrProfileTooLarge):
-		return msg.ProfileValidationError
+	case errors.Is(err, identityentity.ErrProfileTooLarge):
+		return msg.AttrErrProfileTooLarge
+	case errors.Is(err, identityentity.ErrInvalidUserAttributes):
+		return formatAttributeValidationError(msg, err, msg.ProfileValidationError)
 	default:
 		return msg.ProfileValidationError
 	}

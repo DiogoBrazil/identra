@@ -16,11 +16,11 @@
   import TableSkeleton, { type SkeletonColumn } from './ui/TableSkeleton.svelte';
 
   const auditSkeletonCols: SkeletonColumn[] = [
-    { label: 'Evento', kind: 'code' },
+    { label: 'Evento', kind: 'code', align: 'start' },
     { label: 'Resultado', kind: 'badge' },
-    { label: 'Autor', kind: 'text' },
-    { label: 'Recurso', kind: 'text' },
-    { label: 'Metadados', kind: 'actions' },
+    { label: 'Autor', kind: 'text', align: 'start' },
+    { label: 'Recurso', kind: 'text', align: 'start' },
+    { label: 'Metadados', kind: 'actions', align: 'center' },
     { label: 'Data e hora', kind: 'text' }
   ];
 
@@ -32,7 +32,7 @@
 
   let { actor, realmID, realmName = '' }: Props = $props();
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let scope = $state<'realm' | 'global'>('realm');
   let eventType = $state('');
@@ -233,7 +233,7 @@
   {#if loading}
     <TableSkeleton
       columns={auditSkeletonCols}
-      rows={PAGE_SIZE}
+      rows={5}
       labelledBy="audit-heading"
       statusText="Carregando registros de auditoria…"
     />
@@ -276,10 +276,10 @@
         <caption class="visually-hidden">Registros de auditoria de segurança e administração</caption>
         <thead>
           <tr>
-            <th scope="col">Evento</th>
+            <th scope="col" class="col-start">Evento</th>
             <th scope="col">Resultado</th>
-            <th scope="col">Autor</th>
-            <th scope="col">Recurso</th>
+            <th scope="col" class="col-start">Autor</th>
+            <th scope="col" class="col-start">Recurso</th>
             <th scope="col">Metadados</th>
             <th scope="col">Data e hora</th>
           </tr>
@@ -287,8 +287,8 @@
         <tbody>
           {#each events as ev (ev.id)}
             <tr>
-              <th scope="row">
-                <div class="flex justify-center">
+              <th scope="row" class="col-start">
+                <div class="flex justify-start table-primary-row">
                   <span class="code-pill">{ev.event_type}</span>
                 </div>
               </th>
@@ -301,10 +301,10 @@
                   />
                 </div>
               </td>
-              <td data-label="Autor" class="font-mono text-xs text-ink">
+              <td data-label="Autor" class="col-start font-mono text-xs text-ink">
                 <span>{ev.actor_type}</span>{#if ev.actor_id}<span class="text-ink-muted">:{ev.actor_id.slice(0, 8)}</span>{/if}
               </td>
-              <td data-label="Recurso" class="font-mono text-xs text-ink">
+              <td data-label="Recurso" class="col-start font-mono text-xs text-ink">
                 <span>{ev.resource_type}</span>{#if ev.resource_id}<span class="text-ink-muted">:{ev.resource_id.length > 14 ? `${ev.resource_id.slice(0, 12)}…` : ev.resource_id}</span>{/if}
               </td>
               <td data-label="Metadados">

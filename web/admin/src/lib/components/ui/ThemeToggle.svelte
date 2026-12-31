@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { toggleTheme } from '../../theme.svelte';
+  import { getResolvedTheme, toggleTheme } from '../../theme.svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -8,11 +8,13 @@
   }
 
   let { showLabel = false, class: className = '' }: Props = $props();
+  const tooltip = $derived(getResolvedTheme() === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro');
 </script>
 
 <button
   type="button"
   onclick={toggleTheme}
+  title={tooltip}
   class={`theme-toggle-btn ${showLabel ? 'theme-toggle-labeled' : ''} ${className}`}
 >
   <span class="theme-toggle-opt theme-opt-to-dark">

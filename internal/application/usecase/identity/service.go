@@ -456,10 +456,19 @@ func mergeAttributes(compiled *identityentity.CompiledSchema, current, patch map
 	for k, v := range patch {
 		attr, exists := byName[k]
 		if !exists {
-			return nil, fmt.Errorf("%w: unknown attribute %q", identityentity.ErrInvalidUserAttributes, k)
+			return nil, &identityentity.AttributeValidationError{
+				AttributeName: k,
+				Code:          identityentity.ValidationUnknownAttr,
+				Detail:        fmt.Sprintf("unknown attribute %q", k),
+			}
 		}
 		if attr.Type == identityentity.TypeAvatar {
-			return nil, fmt.Errorf("%w: avatar attribute %q must be updated through the avatar endpoint", identityentity.ErrInvalidUserAttributes, k)
+			return nil, &identityentity.AttributeValidationError{
+				AttributeName:  attr.Name,
+				AttributeLabel: attr.Label,
+				Code:           identityentity.ValidationAvatarEndpoint,
+				Detail:         fmt.Sprintf("avatar attribute %q must be updated through the avatar endpoint", k),
+			}
 		}
 		if selfEdit && !attr.EditableByUser {
 			return nil, fmt.Errorf("%w: %s", identityentity.ErrAttributeNotEditable, k)
@@ -742,6 +751,8 @@ func (s *Service) buildUniqueEntries(realmID uuid.UUID, def identityentity.Schem
 		}
 		entries = append(entries, identityentity.UniqueAttributeEntry{
 			AttributeID:       attr.ID,
+			AttributeName:     attr.Name,
+			AttributeLabel:    attr.Label,
 			NormalizedValue:   normVal,
 			IsLoginIdentifier: attr.LoginIdentifier,
 		})

@@ -1,3 +1,4 @@
+import { formatProblemDetail } from './errors';
 import { beginRequest, endRequest } from './loading.svelte';
 import type {
   AuditEvent,
@@ -123,7 +124,7 @@ async function request<T>(
 
   if (!res.ok) {
     const prob = (parsed && typeof parsed === 'object' ? parsed : undefined) as ProblemDetail | undefined;
-    const msg = prob?.detail || prob?.title || `HTTP ${res.status}`;
+    const msg = formatProblemDetail(prob, res.status);
     throw new ApiError(msg, res.status, prob);
   }
 

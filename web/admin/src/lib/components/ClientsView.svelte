@@ -5,6 +5,7 @@
   import ClientEditor from './ClientEditor.svelte';
   import ClientKeysModal from './ClientKeysModal.svelte';
   import { MANAGEMENT_PERMISSIONS } from '../serviceAccount';
+  import { notifySuccess } from '../toast.svelte';
   import type { ManagementPermission } from '../types';
   import ClientIntegration from './ClientIntegration.svelte';
   import Alert from './ui/Alert.svelte';
@@ -69,7 +70,7 @@
     }
   }
 
-  const PAGE_SIZE = 5;
+  const PAGE_SIZE = 10;
 
   let items: Client[] = $state([]);
   let loading = $state(false);
@@ -79,7 +80,6 @@
   let enablingClientID = $state<string | null>(null);
   let errorMsg = $state('');
   let modalError = $state('');
-  let feedback = $state('');
   let searchQuery = $state('');
   let typeFilter = $state<'all' | 'public' | 'confidential'>('all');
   let statusFilter = $state<'all' | 'active' | 'disabled'>('all');
@@ -241,7 +241,7 @@
         }
       });
       createModal?.close();
-      feedback = `Aplicação "${res.client.client_id}" cadastrada com sucesso.`;
+      notifySuccess(`Aplicação "${res.client.client_id}" cadastrada com sucesso.`);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível criar a aplicação.';
@@ -257,7 +257,7 @@
     try {
       await disableClient(realmID, disabling.id, disabling.version);
       disableModal?.close();
-      feedback = `Aplicação "${disabling.client_id}" desativada.`;
+      notifySuccess(`Aplicação "${disabling.client_id}" desativada.`);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível desativar a aplicação.';
@@ -272,7 +272,7 @@
     errorMsg = '';
     try {
       await enableClient(realmID, c.id, c.version);
-      feedback = `Aplicação "${c.client_id}" reativada.`;
+      notifySuccess(`Aplicação "${c.client_id}" reativada.`);
       await refresh();
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Não foi possível reativar a aplicação.';
@@ -290,7 +290,7 @@
       await deleteClient(realmID, deleting.id, deleting.version);
       const removedID = deleting.client_id;
       deleteModal?.close();
-      feedback = `Aplicação "${removedID}" excluída permanentemente.`;
+      notifySuccess(`Aplicação "${removedID}" excluída permanentemente.`);
       await refresh();
     } catch (err) {
       modalError = err instanceof Error ? err.message : 'Não foi possível excluir a aplicação.';
@@ -359,9 +359,6 @@
 
   <StatStrip items={stats} loading={loading && items.length === 0} />
 
-  {#if feedback}
-    <Alert tone="success" message={feedback} dismissible onDismiss={() => { feedback = ''; }} />
-  {/if}
   {#if errorMsg}
     <Alert tone="error" message={errorMsg} dismissible onDismiss={() => { errorMsg = ''; }} />
   {/if}
@@ -412,7 +409,7 @@
   {#if loading}
     <TableSkeleton
       columns={clientSkeletonCols}
-      rows={PAGE_SIZE}
+      rows={5}
       labelledBy="clients-heading"
       statusText="Carregando aplicações do domínio de identidade…"
     />
@@ -452,19 +449,19 @@
         <caption class="visually-hidden">Aplicações cadastradas no domínio de identidade</caption>
         <thead>
           <tr>
-            <th scope="col">Nome</th>
+            <th scope="col" class="col-start">Nome</th>
             <th scope="col">Tipo</th>
             <th scope="col">Status</th>
-            <th scope="col">Ações</th>
+            <th scope="col" class="col-end">Ações</th>
           </tr>
         </thead>
         <tbody>
           {#each pagedItems as c (c.id)}
             <tr>
-              <th scope="row">
-                <div class="flex flex-col items-center gap-1">
+              <th scope="row" class="col-start">
+                <div class="flex flex-col items-start gap-1 table-primary-stack">
                   <span class="font-semibold text-ink">{c.name}</span>
-                  <div class="flex items-center justify-center gap-1">
+                  <div class="flex items-center justify-start gap-1 table-primary-row">
                     <span class="code-pill">{c.client_id}</span>
                     <CopyButton value={c.client_id} label="Copiar client_id" />
                   </div>
@@ -491,8 +488,8 @@
                   />
                 </div>
               </td>
-              <td data-label="Ações" class="whitespace-nowrap">
-                <div class="flex flex-wrap items-center justify-center gap-1.5">
+              <td data-label="Ações" class="col-end whitespace-nowrap">
+                <div class="flex flex-wrap items-center justify-end gap-1.5 table-actions-row">
                   <IconAction
                     icon="link"
                     variant="brand"
@@ -567,7 +564,7 @@
   {realmID}
   attributes={schemaAttributes}
   onSaved={(c) => {
-    feedback = `Aplicação "${c.client_id}" atualizada.`;
+    notifySuccess(`Aplicação "${c.client_id}" atualizada.`);
     void refresh();
   }}
 />

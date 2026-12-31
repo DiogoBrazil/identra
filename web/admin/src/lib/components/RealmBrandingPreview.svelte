@@ -25,6 +25,7 @@
 
   const accent = $derived(isHexColor(color) ? color : DEFAULT_BRAND_COLOR);
   const action = $derived(previewMode === 'dark' ? darkActionColor(color) : actionColor(color));
+  const topBarAccent = $derived(previewMode === 'dark' ? action : accent);
   const actionFg = $derived(previewMode === 'dark' ? '#091315' : '#ffffff');
   const shownSubtitle = $derived(normalizeSubtitle(subtitle));
   const shownName = $derived(name.trim() || 'Nome do domínio');
@@ -64,7 +65,7 @@
     <div
       class="pv-card"
       style:zoom={scale}
-      style:--pv-accent={accent}
+      style:--pv-accent={topBarAccent}
       style:--pv-action={action}
       style:--pv-action-fg={actionFg}
     >
